@@ -70,7 +70,7 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
         # outside the edge: carry on along the interval in proportion
         return edge_parameter(edge, distance / length)
     curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
-    if constant_speed(edge):
+    if kernel.has_constant_speed(edge):
         # the parameter is proportional to length
         return edge_parameter(edge, distance / length)
     parameter = float(curve.point_at_length(distance)[1])
@@ -158,7 +158,7 @@ def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bo
         edge = parts[0][0]
         if by_length:
             return edge, edge_parameter_at_length(edge, position), True
-        if constant_speed(edge) or position in (0, 1):
+        if kernel.has_constant_speed(edge) or position in (0, 1):
             return edge, edge_parameter(edge, position), True
         # a fraction of the length, as position_at measures it
         return edge, edge_parameter_at_length(edge, position * edge_length(edge)), True
@@ -241,7 +241,7 @@ def _length_to(edge: Any, parameter: float) -> float:
     start, _end = edge.interval
     if parameter == start:
         return 0.0
-    if constant_speed(edge):
+    if kernel.has_constant_speed(edge):
         return edge_fraction(edge, parameter) * edge_length(edge)
     _start, end = edge.interval
     if start < parameter < end:
