@@ -355,7 +355,9 @@ def _joined_wire(
         try:
             value = kernel.sc.Wire(curves, sequence=True)
         except kernel.KernelError as exc:
-            raise ValueError("The edges do not make one wire") from exc
+            if not _branches(curves):
+                raise ValueError("The edges do not make one wire") from exc
+            value = Chain(curves)  # a branching wire
     return Wire(value)
 
 
@@ -1539,6 +1541,12 @@ class Mixin1D(Shape[TOPODS]):
             Location: A Location object representing local coordinate system
                 at the specified distance.
         """
+        if (
+            frame_method == FrameMethod.CONTINUOUS
+            and isinstance(self, Wire)
+            and x_dir is None
+        ):
+            return self._continuous_location(distance, position_mode)
         by_length = position_mode == PositionMode.LENGTH
         origin = _ev.position(self.wrapped, distance, by_length)
         tangent = _ev.derivative(self.wrapped, distance, by_length, 1)
@@ -1738,10 +1746,15 @@ class Mixin1D(Shape[TOPODS]):
         # but not which way its normal points, and a straight one doesn't fix
         # the plane either, so both are settled by the location the edge/wire
         # carries from the plane it was made on, or failing that by Plane.XY.
+        # Free curves carry no location, so failing that the normal is the
+        # one of Plane.XY, Plane.XZ or Plane.YZ the edge/wire lies in, or
+        # that the plane's normal leans most towards
         references = [
             self.location.z_axis.direction,
             line_edges[0].location.z_axis.direction,
             Vector(0, 0, 1),
+            Vector(0, -1, 0),
+            Vector(1, 0, 0),
         ]
         normal: Vector | None = None
         if plane is not None:
@@ -1759,6 +1772,12 @@ class Mixin1D(Shape[TOPODS]):
                     if abs(normal.dot(reference)) > 1 - TOLERANCE:
                         normal = reference
                         break
+                else:
+                    for reference in references[2:]:
+                        if abs(normal.dot(reference)) > TOLERANCE:
+                            if normal.dot(reference) < 0:
+                                normal = -normal
+                            break
         if normal is None:
             raise RuntimeError(
                 "2D offset failed: the edge/wire is not planar, or its plane "
@@ -1774,6 +1793,8 @@ class Mixin1D(Shape[TOPODS]):
                 found = wire_value.offset_2d(
                     amount, side_name, corner, normal=_xyz(normal)
                 )
+            except kernel.sc.EmptyResultError:
+                found = []  # the offset collapses away on this side
             except kernel.KernelError as exc:
                 raise RuntimeError(
                     f"2D offset failed with distance {distance}"
@@ -1782,7 +1803,16 @@ class Mixin1D(Shape[TOPODS]):
 
         if line.is_closed:
             if side == Side.BOTH:
-                side_name = "outside" if distance >= 0 else "inside"
+                # outside is to the right of a wire running anticlockwise
+                # about the normal
+                ring = [line.position_at(i / 64) for i in range(64)]
+                turning = sum(
+                    (a.cross(b) for a, b in zip(ring, ring[1:] + ring[:1])),
+                    Vector(),
+                ).dot(normal)
+                outward = "right" if turning > 0 else "left"
+                inward = "left" if turning > 0 else "right"
+                side_name = outward if distance >= 0 else inward
             else:
                 side_name = "left" if side == Side.LEFT else "right"
             found = offsets(side_name, abs(distance))
@@ -4374,12 +4404,16 @@ class Wire(Mixin1D[Any]):
                 raise ValueError(f"Unable to chamfer the wire: {exc}") from exc
         return Wire(result)
 
-    def _corners(self, vertices: Iterable[Vertex]) -> tuple[Any, list[int]]:
+    def _corners(
+        self, vertices: Iterable[Vertex], operation: str = "chamfer"
+    ) -> tuple[Any, list[int]]:
         """This wire as the binding's wire, and the indices of its corners at
-        ``vertices``; the ends of an open wire are not corners
+        ``vertices``; the ends of an open wire are not corners, and are passed
+        over by a chamfer but refused by a fillet
 
         Raises:
             ValueError: a vertex is not on the wire
+            ValueError: a fillet at an end of an open wire
         """
         wire_value = _wire_value(_oriented_curves(self.wrapped), sequenced=True)
         if not isinstance(wire_value, kernel.sc.Wire):
@@ -4394,8 +4428,10 @@ class Wire(Mixin1D[Any]):
             distances = [(p - target).length for p in points]
             index = int(np.argmin(distances))
             if distances[index] > TOLERANCE:
-                raise ValueError(f"Could not find vertex on wire: {vertex}")
+                raise ValueError(f"Could not find {operation} vertex on wire: {vertex}")
             if not closed and index in (0, len(points) - 1):
+                if operation == "fillet":
+                    raise ValueError(f"Vertex must connect exactly two edges: {vertex}")
                 continue
             if index not in corners:
                 corners.append(index)
@@ -4444,7 +4480,22 @@ class Wire(Mixin1D[Any]):
         wire_pln = self.common_plane()
         if wire_pln is None:
             raise ValueError(f"Wire is not planar {self}")
-        wire_value, corners = self._corners(vertices)
+        vertices = list(vertices)
+        wire_value, corners = self._corners(vertices, "fillet")
+        # a corner where the wire runs straight on has nothing to round
+        curves = list(wire_value.curves)
+        count = len(curves)
+        corners = [
+            i
+            for i in corners
+            if np.linalg.norm(
+                np.cross(
+                    curves[(i - 1) % count].tangent_at(curves[(i - 1) % count].interval[1]),
+                    curves[i % count].tangent_at(curves[i % count].interval[0]),
+                )
+            )
+            > 1e-9
+        ]
         if not corners:
             return self
         try:
@@ -4452,7 +4503,14 @@ class Wire(Mixin1D[Any]):
                 radius, corners, normal=_xyz(wire_pln.z_dir)
             )
         except kernel.KernelError as exc:
-            raise ValueError(f"Unable to fillet the wire: {exc}") from exc
+            points = wire_value.vertices()
+            named = ", ".join(
+                str(next(v for v in vertices if (Vector(v) - Vector(*points[i])).length <= TOLERANCE))
+                for i in corners
+            )
+            raise ValueError(
+                f"Fillet algorithm failed for {named} with radius {radius}: {exc}"
+            ) from exc
         return Wire(result)
 
     def fix_degenerate_edges(self, precision: float) -> Wire:
@@ -4629,8 +4687,24 @@ class Wire(Mixin1D[Any]):
             the projected point.
         """
         if self.is_empty:
-            raise ValueError("Can't find param on empty wire")
-        fraction = _ev.fraction_at_point(self.wrapped, tuple(Vector(point)))
+            raise ValueError("Can't find point on empty wire")
+        target = _xyz(Vector(point))
+        curves = _oriented_curves(self.wrapped)
+        nearest = [curve.closest_point(target) for curve in curves]
+        index = min(range(len(curves)), key=lambda i: nearest[i][2])
+        separation = nearest[index][2]
+        if separation > TOLERANCE:
+            raise ValueError(f"point ({point}) is {separation} from wire")
+        curve, parameter = curves[index], nearest[index][1]
+        start, _end = curve.interval
+        along = (
+            float(curve.trimmed(start, parameter).length())
+            if parameter > start + 1e-15
+            else 0.0
+        )
+        before = sum(c.length() for c in curves[:index]) + along
+        total = sum(c.length() for c in curves)
+        fraction = before / total if total > 0 else 0.0
         return fraction if normalize else fraction * self.length
 
     def project_to_shape(
