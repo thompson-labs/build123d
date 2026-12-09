@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Wall times of a few binding calls: `python tests/bench_ops.py`."""
+"""Wall times of a few binding calls: `python tests/bench_ops.py [--rims]`.
+
+`--rims` adds chamfers and fillets of the top rims of plates with 4, 16 and 64 holes.
+"""
 
 from __future__ import annotations
 
 import math
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import solidcore_py as sc
 
@@ -22,6 +27,43 @@ def timed(label: str, f, repeat: int = 3):
         best = min(best, time.perf_counter() - t)
     print(f"{label:<48} {best * 1000:9.2f} ms")
     return out
+
+
+def holed_plate(n: int) -> sc.Body:
+    plate = sc.make_box(10 * n, 10 * n, 5)
+    holes = [
+        sc.make_cylinder(2, 5, placement=translation(5 + 10 * i, 5 + 10 * j, 0))
+        for i in range(n)
+        for j in range(n)
+    ]
+    return sc.cut(plate, sc.fuse(*holes))
+
+
+def top_rims(body: sc.Body) -> list[sc.Edge]:
+    return [
+        e
+        for e in body.edges()
+        if e.curve_type().kind == "circle" and e.point_at(e.interval[0])[2] > 4
+    ]
+
+
+def rims() -> None:
+    for n in (2, 4, 8):
+        plate = holed_plate(n)
+        edges = top_rims(plate)
+        timed(f"chamfer {len(edges)} circular rims 0.5", lambda: sc.chamfer(plate, edges, 0.5), repeat=1)
+        timed(f"fillet {len(edges)} circular rims 0.5", lambda: sc.fillet(plate, edges, 0.5), repeat=1)
+
+
+def threads() -> None:
+    def work(i: int) -> float:
+        b = sc.make_box(10, 10, 10, placement=translation(20 * i, 0, 0))
+        r = sc.cut(b, sc.make_sphere(4, placement=translation(20 * i + 5, 5, 10)))
+        return sc.fillet(r, list(r.edges())[:4], 0.5).volume()
+
+    timed("8 jobs one after another", lambda: [work(i) for i in range(8)], repeat=1)
+    with ThreadPoolExecutor(8) as pool:
+        timed("8 jobs on 8 threads", lambda: list(pool.map(work, range(8))), repeat=1)
 
 
 def main() -> None:
@@ -53,3 +95,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    threads()
+    if "--rims" in sys.argv:
+        rims()
