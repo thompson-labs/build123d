@@ -791,7 +791,12 @@ def _is_foreign_call(error: BaseException) -> bool:
     if isinstance(error, TypeError):
         return "incompatible function arguments" in str(error)
     if isinstance(error, AttributeError):
-        return isinstance(getattr(error, "obj", None), VALUE_TYPES)
+        obj = getattr(error, "obj", None)
+        # kernel values, and geometry objects, which no longer convert to
+        # another kernel's types (``Vector.to_pnt``, ``Plane.wrapped``, ...)
+        return isinstance(obj, VALUE_TYPES) or type(obj).__module__ == (
+            "build123d.geometry"
+        )
     return False
 
 
