@@ -33,14 +33,13 @@ from __future__ import annotations
 #   too-many-arguments, too-many-locals, too-many-public-methods,
 #   too-many-statements, too-many-instance-attributes, too-many-branches
 import colorsys
-import copy as copy_module
 import functools
 import itertools
 import json
 import logging
 import operator
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from math import (
     acos,
     asin,
@@ -509,12 +508,14 @@ class _Trsf:
         )
 
     def inverted(self) -> _Trsf:
+        """The inverse transformation"""
         rotation = _transpose(self.rotation)
         factor = 1.0 / self.scale
         t = _mat_vec(rotation, self.translation)
         return _Trsf(rotation, (t[0] * -factor, t[1] * -factor, t[2] * -factor), factor)
 
     def powered(self, exponent: int) -> _Trsf:
+        """This transformation applied exponent times"""
         result = _Trsf()
         base = self if exponent >= 0 else self.inverted()
         remaining = abs(exponent)
@@ -1874,6 +1875,7 @@ class BoundBox:
                     f"Invalid positional arguments: {', '.join(map(str, args))}"
                 )
 
+        del tolerance  # accepted for compatibility; it never enlarged the box
         extents = None
         if shape is not None:
             if not _is_shape(shape):
@@ -2062,6 +2064,7 @@ class BoundBox:
         Returns:
 
         """
+        del tolerance  # accepted for compatibility; it never enlarged the box
         if shape is None:
             raise TypeError("Expected the kernel object of a shape, not None")
         return cls._from_extents(_topology_hooks.bounding_box(shape, optimal))
