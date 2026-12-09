@@ -40,6 +40,28 @@ of it (`SOLIDCORE_REVISION`) and moves on deliberately.
 
 Placements are 4×4 matrices acting on column vectors, `p' = M @ (x, y, z, 1)`.
 
+## Files and exchange
+
+- STEP assemblies: a `StepNode` is a product with its own bodies (`StepBody`: a body with a
+  name, a colour, colours of single faces and a layer) and placed children; a node used as a
+  child more than once is one product with several occurrences. `export_step_assembly` writes
+  the tree as AP242 (bodies sharing a kernel body under rigid placements are written once and
+  placed), and `import_step_assembly` reads it back with names, colours and placements, one
+  node per product and one kernel body per solid. Lengths are millimetres; a file in other units
+  is read in millimetres.
+- Meshes for files and display: `mesh` and `mesh_many` give flat buffers for
+  `numpy.frombuffer`, per face (normals and, on request, surface parameters) or welded (one
+  vertex wherever faces meet, closed for a closed body), from the display mesher or from the
+  slower constrained-Delaunay mesh path. A body placed several times is meshed once.
+  `body_from_mesh` fits a solid to a closed triangle mesh.
+- Drawings: `hidden_lines` is the kernel's exact orthographic hidden-line removal on a scene of
+  bodies; each line comes in pieces of one visibility, as screen segments (lines, arcs, conic
+  and cubic Béziers) with how exactly they stand for the projected curve. `silhouettes` gives
+  the outlines of curved faces. `dxf_entities` turns segments into DXF lines, circles, arcs,
+  ellipses, splines and bulged polylines.
+- Pickling: a body pickles as its kernel body's `.smb` bytes and its pending placement, a
+  `Curve` as compact bytes.
+
 ## Errors are data
 
 A failure raises a subclass of `KernelError` chosen by what a caller can do about it:
