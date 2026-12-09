@@ -2339,8 +2339,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 "Several tools leave the pieces with no top or bottom; use keep=Keep.ALL"
             )
 
-        if any(not isinstance(t, Plane) for t in tools) or len(tools) > 1:
-            raise gap("split", "splitting by a face, a shell or several tools")
+        if len(tools) > 1:
+            raise gap("split", "splitting by several tools")
+        if not isinstance(tools[0], Plane):
+            if self._dim != 3:
+                raise gap("split", f"splitting a {type(self).__name__} by a surface")
+            return self._split_by_sheet(tools[0], keep)
         if self._dim == 1:
             # edges and wires are cut where they cross the plane
             return self._split_by_plane(tools[0], keep)  # type: ignore[attr-defined]
@@ -2402,6 +2406,56 @@ class Shape(NodeMixin, Generic[TOPODS]):
         # Keep.ALL returned earlier and INSIDE/OUTSIDE were rejected above, so
         # this is unreachable until a Keep value is added
         raise ValueError(f"Unsupported Keep value {keep}")  # pragma: no cover
+
+    def _split_by_sheet(self, tool: Shape, keep: Keep):
+        """Split solids by a face or shell, the top being the side its (first)
+        face's normal points to"""
+        sheets = kernel.bodies(tool.wrapped, "split")
+        if len(sheets) != 1:
+            raise gap("split", "splitting by several separate faces")
+        sheet = sheets[0]
+        normal_face = sheet.faces()[0]
+        steps: dict = {}
+        tops: list[Body] = []
+        bottoms: list[Body] = []
+        for body in kernel.bodies(self.wrapped, "split"):
+            sides = sc.split_by_sheet(body, sheet, 0, history=True)
+            if sides is None:
+                raise gap("split", "splitting by a surface that does not cut through")
+            (behind, behind_record), (front, front_record) = sides
+            whole = _mass_properties(body)
+            if all(
+                abs(_mass_properties(side)["volume"] - whole["volume"])
+                <= 1e-9 * max(1.0, whole["volume"])
+                for side in (behind, front)
+            ):
+                # missed: the whole body is on one side
+                center = whole["center"]
+                point, (u, v), _distance = normal_face.closest_point(center)
+                ahead = np.dot(
+                    np.subtract(center, point), normal_face.normal_at(u, v)
+                )
+                (tops if ahead > 0 else bottoms).append(body)
+                continue
+            for side, record, found in (
+                (behind, behind_record, bottoms),
+                (front, front_record, tops),
+            ):
+                lumps = kernel.lumps_with_indices(side)
+                found.extend(lump for lump, _faces, _edges in lumps)
+                steps.update(
+                    ShapeHistory.from_kernel(
+                        record, [body, sheet], side, lumps
+                    )._flattened()
+                )
+        history = ShapeHistory([steps], before=[self.wrapped])
+        if keep == Keep.ALL:
+            return ShapeList(self._pieces(tops + bottoms, history))
+        top = self._one_or_list(self._pieces(tops, history))
+        bottom = self._one_or_list(self._pieces(bottoms, history))
+        if keep == Keep.BOTH:
+            return (top, bottom)
+        return top if keep == Keep.TOP else bottom
 
     def _pieces(self, parts: Iterable[Any], history: Any) -> list[Shape]:
         """Kernel shapes an operation on this shape made, as shapes of this
