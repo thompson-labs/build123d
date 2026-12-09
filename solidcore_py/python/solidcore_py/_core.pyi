@@ -259,3 +259,221 @@ def export_step(
     named: Sequence[tuple[str, Body]], *, file_name: str = "model.step", system: str = "solidcore_py"
 ) -> str: ...
 def import_step(text: str) -> list[tuple[str, Body]]: ...
+
+# ---------------------------------------------------------------------------------------------
+# Files and exchange
+
+# Red, green, blue and opacity, each from 0 to 1.
+Color = tuple[float, float, float, float]
+ColorLike = tuple[float, float, float] | tuple[float, float, float, float]
+
+@final
+class StepBody:
+    """A body of a STEP product with its name, colour, face colours and presentation layer."""
+
+    def __init__(
+        self,
+        body: Body,
+        name: str = "",
+        color: ColorLike | None = None,
+        face_colors: dict[int, ColorLike] | None = None,
+        layer: str = "",
+    ) -> None: ...
+    @property
+    def body(self) -> Body: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def color(self) -> Color | None: ...
+    @property
+    def face_colors(self) -> dict[int, Color]: ...
+    @property
+    def layer(self) -> str: ...
+    @property
+    def notes(self) -> list[str]: ...
+
+@final
+class StepNode:
+    """A STEP product: its own bodies and its placed children.
+
+    A node used as a child more than once is one product with several occurrences.
+    """
+
+    def __init__(
+        self,
+        name: str = "",
+        bodies: Sequence[Body | StepBody] | None = None,
+        children: Sequence[StepNode | tuple[StepNode, Matrix | None, str] | tuple[StepNode, Matrix | None]]
+        | None = None,
+        color: ColorLike | None = None,
+    ) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def bodies(self) -> list[StepBody]: ...
+    @property
+    def children(self) -> list[tuple[StepNode, list[list[float]] | None, str]]: ...
+    @property
+    def color(self) -> Color | None: ...
+
+def export_step_assembly(
+    root: StepNode,
+    *,
+    file_name: str = "model.step",
+    author: str = "",
+    organization: str = "",
+    description: str = "",
+    time_stamp: str = "",
+    system: str = "solidcore_py",
+) -> str: ...
+def import_step_assembly(text: str) -> list[StepNode]: ...
+
+@final
+class MeshBuffers:
+    """A mesh as flat little-endian buffers, for ``numpy.frombuffer``.
+
+    Positions, normals and parameters are float64; indices are uint32.
+    """
+
+    @property
+    def positions(self) -> bytes: ...  # float64, n x 3
+    @property
+    def normals(self) -> bytes | None: ...  # float64, n x 3; None when welded
+    @property
+    def uvs(self) -> bytes | None: ...  # float64, n x 2; None unless asked for
+    @property
+    def triangles(self) -> bytes: ...  # uint32, m x 3, anticlockwise seen from outside
+    @property
+    def triangle_faces(self) -> bytes: ...  # uint32, m: the face index of each triangle
+    @property
+    def edge_points(self) -> bytes: ...  # float64, k x 3: every edge polyline, one after another
+    @property
+    def edge_offsets(self) -> bytes: ...  # uint32, e + 1: where each edge's points start
+    @property
+    def edge_vertices(self) -> bytes | None: ...  # uint32, k: vertex of each edge point, welded only
+    @property
+    def edge_faces(self) -> list[list[int]]: ...
+    @property
+    def welded(self) -> bool: ...
+    @property
+    def tolerance(self) -> float: ...
+    @property
+    def angular_tolerance(self) -> float | None: ...
+    @property
+    def vertex_count(self) -> int: ...
+    @property
+    def triangle_count(self) -> int: ...
+
+def mesh(
+    body: Body,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
+    *,
+    method: Literal["display", "mesh"] = "display",
+    max_edge_length: float | None = None,
+    min_angle: float | None = None,
+    welded: bool = False,
+    uvs: bool = False,
+) -> MeshBuffers: ...
+def mesh_many(
+    bodies: Sequence[Body],
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
+    *,
+    method: Literal["display", "mesh"] = "display",
+    max_edge_length: float | None = None,
+    min_angle: float | None = None,
+    welded: bool = False,
+    uvs: bool = False,
+) -> list[MeshBuffers]: ...
+def body_from_mesh(
+    positions: bytes, triangles: bytes, tolerance: float = 1e-3
+) -> tuple[Body, Literal["analytic", "faceted"]]: ...
+
+# A planar segment on a drawing's screen (mm, radians):
+#   ("line", a, b)
+#   ("arc", centre, radius, start, sweep)        anticlockwise for a positive sweep
+#   ("cubic", p0, p1, p2, p3)
+#   ("conic", a, apex, b, weight)                rational quadratic Bezier, end weights 1
+#   ("bezier", [p0, ..., pn])
+Point2 = tuple[float, float]
+Segment = tuple[Any, ...]
+# ("analytic", 0.0), ("bounded", max deviation mm) or ("sampled", max deviation at samples mm)
+Accuracy = tuple[Literal["analytic", "bounded", "sampled"], float]
+
+@final
+class DrawnPiece:
+    """A stretch of a drawn line of one visibility."""
+
+    t: tuple[float, float]
+    visibility: Literal["visible", "hidden", "uncertain"]
+    covered: bool
+    segments: list[Segment]
+    accuracy: Accuracy
+
+@final
+class DrawnLine:
+    """An edge or a silhouette of one body of a drawing, in pieces."""
+
+    body: int
+    source: Literal["edge", "silhouette"]
+    edge: int | None
+    tangent: bool
+    face: int | None
+    pieces: list[DrawnPiece]
+
+@final
+class HiddenLines:
+    """An orthographic hidden-line drawing; screen point = (p . x_axis, p . y_axis)."""
+
+    x_axis: Vec3
+    y_axis: Vec3
+    direction: Vec3
+    lines: list[DrawnLine]
+    unsupported: list[tuple[int, int, str]]
+    stats: dict[str, int]
+
+@final
+class Silhouette:
+    """One curved face's silhouette on screen."""
+
+    face: int
+    segments: list[Segment]
+    accuracy: Accuracy
+    points: list[Point2]
+    curve: Curve | None
+
+def hidden_lines(
+    bodies: Sequence[Body],
+    direction: Vec3,
+    up: Vec3 = (0.0, 0.0, 1.0),
+    *,
+    tangent_edges: bool = True,
+    freeform: bool = False,
+    threads: int = 0,
+) -> HiddenLines: ...
+def silhouettes(
+    body: Body, direction: Vec3, up: Vec3 = (0.0, 0.0, 1.0), *, freeform: bool = False
+) -> list[Silhouette]: ...
+
+# A DXF entity:
+#   ("line", a, b)
+#   ("circle", centre, radius)
+#   ("arc", centre, radius, start degrees, end degrees)    anticlockwise
+#   ("ellipse", centre, major axis, ratio, start, end)
+#   ("spline", degree, knots, control points, weights or None)
+#   ("polyline", [(x, y, bulge), ...], closed)
+DxfEntity = tuple[Any, ...]
+
+def dxf_entities(
+    segments: Sequence[Segment],
+    *,
+    closed: bool = False,
+    style: Literal["exact", "polyline"] = "exact",
+) -> list[DxfEntity]: ...
+
+# Pickling: a Body pickles as its shared kernel body's .smb bytes and its pending placement;
+# a Curve as the compact bytes below.
+def curve_to_bytes(curve: Curve) -> bytes: ...
+def curve_from_bytes(data: bytes) -> Curve: ...
+def _restore_body(data: bytes, placement: Matrix | None = None) -> Body: ...
