@@ -1267,7 +1267,9 @@ class Face(Mixin2D[TopoDS_Face]):
         found = kernel.surface_type(self.wrapped)
         if found.kind != "plane":
             return None
-        origin = found.origin if found.origin is not None else self.position_at(0.5, 0.5)
+        origin = (
+            found.origin if found.origin is not None else self.position_at(0.5, 0.5)
+        )
         if found.x_axis is not None:
             return Plane(origin, x_dir=found.x_axis, z_dir=found.axis)
         return Plane(origin, z_dir=found.axis)
@@ -2301,7 +2303,9 @@ class Face(Mixin2D[TopoDS_Face]):
         """Extract the inner or hole wires from this Face"""
         if self.is_empty:
             return ShapeList()
-        inners = [Wire(Chain(loop)) for loop in kernel.face_view(self.wrapped).loops()[1:]]
+        inners = [
+            Wire(Chain(loop)) for loop in kernel.face_view(self.wrapped).loops()[1:]
+        ]
         for w in inners:
             w._extracted_from(self)  # pylint: disable=protected-access
         return ShapeList(inners)
@@ -2495,9 +2499,8 @@ class Face(Mixin2D[TopoDS_Face]):
         (u_min, u_max), _v_range = view.uv_bounds()
         step = max(abs(u_max - u_min), 1.0) * 1e-6
         origin = Vector(*view.point_at(u_val, v_val))
-        du = (
-            Vector(*view.point_at(u_val + step, v_val))
-            - Vector(*view.point_at(u_val - step, v_val))
+        du = Vector(*view.point_at(u_val + step, v_val)) - Vector(
+            *view.point_at(u_val - step, v_val)
         )
         z_dir = Vector(*view.normal_at(u_val, v_val)).normalized()
         x_dir = (
@@ -2620,7 +2623,9 @@ class Face(Mixin2D[TopoDS_Face]):
         if surface_point is None:
             normal = _ev.face_normal(self.wrapped, u, v)
         else:
-            normal = _ev.face_normal_at_point(self.wrapped, tuple(Vector(surface_point)))
+            normal = _ev.face_normal_at_point(
+                self.wrapped, tuple(Vector(surface_point))
+            )
         return Vector(*normal).normalized()
 
     def offset_2d(

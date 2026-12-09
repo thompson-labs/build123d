@@ -119,6 +119,21 @@ if TYPE_CHECKING:  # pragma: no cover
     from .composite import Compound, Part  # pylint: disable=R0801
 
 
+def _is_smooth(edge: Any) -> bool:
+    """Do the two faces at an edge meet tangentially (no crease)"""
+    faces = list(dict.fromkeys(edge.faces()))
+    if len(faces) != 2:
+        return False
+    start, end = edge.interval
+    point = edge.point_at((start + end) / 2)
+    normals = []
+    for face in faces:
+        _, (u, v), _ = face.closest_point(point)
+        normals.append(face.normal_at(u, v))
+    cosine = sum(a * b for a, b in zip(*normals))
+    return cosine > 1 - 1e-6
+
+
 class Mixin3D(Shape[TOPODS]):
     """Additional methods to add to 3D Shape classes"""
 
@@ -216,9 +231,12 @@ class Mixin3D(Shape[TOPODS]):
             if not isinstance(view, kernel.EdgeView) or not any(
                 view.body is body for body in own
             ):
-                raise ValueError(f"Some edges given to {operation} are not part of this shape")
-            if len(set(view.faces())) < 2:
-                # a seam, where a face meets itself, has no crease to blend
+                raise ValueError(
+                    f"Some edges given to {operation} are not part of this shape"
+                )
+            if len(set(view.faces())) < 2 or _is_smooth(view):
+                # a seam, where a face meets itself, and an edge where two
+                # faces meet tangentially have no crease to blend
                 continue
             by_body.setdefault(id(view.body), []).append(view)
         function = sc.fillet if operation == "fillet" else sc.chamfer
@@ -402,7 +420,9 @@ class Mixin3D(Shape[TOPODS]):
         for face in openings:
             view = face.wrapped
             if not isinstance(view, kernel.FaceView) or view.body is not body:
-                raise ValueError(f"Some faces given to {operation} are not part of this shape")
+                raise ValueError(
+                    f"Some faces given to {operation} are not part of this shape"
+                )
             views.append(view)
         if kind == Kind.ARC and _has_edges_rounded_by_arcs(body, views, thickness):
             raise gap(
@@ -417,6 +437,23 @@ class Mixin3D(Shape[TOPODS]):
         except KernelError as err:
             raise RuntimeError(
                 f"{operation} Error, an alternative kind may resolve this error"
+            ) from err
+        return Solid(result)
+
+    def _grown(self, distance: float, kind: Kind) -> Solid:
+        """self moved ``distance`` along its outward normals (negative:
+        shrunk), convex edges rounded (Kind.ARC) or extended until the moved
+        faces meet (Kind.INTERSECTION)"""
+        own = kernel.bodies(self.wrapped, "offset")
+        if len(own) != 1:
+            raise gap("shell", "offset of several solids at once")
+        try:
+            result = sc.offset_solid(own[0], distance, kind == Kind.ARC)
+        except KernelGapError:
+            raise
+        except KernelError as err:
+            raise RuntimeError(
+                "offset Error, an alternative kind may resolve this error"
             ) from err
         return Solid(result)
 
@@ -612,8 +649,9 @@ class Mixin3D(Shape[TOPODS]):
             raise ValueError("Kind.TANGENT not supported")
 
         if not openings:
-            raise gap("offset", "offsetting a whole solid (offset_3d with no openings)")
-        offset_solid = self._wall(openings, thickness, kind, "offset")
+            offset_solid = self._grown(thickness, kind)
+        else:
+            offset_solid = self._wall(openings, thickness, kind, "offset")
         self.copy_attributes_to(offset_solid, ["wrapped", "_NodeMixin__children"])
         return offset_solid
 
@@ -904,7 +942,6 @@ class Solid(Mixin3D[Body]):
             # Solid + Edge: find where edge endpoints touch solid boundary
             # Pre-calculate bounding boxes (optimal=False for speed, used for filtering)
             self_faces = [(f, f.bounding_box(optimal=False)) for f in self.faces()]
-
 
             for ov in other.vertices():
                 for sf, _ in self_faces:
@@ -1483,7 +1520,24 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: The resulting Solid object
         """
-        raise gap("thicken", "thickening a face")
+        # Check to see if the normal needs to be flipped
+        adjusted_depth = depth
+        if isinstance(surface, Face) and normal_override is not None:
+            surface_center = surface.center()
+            surface_normal = surface.normal_at(surface_center).normalized()
+            if surface_normal.dot(Vector(normal_override).normalized()) < 0:
+                adjusted_depth = -depth
+
+        own = kernel.bodies(surface.wrapped, "thicken")
+        if len(own) != 1:
+            raise gap("sew", "thickening faces that are not one shell")
+        try:
+            result = sc.thicken(own[0], adjusted_depth)
+        except KernelGapError:
+            raise
+        except KernelError as err:
+            raise RuntimeError("Error applying thicken to given surface") from err
+        return Solid(result)
 
     def draft(self, faces: Iterable[Face], neutral_plane: Plane, angle: float) -> Solid:
         """Apply a draft angle to the given faces of the solid.
@@ -1499,7 +1553,43 @@ class Solid(Mixin3D[Body]):
         Raises:
             RuntimeError: If draft application fails on any face or during build.
         """
-        raise gap("draft", "drafting faces")
+        faces = list(faces)
+        valid_geom_types = {GeomType.PLANE, GeomType.CYLINDER, GeomType.CONE}
+        for face in faces:
+            if face.geom_type not in valid_geom_types:
+                raise ValueError(
+                    f"Face {face} has unsupported geometry type {face.geom_type.name}. "
+                    "Only PLANAR, CYLINDRICAL, and CONICAL faces are supported."
+                )
+        own = kernel.bodies(self.wrapped, "draft")
+        if len(own) != 1:
+            raise gap("shell", "draft of several solids at once")
+        body = own[0]
+        indices = []
+        for face in faces:
+            view = face.wrapped
+            if not isinstance(view, kernel.FaceView) or view.body is not body:
+                raise DraftAngleError("Draft could not be added to a face.", face=face)
+            indices.append(view.index)
+        direction = tuple(neutral_plane.z_dir)
+        try:
+            drafted = sc.draft(
+                body,
+                indices,
+                tuple(neutral_plane.origin),
+                direction,
+                direction,
+                math.radians(angle),
+            )
+        except KernelError as err:
+            # upstream reports every face that cannot be drafted this way,
+            # whether the kernel calls it a refusal or not supported
+            raise DraftAngleError(
+                "Draft build failed on the given solid.", face=None
+            ) from err
+        result = Solid(drafted)
+        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
 
 
 class DraftAngleError(RuntimeError):

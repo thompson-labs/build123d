@@ -85,7 +85,6 @@ from .shape_core import (
     ShapeList,
     Joint,
     JointDict,
-
     _children_of,
     _mass_properties,
     _matrix_of,

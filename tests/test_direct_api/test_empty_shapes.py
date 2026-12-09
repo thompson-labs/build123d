@@ -24,6 +24,7 @@ license:
     limitations under the License.
 """
 
+import pytest
 import copy
 import os
 import pickle
@@ -91,6 +92,9 @@ DIMENSIONS = {
 class TestEmptyShapeDefinition(unittest.TestCase):
     """The no-argument constructor of every class is its zero"""
 
+    @pytest.mark.occt_only(
+        reason="checks that an empty shape holds an empty TopoDS_Compound"
+    )
     def test_what_a_zero_is(self):
         for cls in CLASSES:
             with self.subTest(cls=cls.__name__):
@@ -269,6 +273,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
     def size(shape):
         return (shape.volume, shape.area, sum(e.length for e in shape.edges()))
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_identity_for_addition(self):
         for cls, other in self.others():
             if cls is Vertex:
@@ -284,6 +289,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
                 self.assertEqual(self.size(total), self.size(other))
                 self.assertTrue((cls() + cls()).is_empty)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_absorption(self):
         for cls, other in self.others():
             if cls is Vertex:
@@ -293,6 +299,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
                     self.assertTrue(result.is_empty)
                     self.assertIsInstance(result, cls)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_an_untyped_empty_compound_is_the_identity_for_anything(self):
         box = Box(1, 1, 1)
         self.assertEqual(self.size(Compound() + box), self.size(box))
@@ -302,6 +309,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
         self.assertTrue((Compound() - box).is_empty)
         self.assertTrue((Compound() & box).is_empty)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_a_boolean_that_leaves_nothing_returns_a_typed_zero(self):
         box = Box(1, 1, 1)
         apart = Pos(5, 0, 0) * Box(1, 1, 1)
@@ -375,6 +383,7 @@ class TestEmptyShapeGeometryQueries(unittest.TestCase):
         self.assertIsNone(Edge().common_plane())
         self.assertIsNone(Wire().common_plane())
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_nothing_meets_nothing(self):
         line = Edge.make_line((0, 0, 0), (1, 0, 0))
         for cls in (Edge, Wire, Face, Shell):
@@ -382,6 +391,9 @@ class TestEmptyShapeGeometryQueries(unittest.TestCase):
                 self.assertEqual(cls().intersect(line), [])
                 self.assertEqual(line.intersect(cls()), [])
 
+    @pytest.mark.kernel_gap(
+        "oriented-bounding-box", reason="needs the oriented bounding box of nothing"
+    )
     def test_oriented_bounding_box_of_nothing(self):
         box = Solid().oriented_bounding_box()
         self.assertTrue(box.is_empty)
@@ -435,6 +447,7 @@ class TestEmptyShapeBuilders(unittest.TestCase):
 class TestEmptyShapeOperations(unittest.TestCase):
     """An operation on nothing gives nothing, of the dimension it would make"""
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_operations_on_a_zero(self):
         line = Edge.make_line((0, 0, 0), (1, 0, 0))
         cases = [
@@ -462,6 +475,7 @@ class TestEmptyShapeOperations(unittest.TestCase):
                 self.assertIsInstance(result, cls)
                 self.assertTrue(result.is_empty)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_operations_that_need_something(self):
         with self.assertRaisesRegex(ValueError, "Nothing to fillet"):
             fillet(ShapeList(), 1)
@@ -472,6 +486,7 @@ class TestEmptyShapeOperations(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty tool"):
             Solid.make_box(1, 1, 1).split(Face())
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_an_empty_section_is_no_section(self):
         # a loft through one real section and one empty one has one section
         with self.assertRaisesRegex(ValueError, "More than one"):
@@ -489,12 +504,14 @@ class TestEmptyShapeOperations(unittest.TestCase):
         # the pieces of an object are typed as the result of a boolean would be
         self.assertIsInstance(Box(1, 1, 1).split(beyond), Part)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_split_by_perimeter_outside_the_face(self):
         face = Face.make_rect(4, 4)
         elsewhere = Pos(10, 0, 0) * Wire.make_rect(1, 1)
         self.assertTrue(face.split_by_perimeter(elsewhere).is_empty)
         self.assertTrue(Face().split_by_perimeter(Wire.make_rect(1, 1)).is_empty)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_trim_and_common_vertex_find_nothing(self):
         line = Edge.make_line((0, 0, 0), (1, 0, 0))
         apart = Edge.make_line((0, 5, 0), (1, 5, 0))

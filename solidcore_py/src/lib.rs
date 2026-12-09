@@ -34,6 +34,7 @@ mod assembly;
 mod dxf;
 mod hlr;
 mod meshing;
+mod offset;
 mod persist;
 
 /// The solidcore commit this binding is built against.
@@ -65,5 +66,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     blends::register(m)?;
     history::register(m)?;
     repair::register(m)?;
+    offset::register(m)?;
     Ok(())
 }

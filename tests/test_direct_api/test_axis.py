@@ -34,7 +34,7 @@ import numpy as np
 import pytest
 from build123d.geometry import Axis, Location, Plane, Vector
 
-try:  # tests that need these are marked occt_only or kernel_gap("topology")
+try:  # tests that need these are marked occt_only or kernel_gap
     from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
     from build123d.topology import Edge, Vertex
 except ImportError:
@@ -83,7 +83,7 @@ class TestAxis(unittest.TestCase):
         with self.assertRaises(ValueError):
             Axis((1, 2, 3), end_point=(1, 2, 3))
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_axis_from_edge(self):
         test_axis = Axis(Edge.make_line((1, 2, 3), (1, 2, 4)))
         self.assertAlmostEqual(test_axis.position, (1, 2, 3), 5)
@@ -197,7 +197,7 @@ class TestAxis(unittest.TestCase):
         axis = -Axis.X
         self.assertAlmostEqual(axis.direction, (-1, 0, 0), 5)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs an edge along an infinite axis")
     def test_axis_as_edge(self):
         edge = Edge(Axis.X)
         self.assertTrue(isinstance(edge, Edge))
@@ -222,7 +222,7 @@ class TestAxis(unittest.TestCase):
         self.assertAlmostEqual(i, (0.5, 0.5, 1.5), 5)
         self.assertIsNone(Axis.Y & Vector(2, 0, 0))
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_axis_intersect_shapes(self):
         common = (Axis.X.intersect(Edge.make_line((0, 0, 0), (1, 0, 0)))).edge()
         self.assertAlmostEqual(common.length, 1, 5)

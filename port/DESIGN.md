@@ -20,11 +20,17 @@ build123d class wraps which:
 | `Solid` | `sc.Body` of kind `"solid"` with one lump (one outer shell, any voids) |
 | `Shell` | `sc.Shell` view of a body, or a `"sheet"` `Body` |
 | `Face` | `sc.Face` view of a body, or a `"sheet"` `Body` with one face |
-| `Wire` | `kernel.Chain`: a tuple of edges (`sc.Edge` views or `sc.Curve`s) |
+| `Wire` | a free `sc.Wire` (an ordered chain of `sc.Curve`s), or a `kernel.Chain` (a tuple of `sc.Edge` views: a face's loop, edges picked from a body) |
 | `Edge` | `sc.Edge` view of a body, or a free `sc.Curve` |
-| `Vertex` | `sc.Vertex` view of a body, or a `kernel.Point` |
-| `Compound` (`Part`, `Sketch`, `Curve`) | `kernel.Group`: a tuple of values and a placement |
+| `Vertex` | `sc.Vertex` view of a body, or a `kernel.Point` (a point and a placement) |
+| `Compound` (`Part`, `Sketch`, `Curve`) | `kernel.Group`: a tuple of values and a placement; or one bare value (`Part(solid.wrapped)` keeps the body) |
 | an empty shape of any class | an empty `Group` (`kernel.empty()`) |
+
+A free `Wire` holds a binding `Wire` and a free `Edge` a binding `Curve`.
+Build them with the binding's constructors (`sc.Curve.line`, `.circle`,
+`.bspline`, ..., `sc.Wire(curves, tolerance, sequence)`), not with Chains of
+curves: `kernel.free_wire(curves)` makes an `sc.Wire` and falls back to a
+Chain only when the curves do not connect.
 
 `kernel.kind_of(value)` gives the class name for a value, and
 `Shape.cast(value)` builds the shape class for it. A one-face sheet body casts
@@ -34,8 +40,9 @@ a `Part` (a `Group` of solids).
 
 **Empty shapes.** The binding cannot make an empty `Body` (a record with no
 shells is refused), so emptiness lives on the Python side: an empty shape
-wraps an empty `Group`, which is falsy, has no sub-shapes, and pickles as
-`Group((), None)`. Setting `shape.wrapped = None` stores the empty `Group`.
+wraps an empty `Group`, which has no sub-shapes and pickles as
+`Group((), None)`. A `Group` defines no `__bool__` or `__len__`, so every
+value is truthy: `if shape.wrapped:` does not test emptiness. Setting `shape.wrapped = None` stores the empty `Group`.
 `Shape.is_empty` is `kernel.is_empty(shape.wrapped)`. Test `shape.is_empty`,
 never `wrapped is None`.
 
@@ -45,14 +52,18 @@ cheap, evaluated in the body's placed coordinates, and it knows its
 neighbours (`edge.faces()`, `face.loops()`, `vertex.edges()`). Fillet and
 chamfer take edge views of the body they act on, and shell takes face views.
 
-**Free values** stand alone: `Body`, `Curve`, `Point`, `Chain`, `Group`. A
-`Curve` or a `Point` has no placement; moving one transforms it.
+**Free values** stand alone: `Body`, `Curve`, `sc.Wire`, `Point`, `Chain`,
+`Group`. A `Curve` or an `sc.Wire` has no placement; moving one transforms
+it (an `sc.Wire` is rebuilt from its moved curves). A `Point` keeps its base
+point and a placement, so `Vertex(1, 2, 3).moved(loc).location` reads back.
 
-**Wire = Chain.** The binding has no wire body, so a wire is a `Chain` of
-edges in order. A face's loops come out as Chains (outer loop first). Edge
-direction inside a chain is not stored: `_evaluate.segments(chain)` orients
-each edge by how it connects to its neighbours. `Wire(edges)` makes a Chain;
-a Chain inside a Chain is flattened.
+**Wires.** `kernel.WIRES = (Chain, sc.Wire)`; use `kernel.wire_edges(value)`
+for the edges of either. A face's loops come out as Chains of views (outer
+loop first; a cylinder's seam appears twice in its loop). Edge direction
+inside a Chain is not stored: `_evaluate.segments(value)` orients each edge
+by how it connects to its neighbours (an `sc.Wire` is already ordered).
+`Wire(edges)` makes an `sc.Wire` when every edge is a free curve, else a
+Chain; a wire inside a wire is flattened.
 
 ## 2. How views become standalone shapes
 
@@ -62,9 +73,14 @@ a Chain inside a Chain is flattened.
 |---|---|
 | `sc.Face` | `face.to_sheet()`, a one-face sheet body (`KernelGapError` for a closed single-face body such as a sphere) |
 | `sc.Edge` | `edge.to_curve()` |
-| `sc.Vertex` | `kernel.Point` |
+| `sc.Vertex` | `kernel.Point`, with the body's placement |
 | `sc.Shell` | the body when it has one shell, else the lump holding the shell (`gap("shell-extraction")` if none) |
-| `Chain` | a Chain of the free forms of its edges |
+| `Chain` | `kernel.free_wire` of the free forms of its edges |
+
+The kernel's sheets are open: a closed shell of a solid cannot stand alone
+as a sheet, so `kernel.bodies()` of one raises `gap("closed-sheet")`, and
+`to_sheet()` of the only face of a closed body (a sphere) raises a
+`KernelGapError` from the binding.
 
 This happens where a view has to stand on its own: moving or transforming
 it, using it as a boolean operand (`kernel.bodies()`), measuring a distance
@@ -81,7 +97,9 @@ The location of a shape is the placement of its value:
   `group.placed_items()` applies it once and caches the result, so sub-shapes
   read twice from one compound are the same values (equal and hashing alike).
 - Views: the placement of their body.
-- `Curve`, `Point`, `Chain`: none (identity); moving transforms the geometry.
+- `Point`: `point.placement` on top of `point.base`; `point.xyz` is placed.
+- `Curve`, `sc.Wire`, `Chain`: none (identity); moving transforms the
+  geometry. A Chain of views is taken out of its body first.
 
 `kernel.moved(value, M)` composes, `kernel.located(value, M)` replaces (it is
 `moved(inverse(current) @ M)`), and `Shape.move/moved/locate/located` and
@@ -90,9 +108,12 @@ The location of a shape is the placement of its value:
 from `Location`.
 
 Transforms that are not rigid (scale, mirror, `transform_geometry`,
-`transform_shape`) use `kernel.transformed(value, M)`: the body is moved by
-`M` and then resolved (`body.moved(M).resolve()`), so the result carries the
-new geometry and no placement.
+`transform_shape`) use `kernel.transformed(value, M)`. As upstream, the
+value keeps its location: with placement `P`, the base geometry is
+transformed by `P⁻¹ M P` and `P` stays on top, so the placed result is
+`M` applied to the placed value and `shape.location` is unchanged (joints
+and labels attached to a location stay put). Groups are rebuilt item by
+item under the same placement.
 
 ## 4. Equality, hash and `is_same`
 
@@ -131,6 +152,15 @@ at 1e-4) classify as upstream does. The recognised parameters (origin, axis,
 x axis, radius, minor radius, half angle) are what `Face.radius`,
 `axis_of_rotation`, `is_planar`, `Edge.radius` and `arc_center` read.
 
+Always ask through `kernel.curve_type(edge)` and `kernel.surface_type(face)`.
+`kernel.curve_type` adds one step: a spline the kernel leaves unrecognised is
+compared with the circle through 17 samples, and read as that circle
+(`FittedCurveType`, `source == "fitted"`) when every sample is within the
+tolerance. Fillet corners come back from the kernel as rational splines that
+are exactly circular, and upstream calls them circles. Only curves stored as
+lines and circles have a parameter proportional to length
+(`kernel.has_constant_speed`).
+
 ## 6. Kernel results
 
 Every body the kernel returns is split with `kernel.lumps(body)` (a solid
@@ -143,15 +173,25 @@ a `Solid`, several a `Part` (`three_d._make_3d_result`). Booleans
 - intersect: the fusion of the arguments common with the fusion of the tools.
 
 The kernel merges coplanar faces itself, so `clean()` is a no-op and fuse's
-`glue` and `tol` are ignored.
+`glue` and `tol` are ignored. Known differences from OCCT that tests meet:
+
+- the order of sub-shapes (a box's vertices, edges and faces come out in
+  another order; `filter_by` keeps it);
+- chamfer corners: where three chamfered edges meet the kernel makes one
+  corner face, OCCT several (a 1x2x3 box chamfered 0.2: 18 faces, OCCT 26);
+- a sheet cut leaves faces lying on the tool's boundary, OCCT removes them;
+- fillet and chamfer skip seams and edges where the faces meet tangentially
+  (OCCT blends nothing there either).
 
 ## 7. Errors
 
 | Situation | Raised |
 |---|---|
 | the kernel or this port cannot do it yet | `KernelGapError`, made with `kernel.gap(gap_id, what)`; `error.operation == gap_id` |
-| fillet/chamfer refused (`KernelRefusalError`, `KernelError`) | `ValueError` as upstream, chained `from` the kernel error |
-| shell/offset refused | `RuntimeError` as upstream, chained |
+| fillet/chamfer refused (`KernelRefusalError`, `KernelError`), or a result that is not valid | `ValueError` as upstream, chained `from` the kernel error |
+| a boolean refused | `ValueError`, chained |
+| shell/offset/thicken refused | `RuntimeError` as upstream, chained |
+| draft refused, or a face it cannot draft | `DraftAngleError` as upstream, chained |
 | a method not yet ported meets a kernel value | `KernelGapError` via `kernel.guard_unported` |
 
 `KernelGapError` always propagates: never catch it to fall back to something
@@ -162,9 +202,12 @@ errors directly can be added later without changing call sites.
 Unported code: the classes `Mixin1D`, `Edge`, `Wire`, `Mixin2D`, `Face` and
 `Shell` still contain OCP methods. `kernel.guard_unported(cls, gap_id,
 ported={...})` wraps every method of the class that is not in `ported` so
-that the TypeError/AttributeError an OCP call raises on a kernel value, or a
-TopoDS result reaching `Shape.__init__` (`gap("occt-shape")`), becomes
-`KernelGapError(gap_id)` (`"curves"` for 1D, `"faces"` for 2D). When you port
+that the failure of an OCP call on a kernel value becomes
+`KernelGapError(gap_id)` (`"curves"` for 1D, `"faces"` for 2D). What counts
+as such a failure: a TypeError about incompatible arguments, an
+AttributeError on a kernel value or a `build123d.geometry` object (whose OCP
+conversions such as `Vector.to_pnt` and `Plane.wrapped` are gone), and a
+TopoDS result reaching `Shape.__init__` (`gap("occt-shape")`). When you port
 a method, add its name to the `ported` set at the bottom of the module.
 
 ### Gap ids in use
@@ -174,16 +217,24 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `curves` | making or editing curves, wires; unported Edge/Wire methods |
 | `faces` | making faces (from wires, planes, surfaces); unported Face/Shell methods |
 | `sew` | sewing faces into a shell |
-| `extrude`, `revolve`, `loft`, `sweep`, `thicken`, `draft` | the solid builders |
+| `extrude`, `revolve`, `loft`, `sweep`, `dprism` | the solid builders |
 | `text` | text |
 | `history` | `Select.LAST` / `Select.NEW` and shape history |
-| `partial-primitive` | primitives with partial angles (wedge-shaped cylinder, sphere segment, ...) |
+| `partial-primitive` | a torus with start/end angles (other partial primitives work) |
 | `asymmetric-chamfer` | chamfer with two distances or a distance and an angle |
-| `offset`, `offset-arc` | offset of a closed solid; `Kind.ARC` walls that need rounded corners |
+| `chamfer-corner` | tests that count OCCT's chamfer corner faces |
+| `offset-arc` | `Kind.ARC` walls with openings that need rounded corners |
+| `shell` | shell or offset of several solids at once |
 | `shell-extraction` | one shell out of a body with several |
+| `closed-sheet` | a closed shell or the only face of a closed body as a sheet |
+| `sheet-cut-on-boundary`, `mixed-dimension-boolean` | sheet booleans that keep boundary faces; booleans mixing solids with faces or edges |
+| `unclean-boolean` | a boolean that keeps the faces it split (`SkipClean`) |
 | `split` | split by anything but a plane |
-| `section`, `ray-intersection`, `touch` | sections, axis/face hits, touch tests |
-| `oriented-bounding-box`, `uv-tessellation`, `to-splines`, `heal`, `convexity` | as named |
+| `section`, `ray-intersection`, `touch`, `projection`, `hlr` | sections, axis/face hits, touch tests, projection, hidden lines |
+| `distance` | distances between kinds of value not yet handled |
+| `inertia` | the inertia tensor of a face or an edge |
+| `oriented-bounding-box` | the oriented bounding box of nothing |
+| `uv-tessellation`, `to-splines`, `heal`, `convexity` | as named (`convexity`: a vertex at a face corner) |
 | `occt-shape` | an OCP object reached a Shape constructor |
 
 Add new ids freely; keep them short and lower-case with hyphens.
@@ -226,6 +277,9 @@ def test_fuse_faces(self): ...   # the assertion was changed and must pass
   shape with `Shape.cast(value)` or the class constructor.
 - Bodies for an operation: `kernel.bodies(value, "operation name")` gives
   the bodies of any 3D or 2D value (views become sheets).
+- Operations that take faces of a body (shell, offset_faces, draft) take
+  views of *that* body object: check `view.body is body` and pass views (or
+  `view.index` where the binding asks for record indices).
 - Placement: give primitives `placement=_matrix_of(plane.location)` rather
   than moving them afterwards.
 - Mass properties: `shape_core._mass_properties(value)` returns `volume`
