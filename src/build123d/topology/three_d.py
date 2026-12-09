@@ -88,6 +88,7 @@ from build123d.geometry import (
 
 from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
+from .history import ShapeHistory
 from . import _kernel as kernel
 from ._kernel import (
     Body,
@@ -221,10 +222,15 @@ class Mixin3D(Shape[TOPODS]):
         return cast("Part", Shape.make_composite([Solid(v) for v in values], 3))
 
     def _blend(
-        self, operation: str, edge_list: Iterable[Edge], size: float
+        self,
+        operation: str,
+        edge_list: Iterable[Edge],
+        size: float,
+        records: list | None = None,
     ) -> list[Body]:
         """The bodies of self with ``edge_list`` filleted or chamfered by the
-        kernel, each edge on the body it belongs to"""
+        kernel, each edge on the body it belongs to; the record of what it did
+        is appended to ``records`` if given"""
         edges = list(edge_list)
         own = kernel.bodies(self.wrapped, operation)
         by_body: dict[int, list] = {}
@@ -241,11 +247,25 @@ class Mixin3D(Shape[TOPODS]):
                 # faces meet tangentially have no crease to blend
                 continue
             by_body.setdefault(id(view.body), []).append(view)
-        function = sc.fillet if operation == "fillet" else sc.chamfer
-        return [
-            function(body, by_body[id(body)], size) if id(body) in by_body else body
-            for body in own
-        ]
+        kind = "round" if operation == "fillet" else "chamfer"
+        blended = []
+        side_by_side: dict = {}
+        for body in own:
+            if id(body) not in by_body:
+                blended.append(body)
+                continue
+            result, record = sc.blend(
+                body, by_body[id(body)], size, kind=kind, history=True
+            )
+            blended.append(result)
+            side_by_side.update(
+                ShapeHistory.from_kernel(
+                    record, [body], result, blended=by_body[id(body)]
+                )._flattened()
+            )
+        if records is not None:
+            records.append(ShapeHistory([side_by_side], before=[self.wrapped]))
+        return blended
 
     # ---- Instance Methods ----
 
@@ -304,7 +324,10 @@ class Mixin3D(Shape[TOPODS]):
         if length2 is not None and length2 != length:
             raise gap("asymmetric-chamfer", "a chamfer with two different lengths")
         try:
-            new_shape = self._make_3d_result(self._blend("chamfer", edge_list, length))
+            records: list[ShapeHistory] = []
+            new_shape = self._make_3d_result(
+                self._blend("chamfer", edge_list, length, records)
+            )
             if not new_shape.is_valid:
                 raise KernelError("the chamfered shape is not valid")
         except KernelGapError:
@@ -314,7 +337,7 @@ class Mixin3D(Shape[TOPODS]):
                 "Failed creating a chamfer, try a smaller length value(s)"
             ) from err
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
-        return new_shape
+        return new_shape._made_by(records[0] if records else None)
 
     def dprism(
         self,
@@ -360,7 +383,10 @@ class Mixin3D(Shape[TOPODS]):
             Solid | Part: Filleted solid or 3D composite
         """
         try:
-            new_shape = self._make_3d_result(self._blend("fillet", edge_list, radius))
+            records: list[ShapeHistory] = []
+            new_shape = self._make_3d_result(
+                self._blend("fillet", edge_list, radius, records)
+            )
             if not new_shape.is_valid:
                 raise KernelError("the filleted shape is not valid")
         except KernelGapError:
@@ -372,7 +398,7 @@ class Mixin3D(Shape[TOPODS]):
                 f" radius"
             ) from err
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
-        return new_shape
+        return new_shape._made_by(records[0] if records else None)
 
     def hollow(
         self,

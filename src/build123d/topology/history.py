@@ -8,14 +8,17 @@ date: September 10, 2026
 desc:
     What an operation did to the sub-shapes of its inputs, as the kernel
     reports it: which sub-shapes it left alone, which it rebuilt (modified),
-    which it created from another (generated) and which it removed. Wraps
-    OCCT's BRepTools_History so the record from one operation can be merged
-    with the next and the chain read from the original inputs to the final
-    result.
+    which it created from another (generated) and which it removed. The
+    record from one operation can be merged with the next and the chain read
+    from the original inputs to the final result.
 
     The builders use this to answer Select.LAST and Select.NEW without
     comparing shapes before and after: a face the operation only trimmed is
     a modified face, not a new one.
+
+    The kernel reports what became of faces and edges; solids are followed
+    as whole bodies. It keeps no history of vertices, so a selection of
+    vertices by what an operation did is a kernel gap.
 
 license:
 
@@ -37,61 +40,56 @@ license:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from typing import Protocol
+from collections.abc import Iterable, Sequence
+from typing import Any
 
-import OCP.TopAbs as ta
-from OCP.BRepAlgoAPI import BRepAlgoAPI_BuilderAlgo
-from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
-from OCP.BRepTools import BRepTools_History
-from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-from OCP.TopExp import TopExp
-from OCP.TopoDS import TopoDS_Shape
-from OCP.collections import (
-    DataMap_TopoDS_Shape_TopoDS_Shape_TopTools_ShapeMapHasher,
-    IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher,
-    List_TopoDS_Shape,
-    Map_TopoDS_Shape_TopTools_ShapeMapHasher,
-)
+import numpy as np
 from typing_extensions import Self
 
-from .kernel import list_shapes
+from . import _kernel as kernel
+from ._kernel import Body, gap, sc
 
-# The sub-shape types BRepTools_History records; wires, shells and compounds
-# are containers and are not tracked
-TRACKED_TYPES = (ta.TopAbs_VERTEX, ta.TopAbs_EDGE, ta.TopAbs_FACE, ta.TopAbs_SOLID)
+# How a sub-shape of a result relates to a sub-shape it came from
+KEPT = "kept"  # the same sub-shape, carried through unchanged
+MODIFIED = "modified"  # rebuilt: trimmed, split, merged or moved
+GENERATED = "generated"  # made from a sub-shape of another kind
 
-
-class MakeShapeLike(Protocol):
-    """The history interface every BRepBuilderAPI_MakeShape descendant has."""
-
-    # pylint: disable=invalid-name,missing-function-docstring
-    def Generated(self, shape: TopoDS_Shape, /) -> List_TopoDS_Shape: ...
-    def Modified(self, shape: TopoDS_Shape, /) -> List_TopoDS_Shape: ...
+# Step: a result sub-shape -> the input sub-shapes it came from, each with how
+Step = dict[Any, list[tuple[Any, str]]]
 
 
-def _answers(
-    query: Callable[[TopoDS_Shape], List_TopoDS_Shape], shape: TopoDS_Shape
-) -> list[TopoDS_Shape]:
-    """What an algorithm says about one sub-shape, or nothing if it will not say."""
-    # OCP binds each OCCT failure straight to Exception, with no common base:
-    # BRepFilletAPI_MakeFillet2d raises Standard_Failure on one build and
-    # Standard_TypeMismatch on another when asked about a vertex or a face
-    try:
-        return list_shapes(query(shape))
-    except Exception:  # pylint: disable=broad-exception-caught
-        return []
+def _then(first: str, second: str) -> str:
+    """The relation of two relations one after the other"""
+    if GENERATED in (first, second):
+        return GENERATED
+    if MODIFIED in (first, second):
+        return MODIFIED
+    return KEPT
 
 
-def tracked_subshapes(shapes: Iterable[TopoDS_Shape]) -> list[TopoDS_Shape]:
-    """Every distinct vertex, edge, face and solid of the given shapes."""
-    found = IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher()
-    for shape in shapes:
-        if shape is None or shape.IsNull():
+def _key(sub: Any) -> Any:
+    return kernel.same_key(sub)
+
+
+def _is_vertex(shape: Any) -> bool:
+    return isinstance(shape, (sc.Vertex, kernel.Point))
+
+
+def tracked_subshapes(values: Iterable[Any]) -> list[Any]:
+    """Every distinct edge, face and solid of the given kernel values: what a
+    record can speak of (vertices have no history)"""
+    found: list[Any] = []
+    seen: set = set()
+    for value in values:
+        if value is None or kernel.is_empty(value):
             continue
-        for shape_type in TRACKED_TYPES:
-            TopExp.MapShapes_s(shape, shape_type, found)
-    return [found(i + 1) for i in range(found.Extent())]
+        for kind in ("Edge", "Face", "Solid"):
+            for sub in kernel.entities(value, kind):
+                key = _key(sub)
+                if key not in seen:
+                    seen.add(key)
+                    found.append(sub)
+    return found
 
 
 class ShapeHistory:
@@ -101,12 +99,13 @@ class ShapeHistory:
     result: untouched (it is still there, unchanged), modified (rebuilt into
     one or more sub-shapes of the same kind), generating (a sub-shape of
     another kind was made from it, as a face is made from an edge by an
-    extrusion) or removed. Booleans and ``ShapeUpgrade_UnifySameDomain``
-    hand over a complete record; other algorithms answer per sub-shape and
-    :meth:`from_algorithm` collects those answers.
+    extrusion) or removed.
 
-    Records chain with :meth:`merge`, so that after a fuse and a clean a face
-    of the original input still maps to the face it became.
+    A record is a chain of steps, one per kernel operation; each step says,
+    for every face, edge and solid of that operation's result, which
+    sub-shapes of its operands it came from. Records chain with
+    :meth:`merge`, so that a face of the original input still maps to the
+    face it became after several operations.
 
     A record also knows which inputs were already there (``before``) and which
     the operation brought in (``brought``): for ``a + b`` the argument and the
@@ -116,114 +115,152 @@ class ShapeHistory:
 
     def __init__(
         self,
-        history: BRepTools_History | None = None,
-        before: Iterable[TopoDS_Shape] = (),
-        brought: Iterable[TopoDS_Shape] = (),
+        history: Iterable[Step] | None = None,
+        before: Iterable[Any] = (),
+        brought: Iterable[Any] = (),
     ):
-        self.wrapped = BRepTools_History() if history is None else history
-        self.before: list[TopoDS_Shape] = list(before)
-        self.brought: list[TopoDS_Shape] = list(brought)
+        self.steps: list[Step] = [] if history is None else list(history)
+        self.before: list[Any] = list(before)
+        self.brought: list[Any] = list(brought)
         self._traces: tuple[Trace, Trace] | None = None
+        self._resolved: dict[Any, frozenset] = {}
 
     # ---- Constructors ----
 
     @classmethod
-    def from_boolean(
+    def from_kernel(
         cls,
-        operation: BRepAlgoAPI_BuilderAlgo,
-        before: Iterable[TopoDS_Shape] = (),
-        brought: Iterable[TopoDS_Shape] = (),
+        record: Any,
+        operands: Sequence[Body],
+        result: Body,
+        lumps: Sequence[tuple[Body, list[int], list[int]]] | None = None,
+        before: Iterable[Any] = (),
+        brought: Iterable[Any] = (),
+        blended: Sequence[Any] = (),
     ) -> ShapeHistory:
-        """The record a boolean operation (or splitter) kept while building."""
-        return cls(operation.History(), before, brought)
+        """The record of one kernel operation
 
-    @classmethod
-    def from_unify(cls, upgrader: ShapeUpgrade_UnifySameDomain) -> ShapeHistory:
-        """The record of a ``clean``."""
-        return cls(upgrader.History())
-
-    @classmethod
-    def from_algorithm(
-        cls,
-        algorithm: MakeShapeLike,
-        inputs: Iterable[TopoDS_Shape],
-        result: TopoDS_Shape,
-    ) -> ShapeHistory:
-        """Collect the per-sub-shape answers of a ``BRepBuilderAPI_MakeShape``.
-
-        ``IsDeleted`` is not consulted: several algorithms answer it for the
-        sub-shape kinds they track and guess for the rest, so a sub-shape is
-        removed when it is neither still in ``result`` nor modified into
-        something that is. An algorithm that raises when asked about a kind it
-        does not track (``BRepFilletAPI_MakeFillet2d`` only answers for edges)
-        is taken to have no answer for it.
+        Args:
+            record: the kernel's ``History`` of the operation
+            operands: the bodies it was given, in the kernel's operand order
+            result: the body it returned
+            lumps: the result split into solids, as
+                ``kernel.lumps_with_indices(result)``; the record then speaks
+                of the lumps' sub-shapes
+            before, brought: the inputs that were there and that were brought
+            blended: for a fillet or chamfer, the edges of the first operand
+                it rounded off; each new face the kernel attributes to nothing
+                is generated from the nearest of them
         """
-        inputs = list(inputs)
-        history = cls(before=inputs)
-        present = Map_TopoDS_Shape_TopTools_ShapeMapHasher()
-        for sub in tracked_subshapes([result]):
-            present.Add(sub)
-        for sub in tracked_subshapes(inputs):
-            modified = _answers(algorithm.Modified, sub)
-            for shape in modified:
-                history.wrapped.AddModified(sub, shape)
-            for shape in _answers(algorithm.Generated, sub):
-                if BRepTools_History.IsSupportedType_s(shape):
-                    history.wrapped.AddGenerated(sub, shape)
-            if not modified and not present.Contains(sub):
-                history.wrapped.Remove(sub)
-        return history
+        if lumps is None:
+            lumps = [
+                (
+                    result,
+                    list(range(len(result.faces()))),
+                    list(range(len(result.edges()))),
+                )
+            ]
+        step: Step = {}
+        operand_faces = [o.faces() for o in operands]
+        operand_edges = [o.edges() for o in operands]
+
+        def sources(origins, change, kind):
+            found = []
+            for operand, relation, index in origins:
+                if operand >= len(operands):
+                    continue
+                if relation in ("face", "offset_of"):
+                    source = operand_faces[operand][index]
+                    same_kind = kind == "face"
+                elif relation == "edge":
+                    source = operand_edges[operand][index]
+                    same_kind = kind == "edge"
+                elif relation == "along_edge":
+                    source = operand_edges[operand][index]
+                    same_kind = False
+                elif relation == "along_face":
+                    source = operand_faces[operand][index]
+                    same_kind = False
+                else:  # swept from a profile curve, a cap: no sub-shape of a body
+                    continue
+                if not same_kind:
+                    how = GENERATED
+                elif change == "kept":
+                    how = KEPT
+                else:
+                    how = MODIFIED
+                found.append((source, how))
+            return found
+
+        face_changes = record.face_changes
+        edge_changes = record.edge_changes
+        face_origins = list(record.face_origins)
+        edge_origins = list(record.edge_origins)
+        if blended:
+            result_faces = result.faces()
+            middles = []
+            for edge in blended:
+                start, end = edge.interval
+                middles.append((edge, edge.point_at((start + end) / 2)))
+            for old, origins in enumerate(face_origins):
+                if origins or face_changes[old] == "kept":
+                    continue
+                face = result_faces[old]
+                nearest = min(middles, key=lambda pair: face.closest_point(pair[1])[2])
+                face_origins[old] = [(0, "along_edge", nearest[0].index)]
+        result_edges = result.edges()
+        for old, origins in enumerate(edge_origins):
+            if origins or edge_changes[old] == "kept":
+                continue
+            # an edge made where faces meet, as two faces of a boolean
+            # intersect, comes from no edge: it is generated from the input
+            # faces of the faces it bounds
+            between = []
+            for face in result_edges[old].faces():
+                between.extend(
+                    (operand, "along_face", index)
+                    for operand, relation, index in face_origins[face.index]
+                    if relation in ("face", "offset_of")
+                )
+            edge_origins[old] = between
+        for lump, faces, edges in lumps:
+            own_faces = lump.faces()
+            own_edges = lump.edges()
+            contributing: dict[int, list[str]] = {}
+            for new, old in enumerate(faces):
+                step[_key(own_faces[new])] = sources(
+                    face_origins[old], face_changes[old], "face"
+                )
+                for operand, _relation, _index in face_origins[old]:
+                    contributing.setdefault(operand, []).append(face_changes[old])
+            for new, old in enumerate(edges):
+                step[_key(own_edges[new])] = sources(
+                    edge_origins[old], edge_changes[old], "edge"
+                )
+            # a solid is carried through when it is one operand's, unchanged;
+            # any other solid of the result is a new one
+            solid_sources: list[tuple[Any, str]] = []
+            if len(contributing) == 1:
+                ((operand, changes),) = contributing.items()
+                if (
+                    operand < len(operands)
+                    and all(c == "kept" for c in changes)
+                    and len(changes) == len(operand_faces[operand])
+                ):
+                    solid_sources.append((operands[operand], KEPT))
+            step[_key(lump)] = solid_sources
+        return cls([step], before, brought)
 
     @classmethod
-    def from_sewing(
-        cls, sewing: BRepBuilderAPI_Sewing, inputs: Iterable[TopoDS_Shape]
-    ) -> ShapeHistory:
-        """The record of sewing faces into a shell.
+    def _unsupported(cls, *_args: Any, **_kwargs: Any) -> ShapeHistory:
+        raise gap("history", "a record of another kernel's algorithm")
 
-        Sewing reports faces it rebuilt through ``Modified`` and the edges and
-        vertices it merged through ``ModifiedSubShape``; a face it dropped as a
-        duplicate is neither, and is recorded as removed.
-        """
-        inputs = list(inputs)
-        history = cls(before=inputs)
-        present = Map_TopoDS_Shape_TopTools_ShapeMapHasher()
-        for sub in tracked_subshapes([sewing.SewedShape()]):
-            present.Add(sub)
-        for sub in tracked_subshapes(inputs):
-            if sub.ShapeType() == ta.TopAbs_FACE:
-                if sewing.IsModified(sub):
-                    history.wrapped.AddModified(sub, sewing.Modified(sub))
-                elif not present.Contains(sub):
-                    history.wrapped.Remove(sub)
-            elif sewing.IsModifiedSubShape(sub):
-                history.wrapped.AddModified(sub, sewing.ModifiedSubShape(sub))
-            elif not present.Contains(sub):
-                history.wrapped.Remove(sub)
-        return history
-
-    @classmethod
-    def from_relocation(cls, before: TopoDS_Shape, after: TopoDS_Shape) -> ShapeHistory:
-        """The record of moving a shape: each sub-shape modified into its moved self.
-
-        A move keeps every TShape and changes the root Location. Normalize each
-        child by its root Location so repeated instances keep their relative
-        placements. Sub-shapes whose Location did not change are left untouched.
-        """
-        history = cls(before=[before])
-        before_location = before.Location()
-        after_location = after.Location()
-        before_to_local = before_location.Inverted()
-        after_to_local = after_location.Inverted()
-        placed = DataMap_TopoDS_Shape_TopoDS_Shape_TopTools_ShapeMapHasher()
-        for sub in tracked_subshapes([after]):
-            placed.Bind(sub.Moved(after_to_local), sub)
-        for sub in tracked_subshapes([before]):
-            key = sub.Moved(before_to_local)
-            if placed.IsBound(key):
-                moved = placed.Find(key)
-                if not moved.IsSame(sub):
-                    history.wrapped.AddModified(sub, moved)
-        return history
+    # The records of OpenCASCADE's algorithms have no counterpart here
+    from_boolean = _unsupported
+    from_unify = _unsupported
+    from_algorithm = _unsupported
+    from_sewing = _unsupported
+    from_relocation = _unsupported
 
     @classmethod
     def of(cls, *shapes: object) -> ShapeHistory | None:
@@ -238,51 +275,108 @@ class ShapeHistory:
         for shape in shapes:
             if isinstance(shape, (list, tuple)):
                 nested = cls.of(*shape)
-                if nested is not None:
+                if nested is not None and not any(nested is f for f in found):
                     found.append(nested)
             else:
                 history = getattr(shape, "_history", None)
-                if isinstance(history, ShapeHistory):
+                if isinstance(history, ShapeHistory) and not any(
+                    history is f for f in found
+                ):
                     found.append(history)
         if not found:
             return None
         if len(found) == 1:
             return found[0]
-        merged = cls(
+        # records side by side: each speaks of its own result's sub-shapes
+        side_by_side: Step = {}
+        for history in found:
+            side_by_side.update(history._flattened())
+        return cls(
+            [side_by_side],
             before=[s for h in found for s in h.before],
             brought=[s for h in found for s in h.brought],
         )
-        for history in found:
-            merged.merge(history)
-        return merged
 
     # ---- Instance Methods ----
 
-    def add_modified(self, before: TopoDS_Shape, after: TopoDS_Shape) -> Self:
-        """Record that ``before`` was rebuilt into ``after``.
+    def _flattened(self) -> Step:
+        """The whole chain as one step from the last result's sub-shapes"""
+        if not self.steps:
+            return {}
+        return {key: list(self._resolve(key)) for key in self.steps[-1]}
 
-        For what an algorithm did but does not say: ``BRepFilletAPI_MakeFillet2d``
-        rebuilds the face it works on without reporting it.
-        """
-        if BRepTools_History.IsSupportedType_s(before):
-            self.wrapped.AddModified(before, after)
+    def _resolve(self, key: Any) -> frozenset:
+        """The input sub-shapes a result sub-shape came from, through every
+        step, each with how; a sub-shape no step speaks of is itself"""
+        cached = self._resolved.get(key)
+        if cached is not None:
+            return cached
+        current: set[tuple[Any, str]] = {(key, KEPT)}
+        for step in reversed(self.steps):
+            following: set[tuple[Any, str]] = set()
+            for sub, how in current:
+                origins = step.get(sub)
+                if origins is None:
+                    following.add((sub, how))
+                    continue
+                for source, relation in origins:
+                    following.add((_key(source), _then(relation, how)))
+            current = following
+        resolved = frozenset(current)
+        self._resolved[key] = resolved
+        return resolved
+
+    def add_modified(self, before: Any, after: Any) -> Self:
+        """Record that ``before`` was rebuilt into ``after``."""
+        if before is None or after is None:
+            return self
+        self.steps.append({_key(after): [(before, MODIFIED)]})
+        self._forget()
+        return self
+
+    def add_same(self, before: Body, after: Body) -> Self:
+        """Record that ``after`` is ``before`` described anew (moved, or put on
+        another frame): its faces, edges and solids, number for number, are
+        those of ``before``"""
+        if before is after:
+            return self
+        pairs = [(before, after)]
+        for kind in ("faces", "edges"):
+            old = getattr(before, kind)()
+            new = getattr(after, kind)()
+            if len(old) != len(new):
+                return self
+            pairs.extend(zip(old, new))
+        last = self.steps[-1] if self.steps else None
+        added: Step = {}
+        for was, now in pairs:
+            if last is not None and _key(was) in last:
+                # a result of the last step: it is now known by another name
+                last[_key(now)] = last.pop(_key(was))
+            else:
+                added[_key(now)] = [(was, KEPT)]
+        if added:
+            self.steps.append(added)
+        self._forget()
         return self
 
     def merge(self, later: ShapeHistory | None) -> Self:
         """Extend this record with the operation that came after it."""
-        if later is not None:
-            self.wrapped.Merge(later.wrapped)
-            self._traces = None
+        if later is not None and later is not self:
+            self.steps.extend(later.steps)
+            self._forget()
         return self
 
-    def with_inputs(
-        self, before: Iterable[TopoDS_Shape], brought: Iterable[TopoDS_Shape]
-    ) -> Self:
+    def with_inputs(self, before: Iterable[Any], brought: Iterable[Any]) -> Self:
         """Say which inputs were already there and which were brought in."""
         self.before = list(before)
         self.brought = list(brought)
         self._traces = None
         return self
+
+    def _forget(self) -> None:
+        self._traces = None
+        self._resolved = {}
 
     def _from(self) -> tuple[Trace, Trace]:
         """The record read from the result's side, for each set of inputs."""
@@ -290,21 +384,20 @@ class ShapeHistory:
             self._traces = (Trace(self, self.before), Trace(self, self.brought))
         return self._traces
 
-    def is_last(self, shape: TopoDS_Shape) -> bool:
+    def is_last(self, shape: Any) -> bool:
         """Did the operation bring this sub-shape of the result in, or create it?
 
         A sub-shape that descends from something brought in, untouched or
         rebuilt, is last, including one that also descends from what was there
-        before, such as the vertex a new edge shares with an old one. One that
-        descends only from what was there before is not. One the record cannot
-        attribute to any input is new, and so last.
+        before. One that descends only from what was there before is not. One
+        the record cannot attribute to any input is new, and so last.
         """
         from_before, from_brought = self._from()
         if from_brought.is_untouched(shape) or from_brought.is_modified(shape):
             return True
         return not (from_before.is_untouched(shape) or from_before.is_modified(shape))
 
-    def is_new(self, shape: TopoDS_Shape) -> bool:
+    def is_new(self, shape: Any) -> bool:
         """Did this sub-shape of the result exist in no input, in any form?"""
         from_before, from_brought = self._from()
         for trace in (from_brought, from_before):
@@ -312,25 +405,41 @@ class ShapeHistory:
                 return False
         return True
 
-    def modified(self, shape: TopoDS_Shape) -> list[TopoDS_Shape]:
+    def _descendants(self, shape: Any, how: str) -> list[Any]:
+        """The sub-shapes of the result that came from ``shape`` as ``how``"""
+        if _is_vertex(shape):
+            raise gap("history", "what an operation did to a vertex")
+        if not isinstance(shape, (sc.Face, sc.Edge, Body)) or not self.steps:
+            return []
+        key = _key(shape)
+        return [
+            result
+            for result in self.steps[-1]
+            if result != key and (key, how) in self._resolve(result)
+        ]
+
+    def modified(self, shape: Any) -> list[Any]:
         """What an input sub-shape was rebuilt into, if anything."""
-        if not BRepTools_History.IsSupportedType_s(shape):
-            return []
-        return list_shapes(self.wrapped.Modified(shape))
+        return self._descendants(shape, MODIFIED)
 
-    def generated(self, shape: TopoDS_Shape) -> list[TopoDS_Shape]:
+    def generated(self, shape: Any) -> list[Any]:
         """What was made from an input sub-shape, if anything."""
-        if not BRepTools_History.IsSupportedType_s(shape):
-            return []
-        return list_shapes(self.wrapped.Generated(shape))
+        return self._descendants(shape, GENERATED)
 
-    def is_removed(self, shape: TopoDS_Shape) -> bool:
+    def is_removed(self, shape: Any) -> bool:
         """Was an input sub-shape removed by the operation?"""
-        return BRepTools_History.IsSupportedType_s(shape) and self.wrapped.IsRemoved(
-            shape
-        )
+        if _is_vertex(shape):
+            raise gap("history", "what an operation did to a vertex")
+        if not isinstance(shape, (sc.Face, sc.Edge, Body)) or not self.steps:
+            return False
+        key = _key(shape)
+        for result in self.steps[-1]:
+            for source, how in self._resolve(result):
+                if source == key and how != GENERATED:
+                    return False
+        return True
 
-    def trace(self, inputs: Iterable[TopoDS_Shape]) -> Trace:
+    def trace(self, inputs: Iterable[Any]) -> Trace:
         """Index the record from the result's side for the given inputs."""
         return Trace(self, inputs)
 
@@ -343,35 +452,135 @@ class Trace:
     modified from one, or was generated from one.
     """
 
-    def __init__(self, history: ShapeHistory, inputs: Iterable[TopoDS_Shape]):
-        self.untouched = Map_TopoDS_Shape_TopTools_ShapeMapHasher()
-        self.modified_from = DataMap_TopoDS_Shape_TopoDS_Shape_TopTools_ShapeMapHasher()
-        self.generated_from = (
-            DataMap_TopoDS_Shape_TopoDS_Shape_TopTools_ShapeMapHasher()
-        )
-        for sub in tracked_subshapes(inputs):
-            self.untouched.Add(sub)
-            for shape in history.modified(sub):
-                self.modified_from.Bind(shape, sub)
-            for shape in history.generated(sub):
-                self.generated_from.Bind(shape, sub)
+    def __init__(self, history: ShapeHistory, inputs: Iterable[Any]):
+        self.history = history
+        self.inputs = {_key(sub) for sub in tracked_subshapes(inputs)}
 
-    def is_untouched(self, shape: TopoDS_Shape) -> bool:
+    def _relations(self, shape: Any) -> set[str]:
+        if _is_vertex(shape):
+            raise gap("history", "what an operation did to a vertex")
+        return {
+            how
+            for source, how in self.history._resolve(_key(shape))
+            if source in self.inputs
+        }
+
+    def is_untouched(self, shape: Any) -> bool:
         """Was this result sub-shape an input sub-shape, unchanged?"""
-        return self.untouched.Contains(shape)
+        return KEPT in self._relations(shape)
 
-    def is_modified(self, shape: TopoDS_Shape) -> bool:
+    def is_modified(self, shape: Any) -> bool:
         """Was this result sub-shape rebuilt from an input sub-shape?"""
-        return self.modified_from.IsBound(shape)
+        return MODIFIED in self._relations(shape)
 
-    def is_generated(self, shape: TopoDS_Shape) -> bool:
+    def is_generated(self, shape: Any) -> bool:
         """Was this result sub-shape made from an input sub-shape of another kind?"""
-        return self.generated_from.IsBound(shape)
+        return GENERATED in self._relations(shape)
 
-    def is_descendant(self, shape: TopoDS_Shape) -> bool:
+    def is_descendant(self, shape: Any) -> bool:
         """Did this result sub-shape come from the inputs in any way?"""
-        return (
-            self.is_untouched(shape)
-            or self.is_modified(shape)
-            or self.is_generated(shape)
-        )
+        return bool(self._relations(shape))
+
+
+def _sheet_pieces(result: Body) -> list[tuple[Body, list[int], list[int]]]:
+    """A sheet result as the one-face sheets a boolean of faces gives, each with
+    the record indices in ``result`` of its face and of its edges"""
+    faces = result.faces()
+    if len(faces) <= 1:
+        return [
+            (
+                result,
+                list(range(len(faces))),
+                list(range(len(result.edges()))),
+            )
+        ]
+    index_of = {_key(edge): i for i, edge in enumerate(result.edges())}
+    pieces = []
+    for number, face in enumerate(faces):
+        sheet = face.to_sheet()
+        bounding = face.edges()
+        edges = []
+        for edge in sheet.edges():
+            start, end = edge.interval
+            middle = np.array(edge.point_at((start + end) / 2))
+            match = None
+            for candidate in bounding:
+                low, high = candidate.interval
+                there = np.array(candidate.point_at((low + high) / 2))
+                if np.linalg.norm(there - middle) < 1e-7:
+                    match = candidate
+                    break
+            if match is None or _key(match) not in index_of:
+                edges = []
+                break
+            edges.append(index_of[_key(match)])
+        if len(edges) != len(sheet.edges()):
+            edges = []  # unmatched: the piece's edges are not attributed
+        pieces.append((sheet, [number], edges))
+    return pieces
+
+
+def _recorded_step(
+    operation: str, body: Body, tools: Sequence[Body], split: bool
+) -> tuple[list[Body], ShapeHistory]:
+    """One kernel boolean with its record; the result in solids or one-face
+    sheets when ``split``, else whole"""
+    answer = sc.boolean(operation, body, list(tools), history=True)
+    if answer is None or answer[0] is None or answer[0].kind == "empty":
+        return [], ShapeHistory()
+    result, record = answer
+    operands = [body, *tools]
+    if not split:
+        lumps = None
+    elif result.kind == "sheet":
+        lumps = _sheet_pieces(result)
+    else:
+        lumps = kernel.lumps_with_indices(result)
+    history = ShapeHistory.from_kernel(record, operands, result, lumps)
+    if lumps is None:
+        return [result], history
+    return [lump for lump, _faces, _edges in lumps], history
+
+
+def recorded_boolean(
+    arg_bodies: list[Body], tool_bodies: list[Body], operation: str
+) -> tuple[list[Body], ShapeHistory]:
+    """The boolean of argument and tool bodies, as the kernel's booleans give
+    it, with the record of what it did to their faces, edges and solids
+
+    Returns:
+        the result's solids (or one-face sheets for a boolean of faces) and the
+        record
+    """
+    if operation == "fuse":
+        everything = arg_bodies + tool_bodies
+        if len(everything) == 1:
+            return kernel.result_values(everything[0]), ShapeHistory()
+        return _recorded_step("fuse", everything[0], everything[1:], True)
+    if operation == "cut":
+        found: list[Body] = []
+        side_by_side: Step = {}
+        for body in arg_bodies:
+            pieces, history = _recorded_step("cut", body, tool_bodies, True)
+            found.extend(pieces)
+            side_by_side.update(history._flattened())
+        return found, ShapeHistory([side_by_side])
+    if operation == "intersect":
+        if not arg_bodies or not tool_bodies:
+            return [], ShapeHistory()
+        fused: Step = {}
+
+        def joined(bodies: list[Body]) -> Body | None:
+            if len(bodies) == 1:
+                return bodies[0]
+            pieces, history = _recorded_step("fuse", bodies[0], bodies[1:], False)
+            fused.update(history._flattened())
+            return pieces[0] if pieces else None
+
+        first = joined(arg_bodies)
+        second = joined(tool_bodies)
+        if first is None or second is None:
+            return [], ShapeHistory()
+        found, history = _recorded_step("intersect", first, [second], True)
+        return found, ShapeHistory([fused] if fused else []).merge(history)
+    raise ValueError(f"Unknown boolean operation {operation}")

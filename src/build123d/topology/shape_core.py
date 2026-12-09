@@ -109,6 +109,7 @@ from build123d.pack_utils import _pack2d
 from . import _kernel as kernel
 from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
+from .history import ShapeHistory, recorded_boolean
 
 if TYPE_CHECKING:  # pragma: no cover
     from build123d.build_part import BuildPart  # pylint: disable=R0801
@@ -398,17 +399,47 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 self.color = color
 
     def _made_by(self, history: Any) -> Self:
-        """Note the record of how this shape was made, for ``Select.LAST``/``NEW``.
-
-        The kernel does not report one yet, so this keeps None.
-        """
+        """Note the record of how this shape was made, for ``Select.LAST``/``NEW``."""
         self._history = history
-        self._history_at = None
+        # the value the record speaks of: a relocated copy sharing the record
+        # maps its sub-shapes back to this one's
+        self._history_at = self.wrapped
         return self
 
     def _history_here(self) -> Any:
-        """The record of how this shape was made: none on this kernel yet"""
-        return self._history
+        """The record, brought to where the shape is now.
+
+        A relocated shape shares the record of the shape it was placed from,
+        which names the sub-shapes where that shape was. Selection maps its
+        queries back there; an operation that extends the record needs a copy
+        of the record chained forward to here instead.
+        """
+        if self._history is None or self.wrapped is None:
+            return self._history
+        recorded_at = self._history_at
+        if recorded_at is None or recorded_at is self.wrapped:
+            return self._history
+        moved = ShapeHistory(
+            before=self._history.before, brought=self._history.brought
+        ).merge(self._history)
+        for was, now in zip(_held_bodies(recorded_at), _held_bodies(self.wrapped)):
+            moved.add_same(was, now)
+        return moved
+
+    def _recorded_keys(self, shapes: Iterable[Shape]) -> list[Any]:
+        """The sub-shapes as the record names them: where they were when this
+        shape's record was made, if it has been relocated since"""
+        values = [s.wrapped for s in shapes]
+        recorded_at = self._history_at
+        if recorded_at is None or recorded_at is self.wrapped or not values:
+            return values
+        kind = kernel.kind_of(values[0])
+        here = kernel.entities(self.wrapped, kind)
+        there = kernel.entities(recorded_at, kind)
+        if len(here) != len(there):
+            return values
+        back = {kernel.same_key(now): was for now, was in zip(here, there)}
+        return [back.get(kernel.same_key(v), v) for v in values]
 
     @property
     def convexity(self) -> Convexity:
@@ -1550,11 +1581,16 @@ class Shape(NodeMixin, Generic[TOPODS]):
             raise ValueError(
                 f"Invalid input, must be one of {[s.name for s in Select]}"
             )
-        raise gap(
-            "history",
-            f"Select.{select.name}, which needs the kernel's record of what an "
-            "operation made",
-        )
+        if self._history is None:
+            raise ValueError(
+                f"Select.{select.name} needs a record of how this shape was made, "
+                "and this one has none - it is the result of no recorded operation"
+            )
+        record = self._history
+        keys = self._recorded_keys(shapes)
+        if select == Select.LAST:
+            return ShapeList(s for s, key in zip(shapes, keys) if record.is_last(key))
+        return ShapeList(s for s, key in zip(shapes, keys) if record.is_new(key))
 
     def entities(self, topo_type: Shapes) -> list[Any]:
         """Return all of the kernel sub-shapes of the given type"""
@@ -2599,13 +2635,20 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if operation == "intersect" and (not tool or not arg):
             return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
 
+        # The arguments were there before and the tools are brought in. An
+        # empty record means every input sub-shape came through untouched,
+        # which is what the shortcuts here produce
+        history = ShapeHistory(before=arg, brought=tool)
         values: list[Any]
         if operation in ("cut", "fuse") and not tool:
             values = arg
         elif operation == "fuse" and not arg:
             values = tool
         else:
-            values = _boolean(arg, tool, operation)
+            records: list[ShapeHistory] = []
+            values = _boolean(arg, tool, operation, records)
+            for record in records:
+                history.merge(record)
 
         if not values:
             return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
@@ -2613,13 +2656,14 @@ class Shape(NodeMixin, Generic[TOPODS]):
             results = ShapeList(highest_order[0].cast(v) for v in values)
             for result in results:
                 base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+                result._made_by(history)
             result = Shape.make_composite(results, highest_order[1])
             base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-            return result
+            return result._made_by(history)
         value = values[0] if len(values) == 1 else kernel.Group(values)
         result = highest_order[0].cast(value)
         base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-        return result
+        return result._made_by(history)
 
     def _bool_op_list(
         self,
@@ -2645,7 +2689,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if result.is_empty:
             return ShapeList()
         if isinstance(result.wrapped, Group):
-            return result.get_top_level_shapes()
+            pieces = result.get_top_level_shapes()
+            for piece in pieces:
+                piece._made_by(result._history)  # the same operation made them all
+            return pieces
         return ShapeList([result])
 
     def _ocp_section(
@@ -4466,23 +4513,37 @@ def _closest_point(value: Any, point: tuple) -> tuple[tuple, float]:
     raise gap("distance", f"the distance to a {kernel.kind_of(value).lower()}")
 
 
-def _boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+def _boolean(
+    args: list[Any], tools: list[Any], operation: str, records: list | None = None
+) -> list[Any]:
     """The kernel's boolean of argument and tool values, as the values of its
     result: one body per solid, none for an empty result
+
+    The record of what it did to the operands' sub-shapes, when the kernel
+    keeps one, is appended to ``records`` if given.
 
     Raises:
         ValueError: the kernel could not do it, with the kernel's error as
             the cause
     """
     try:
-        return _kernel_boolean(args, tools, operation)
+        return _kernel_boolean(args, tools, operation, records)
     except KernelGapError:
         raise
     except kernel.KernelError as err:
         raise ValueError(f"The {operation} of these shapes failed: {err}") from err
 
 
-def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+def _held_bodies(value: Any) -> list[Body]:
+    """The bodies in a value, placed, in order; none for other values"""
+    if isinstance(value, Group):
+        return [b for item in value.placed_items() for b in _held_bodies(item)]
+    return [value] if isinstance(value, Body) else []
+
+
+def _kernel_boolean(
+    args: list[Any], tools: list[Any], operation: str, records: list | None = None
+) -> list[Any]:
     if all(kernel.dimension(v) == 1 for v in args + tools):
         # edges and wires: split where they meet, on the curves themselves
         from .one_d import _curve_boolean  # pylint: disable=import-outside-toplevel
@@ -4490,9 +4551,17 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
         return _curve_boolean(args, tools, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
-    found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
+    if records is None:
+        found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
+    else:
+        found, history = recorded_boolean(arg_bodies, tool_bodies, operation)
+        records.append(history)
     # planar faces keep the parameterisation of the face they came from
-    return _sheets.like_first(found, arg_bodies + tool_bodies)
+    placed = _sheets.like_first(found, arg_bodies + tool_bodies)
+    if records is not None:
+        for was, now in zip(found, placed):
+            history.add_same(was, now)
+    return placed
 
 
 def _kernel_boolean_of(
