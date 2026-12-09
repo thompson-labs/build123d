@@ -88,3 +88,28 @@ __all__ = [
     "shell",
     "tessellate",
 ]
+
+# Curves, wires and planar profiles
+from ._core import (  # noqa: E402
+    Wire,
+    boolean2d,
+    boundary_surface,
+    face_on_surface,
+    gordon_surface,
+    make_face,
+    offset_profile,
+    plane_of,
+    ruled_surface,
+)
+
+__all__ += [
+    "Wire",
+    "boolean2d",
+    "boundary_surface",
+    "face_on_surface",
+    "gordon_surface",
+    "make_face",
+    "offset_profile",
+    "plane_of",
+    "ruled_surface",
+]
