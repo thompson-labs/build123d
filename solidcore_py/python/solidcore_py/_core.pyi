@@ -880,3 +880,10 @@ def boundary_distance(
     body: Body, other: Body, width: float = 1e-6
 ) -> tuple[float, float, tuple[Point, Point] | None]: ...
 def meets(body: Body, other: Body, tolerance: float = 1e-6) -> bool: ...
+
+# ---- Sheets turned over ---------------------------------------------------------------------
+
+def reverse_sheet(body: Body) -> tuple[Body, list[int]]:
+    """`body`, a sheet, turned over: each face's normal the other way (its surface's u and v
+    swapped), the same edges, the placement kept. Also returns, for each record edge of `body`,
+    its index in the turned sheet. A body with a closed shell is refused."""
