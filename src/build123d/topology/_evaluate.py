@@ -61,16 +61,6 @@ def edge_fraction(edge: Any, parameter: float) -> float:
     return (parameter - start) / (end - start) if end != start else 0.0
 
 
-def constant_speed(edge: Any) -> bool:
-    """Is an edge's parameter proportional to length along it
-
-    Only for curves stored as lines and circles: a circle stored as a rational
-    spline (as the binding makes arcs) is recognised as a circle, but its
-    parameter does not run at constant speed.
-    """
-    return edge.curve_type(kernel.GEOM_TYPE_TOLERANCE).stored in ("line", "circle")
-
-
 def edge_parameter_at_length(edge: Any, distance: float) -> float:
     """The curve parameter ``distance`` along an edge from its start"""
     length = edge_length(edge)
@@ -80,7 +70,7 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
         # outside the edge: carry on along the interval in proportion
         return edge_parameter(edge, distance / length)
     curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
-    if constant_speed(edge):
+    if kernel.has_constant_speed(edge):
         # the parameter is proportional to length
         return edge_parameter(edge, distance / length)
     parameter = float(curve.point_at_length(distance)[1])
@@ -129,9 +119,7 @@ def segments(value: Any) -> list[tuple[Any, bool]]:
     edges = list(value)
     if len(edges) == 1:
         return [(edges[0], True)]
-    ends = [
-        (edge_point(e, e.interval[0]), edge_point(e, e.interval[1])) for e in edges
-    ]
+    ends = [(edge_point(e, e.interval[0]), edge_point(e, e.interval[1])) for e in edges]
 
     def near(a: np.ndarray, b: np.ndarray) -> bool:
         return float(np.linalg.norm(a - b)) <= JOIN_TOLERANCE * max(
@@ -170,7 +158,7 @@ def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bo
         edge = parts[0][0]
         if by_length:
             return edge, edge_parameter_at_length(edge, position), True
-        if constant_speed(edge) or position in (0, 1):
+        if kernel.has_constant_speed(edge) or position in (0, 1):
             return edge, edge_parameter(edge, position), True
         # a fraction of the length, as position_at measures it
         return edge, edge_parameter_at_length(edge, position * edge_length(edge)), True
@@ -253,7 +241,7 @@ def _length_to(edge: Any, parameter: float) -> float:
     start, _end = edge.interval
     if parameter == start:
         return 0.0
-    if constant_speed(edge):
+    if kernel.has_constant_speed(edge):
         return edge_fraction(edge, parameter) * edge_length(edge)
     _start, end = edge.interval
     if start < parameter < end:

@@ -464,10 +464,7 @@ def new_edges(*objects: Shape, combined: Shape) -> ShapeList[Edge]:
             continue
         samples = [edge.position_at(t) for t in (0.25, 0.5, 0.75)]
         if not any(
-            all(
-                _closest_point(original, tuple(p))[1] <= TOLERANCE
-                for p in samples
-            )
+            all(_closest_point(original, tuple(p))[1] <= TOLERANCE for p in samples)
             for original in originals
         ):
             edge.topo_parent = combined

@@ -439,9 +439,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         shape = kernel.kind_of(self.wrapped)
         if shape == "Edge":
-            return GeomType[
-                kernel.CURVE_TYPES[kernel.curve_type(self.wrapped).kind]
-            ]
+            return GeomType[kernel.CURVE_TYPES[kernel.curve_type(self.wrapped).kind]]
         if shape == "Face":
             return GeomType[
                 kernel.SURFACE_TYPES[kernel.surface_type(self.wrapped).kind]
@@ -556,7 +554,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return [[0.0, 0.0, 0.0] for _ in range(3)]
-        return [list(row) for row in _mass_properties(self.wrapped)["tensor"]]
+        tensor = _mass_properties(self.wrapped)["tensor"]
+        if tensor is None:
+            raise gap("inertia", "the inertia of a face or an edge")
+        return [list(row) for row in tensor]
 
     @property
     def orientation(self) -> Vector:
@@ -1138,9 +1139,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             ancestor = node
             while ancestor is not self:
                 ancestor = tcast(Shape, ancestor.parent)
-                within = kernel.compose(
-                    within, kernel.placement_of(ancestor.wrapped)
-                )
+                within = kernel.compose(within, kernel.placement_of(ancestor.wrapped))
             placed = (
                 node.wrapped if within is None else kernel.moved(node.wrapped, within)
             )
@@ -1547,7 +1546,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if select == Select.ALL:
             return shapes
         if select not in (Select.LAST, Select.NEW):
-            raise ValueError(f"Invalid input, must be one of {[s.name for s in Select]}")
+            raise ValueError(
+                f"Invalid input, must be one of {[s.name for s in Select]}"
+            )
         raise gap(
             "history",
             f"Select.{select.name}, which needs the kernel's record of what an "
@@ -2305,13 +2306,17 @@ class Shape(NodeMixin, Generic[TOPODS]):
         to_plane = plane.location
         values = kernel.bodies(self.wrapped, "split")
         top_tool = sc.make_box(
-            size, size, size,
+            size,
+            size,
+            size,
             placement=kernel.compose(
                 _translation(-size / 2, -size / 2, 0.0), _matrix_of(to_plane)
             ),
         )
         bottom_tool = sc.make_box(
-            size, size, size,
+            size,
+            size,
+            size,
             placement=kernel.compose(
                 _translation(-size / 2, -size / 2, -size), _matrix_of(to_plane)
             ),
@@ -2321,7 +2326,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
             return [
                 piece
                 for value in values
-                for piece in kernel.result_values(_kernel_call(sc.intersect, value, tool))
+                for piece in kernel.result_values(
+                    _kernel_call(sc.intersect, value, tool)
+                )
             ]
 
         tops = side(top_tool) if keep != Keep.BOTTOM else []
@@ -2368,7 +2375,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
             mesh = _kernel_call(sc.tessellate, value, tolerance, angular_tolerance)
             offset = len(vertices)
             vertices += [Vector(*p) for p in mesh.positions]
-            triangles += [(a + offset, b + offset, c + offset) for a, b, c in mesh.triangles]
+            triangles += [
+                (a + offset, b + offset, c + offset) for a, b, c in mesh.triangles
+            ]
         return vertices, triangles
 
     def tessellate_with_uvs(
@@ -3215,7 +3224,9 @@ class ShapeList(list[T]):
                     return False
                 kind = kernel.kind_of(shape.wrapped)
                 if kind == "Face" and _is_planar_face(shape.wrapped):
-                    shape_axis = Axis(shape.center(), _planar_face_normal(shape.wrapped))
+                    shape_axis = Axis(
+                        shape.center(), _planar_face_normal(shape.wrapped)
+                    )
                 elif getattr(shape, "axis_of_rotation", None) is not None:
                     shape_axis = getattr(shape, "axis_of_rotation")
                 elif kind == "Edge" and shape.geom_type == GeomType.LINE:
@@ -3235,7 +3246,9 @@ class ShapeList(list[T]):
                     return False
                 kind = kernel.kind_of(shape.wrapped)
                 if kind == "Face" and _is_planar_face(shape.wrapped):
-                    shape_axis = Axis(shape.center(), _planar_face_normal(shape.wrapped))
+                    shape_axis = Axis(
+                        shape.center(), _planar_face_normal(shape.wrapped)
+                    )
                     return plane_axis.is_parallel(shape_axis, tolerance)
                 if kind == "Wire":
                     return all(pred(e) for e in shape.edges())
@@ -4120,7 +4133,9 @@ def _transformed_point(transformation: Matrix, point: VectorLike) -> Vector:
 
 def _transformed_direction(transformation: Matrix, direction: VectorLike) -> Vector:
     """A unit direction under a transformation (its linear part)"""
-    turned = kernel.transform_direction(transformation._matrix, tuple(Vector(direction)))
+    turned = kernel.transform_direction(
+        transformation._matrix, tuple(Vector(direction))
+    )
     return Vector(*turned).normalized()
 
 
@@ -4233,9 +4248,7 @@ def _mass_properties(value: Any) -> dict[str, Any]:
     if kind == "Solid":
         return value.mass_properties()
     if kind in ("Face", "Shell"):
-        faces = (
-            [value] if kind == "Face" else kernel.entities(value, "Face")
-        )
+        faces = [value] if kind == "Face" else kernel.entities(value, "Face")
         parts = []
         for face in faces:
             view = kernel.face_view(face)
@@ -4591,6 +4604,165 @@ def _bounds(value: Any, optimal: bool) -> tuple[np.ndarray, np.ndarray] | None:
     raise ValueError(f"No bounds for {type(value).__name__}")
 
 
+def _hull_points(value: Any) -> np.ndarray:
+    """Points on a kernel value: its vertices, samples along its edges and
+    the nodes of its faces' meshes"""
+    points: list = []
+    for item in kernel.top_level(value):
+        if isinstance(item, Body):
+            points.extend(sc.tessellate(item).positions)
+        elif isinstance(item, (kernel.FaceView, kernel.ShellView)):
+            faces = [item] if isinstance(item, kernel.FaceView) else item.faces()
+            mesh = sc.tessellate(item.body)
+            wanted = {face.index for face in faces}
+            for triangle, face in zip(mesh.triangles, mesh.triangle_faces):
+                if face in wanted:
+                    points.extend(mesh.positions[i] for i in triangle)
+        point = _point_of(item)
+        if point is not None:
+            points.append(point)
+    if not kernel.is_empty(value):
+        for edge in kernel.entities(value, "Edge"):
+            start, end = edge.interval
+            points.extend(edge.point_at(float(t)) for t in np.linspace(start, end, 17))
+    return np.asarray(points, dtype=float).reshape(-1, 3)
+
+
+def _min_area_rectangle(points: np.ndarray) -> float:
+    """The angle of the smallest rectangle around 2D points, from their
+    convex hull's edges"""
+    pts = sorted({(round(x, 12), round(y, 12)) for x, y in points})
+    if len(pts) < 3:
+        if len(pts) == 2:
+            (x0, y0), (x1, y1) = pts
+            return float(np.arctan2(y1 - y0, x1 - x0))
+        return 0.0
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper: list = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    hull = np.asarray(lower[:-1] + upper[:-1])
+    best = (inf, 0.0)
+    for i in range(len(hull)):
+        d = hull[(i + 1) % len(hull)] - hull[i]
+        angle = float(np.arctan2(d[1], d[0]))
+        c, s_ = np.cos(angle), np.sin(angle)
+        u = hull @ np.array([c, s_])
+        v = hull @ np.array([-s_, c])
+        area = (u.max() - u.min()) * (v.max() - v.min())
+        if area < best[0] - 1e-12:
+            best = (area, angle)
+    return best[1]
+
+
+def _frame(z_dir: np.ndarray, x_hint: np.ndarray | None = None) -> np.ndarray:
+    """An orthonormal frame (rows x, y, z) with the given z"""
+    z_dir = z_dir / np.linalg.norm(z_dir)
+    if x_hint is None or np.linalg.norm(np.cross(z_dir, x_hint)) < 1e-9:
+        x_hint = np.eye(3)[int(np.argmin(np.abs(z_dir)))]
+    x_dir = x_hint - z_dir * (x_hint @ z_dir)
+    x_dir /= np.linalg.norm(x_dir)
+    return np.array([x_dir, np.cross(z_dir, x_dir), z_dir])
+
+
+def _oriented_bounds(value: Any):
+    """The smallest box found around a kernel value, as (center, x, y, z,
+    half sizes) with the axes ordered from the longest extent, or None for
+    nothing
+
+    The candidate orientations are the value's principal axes, the normals of
+    its planar faces and the directions of its straight edges, each with the
+    smallest rectangle around the value seen along it; the box is then
+    measured exactly in the best of them.
+    """
+    if kernel.is_empty(value):
+        return None
+    points = _hull_points(value)
+    if len(points) == 0:
+        return None
+    centered = points - points.mean(axis=0)
+    directions = list(np.linalg.eigh(centered.T @ centered)[1].T)
+    if not kernel.is_empty(value):
+        for face in kernel.entities(value, "Face"):
+            view = kernel.face_view(face)
+            if kernel.surface_type(view).kind == "plane":
+                (u0, u1), (v0, v1) = view.uv_bounds()
+                directions.append(
+                    np.asarray(view.normal_at((u0 + u1) / 2, (v0 + v1) / 2))
+                )
+        for edge in kernel.entities(value, "Edge"):
+            start, end = edge.interval
+            chord = np.subtract(edge.point_at(end), edge.point_at(start))
+            if np.linalg.norm(chord) > 1e-9:
+                directions.append(chord)
+    unique: list[np.ndarray] = []
+    for direction in directions:
+        length = np.linalg.norm(direction)
+        if length < 1e-12:
+            continue
+        direction = np.asarray(direction, dtype=float) / length
+        if all(abs(direction @ u) < 1 - 1e-9 for u in unique):
+            unique.append(direction)
+        if len(unique) >= 48:
+            break
+    diagonal = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+    pad = max(diagonal, 1.0) * 1e-7
+
+    def measure(frame: np.ndarray) -> float:
+        local = points @ frame.T
+        extents = local.max(axis=0) - local.min(axis=0)
+        return float(np.prod(extents + pad))
+
+    best = (inf, np.eye(3))
+    for direction in unique:
+        frame = _frame(direction)
+        local = points @ frame.T
+        angle = _min_area_rectangle(local[:, :2])
+        x_hint = np.cos(angle) * frame[0] + np.sin(angle) * frame[1]
+        frame = _frame(direction, x_hint)
+        size = measure(frame)
+        if size < best[0] * (1 - 1e-9):
+            best = (size, frame)
+    frame = best[1]
+
+    # measured exactly in the chosen frame
+    to_local = np.eye(4)
+    to_local[:3, :3] = frame
+    try:
+        exact = _bounds(kernel.moved(value, to_local.tolist()), True)
+    except KernelGapError:
+        exact = None
+    if exact is None:
+        local = points @ frame.T
+        low, high = local.min(axis=0), local.max(axis=0)
+    else:
+        low, high = exact
+    half = (np.asarray(high) - np.asarray(low)) / 2
+    center = frame.T @ ((np.asarray(high) + np.asarray(low)) / 2)
+    order = np.argsort(-half, kind="stable")
+    axes = frame[order]
+    if np.linalg.det(axes) < 0:
+        axes[2] = -axes[2]
+    half = np.maximum(half[order], 0.0)
+    return (
+        tuple(center.tolist()),
+        tuple(axes[0].tolist()),
+        tuple(axes[1].tolist()),
+        tuple(axes[2].tolist()),
+        tuple(half.tolist()),
+    )
+
+
 def _curve_bounds(curve: Any) -> tuple[np.ndarray, np.ndarray]:
     """The bounds of an edge's curve: its ends, and each coordinate's extremes
     found from samples and refined by golden-section search"""
@@ -4638,7 +4810,8 @@ class _TopologyHooks(TopologyHooks):
         return tuple(found[0].tolist()), tuple(found[1].tolist()), 0.0
 
     def oriented_bounding_box(self, shape: Any):
-        raise gap("oriented-bounding-box", "an oriented bounding box")
+        value = shape.wrapped if isinstance(shape, Shape) else shape
+        return _oriented_bounds(value)
 
     def edge_start(self, edge: Any):
         point, tangent = _edge_start(edge.wrapped)

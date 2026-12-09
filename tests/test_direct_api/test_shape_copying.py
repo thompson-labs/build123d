@@ -27,6 +27,7 @@ license:
 
 """
 
+import pytest
 import copy
 import pickle
 import unittest
@@ -94,6 +95,7 @@ class TestTransformsCarryChildren(unittest.TestCase):
         self.assertTrue(_shares_geometry(transformed))
         self.assertAlmostEqual(transformed.volume, sum(e.volume for e in expected), 5)
 
+    @pytest.mark.occt_only(reason="checks OCP sharing and orientation flags")
     def test_scale_mirror_rotate_and_transform(self):
         """Each child is transformed as the assembly is: about the assembly's
         location, not its own"""
@@ -119,6 +121,7 @@ class TestTransformsCarryChildren(unittest.TestCase):
         self.assertChildrenFollow(assembly.transform_shape(shift), shifted)
         self.assertChildrenFollow(assembly.transform_geometry(shift), shifted)
 
+    @pytest.mark.occt_only(reason="checks OCP sharing and orientation flags")
     def test_a_placed_assembly_is_transformed_where_it_is(self):
         """The children are relative to the assembly, so they are transformed
         where the assembly puts them, not where they are in its frame"""
@@ -161,6 +164,7 @@ class TestDeepCopiesAndPickles(unittest.TestCase):
         self.assertIs(child.parent, assembly)
         self.assertEqual(len(assembly.children), 2)
 
+    @pytest.mark.occt_only(reason="checks that OCP shapes are partners")
     def test_a_copied_assembly_shares_geometry_with_its_children(self):
         assembly = _assembly().moved(Pos(0, 0, 7))
         for name, copier in self.copiers():
@@ -189,6 +193,7 @@ class TestDeepCopiesAndPickles(unittest.TestCase):
                 )
                 self.assertIs(copied_cap.joints["seat"].parent, copied_cap)
 
+    @pytest.mark.occt_only(reason="checks sub-shapes shared between separate solids")
     def test_a_copy_keeps_what_the_children_shared(self):
         """The halves of a split share the vertices, edges and face on the cut
         plane. Their deep copies share the copies of those, so the copy counts
@@ -215,6 +220,7 @@ class TestDeepCopiesAndPickles(unittest.TestCase):
 class TestCopiesAroundNewGeometry(unittest.TestCase):
     """The copies that an operation on a face or edge returns"""
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face reversed")
     def test_face_copies_keep_attributes(self):
         face = (Box(2, 2, 2) - Cylinder(0.5, 3)).faces().sort_by(Axis.Z)[-1]
         face.label = "top"
@@ -232,6 +238,7 @@ class TestCopiesAroundNewGeometry(unittest.TestCase):
         self.assertEqual(len(face.inner_wires()), 1)
         self.assertAlmostEqual((-face).normal_at().Z, -face.normal_at().Z, 5)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_edge_copies_keep_attributes(self):
         edge = Edge.make_line((0, 0, 0), (1, 0, 0))
         edge.label = "line"
@@ -242,6 +249,7 @@ class TestCopiesAroundNewGeometry(unittest.TestCase):
                 self.assertEqual(reversed_edge.position_at(0), Vector(1, 0, 0))
         self.assertEqual(edge.position_at(0), Vector(0, 0, 0))
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_fix_keeps_attributes_and_children(self):
         # a valid shape is returned as is; an invalid one is copied and fixed
         box = Box(1, 1, 1)

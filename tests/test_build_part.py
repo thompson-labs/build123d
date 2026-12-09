@@ -258,7 +258,6 @@ class TestPartOperationDraft(unittest.TestCase):
         self.bottom_face = self.box.faces().sort_by(Axis.Z)[0]
         self.neutral_plane = Plane(self.bottom_face)
 
-    @pytest.mark.kernel_gap("draft", reason="needs drafting faces")
     def test_successful_draft(self):
         """Test that a draft operation completes successfully"""
         result = draft(self.sides, self.neutral_plane, 5)
@@ -296,7 +295,6 @@ class TestPartOperationDraft(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             draft(mixed, self.neutral_plane, 5)
 
-    @pytest.mark.kernel_gap("draft", reason="needs drafting faces")
     def test_bad_draft_faces(self):
         with self.assertRaises(DraftAngleError):
             draft(self.bottom_face, self.neutral_plane, 10)
