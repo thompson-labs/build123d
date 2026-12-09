@@ -484,6 +484,16 @@ def lone_face(value: Any) -> bool:
     )
 
 
+def lone_shell(value: Any) -> bool:
+    """A shell view of a sheet with one face: the sheet alone would read as a
+    face, so it is placed or transformed with its body and viewed again"""
+    return (
+        isinstance(value, sc.Shell)
+        and value.body.kind == "sheet"
+        and len(value.body.faces()) == 1
+    )
+
+
 def moved(value: Any, matrix: Matrix4) -> Any:
     """A value placed by ``matrix`` on top of where it is
 
@@ -494,6 +504,8 @@ def moved(value: Any, matrix: Matrix4) -> Any:
         return value.moved(matrix)
     if lone_face(value):
         return moved(value.body, matrix).faces()[0]
+    if lone_shell(value):
+        return moved(value.body, matrix).shells()[0]
     if isinstance(value, VIEWS):
         return moved(to_free(value), matrix)
     if isinstance(value, Curve):
@@ -530,6 +542,8 @@ def transformed(value: Any, matrix: Matrix4) -> Any:
     """
     if lone_face(value):
         return transformed(value.body, matrix).faces()[0]
+    if lone_shell(value):
+        return transformed(value.body, matrix).shells()[0]
     if isinstance(value, VIEWS):
         value = to_free(value)
     placement = placement_of(value)

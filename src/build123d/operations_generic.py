@@ -31,7 +31,7 @@ import copy as copy_module
 import logging
 from collections.abc import Iterable
 from math import radians, tan
-from typing import TypeAlias, cast
+from typing import Any, TypeAlias, cast
 
 from typing_extensions import deprecated
 
@@ -60,7 +60,7 @@ from build123d.objects_curve import BaseLineObject
 from build123d.objects_part import BasePartObject
 from build123d.objects_sketch import BaseSketchObject
 from build123d.topology import _sheets
-from build123d.topology._kernel import gap
+from build123d.topology._kernel import EmptyResultError, KernelError, gap
 from build123d.topology import (
     Compound,
     ShapeHistory,
@@ -818,37 +818,40 @@ def offset(
             # a curved face is offset within its own surface
             new_faces.extend(face.offset_2d(amount, kind=kind))
             continue
-        outer_wire = _as_wire(face.outer_wire().offset_2d(amount, kind=kind))
+        outer_loop, *inner_loops = _sheets.face_loops(face.wrapped)
+        outer_wires = _loop_offset(face, outer_loop, amount, kind, outer=True)
+        if not outer_wires:
+            raise RuntimeError(
+                f"Unable to offset the face by {amount}: nothing is left"
+            )
         if min_edge_length is not None:
-            outer_wire = outer_wire.fix_degenerate_edges(min_edge_length)
+            outer_wires = [w.fix_degenerate_edges(min_edge_length) for w in outer_wires]
         inner_wires = []
-        for inner_wire in face.inner_wires():
-            try:
-                offset_wire = _as_wire(inner_wire.offset_2d(-amount, kind=kind))
+        for inner_loop in inner_loops:
+            # an empty offset is a hole that closed up
+            for offset_wire in _loop_offset(
+                face, inner_loop, amount, kind, outer=False
+            ):
                 if min_edge_length is not None:
-                    inner_wires.append(
-                        offset_wire.fix_degenerate_edges(min_edge_length)
-                    )
-                else:
-                    inner_wires.append(offset_wire)
-            except (RuntimeError, ValueError):
-                pass  # the hole closed up
+                    offset_wire = offset_wire.fix_degenerate_edges(min_edge_length)
+                inner_wires.append(offset_wire)
 
         # inner wires may go beyond the outer wire so subtract faces
-        new_face = Face(outer_wire)
-        if (new_face.normal_at() - face.normal_at()).length > 0.001:
-            new_face = -new_face  # pylint: disable=invalid-unary-operand-type
-        if inner_wires:
-            inner_faces = [Face(w) for w in inner_wires]
-            subtraction = new_face.cut(*inner_faces)
-            if isinstance(subtraction, Compound):
-                new_faces.extend(subtraction.faces())
-            elif isinstance(subtraction, ShapeList):
-                new_faces.extend(subtraction)
+        for outer_wire in outer_wires:
+            new_face = Face(outer_wire)
+            if (new_face.normal_at() - face.normal_at()).length > 0.001:
+                new_face = -new_face  # pylint: disable=invalid-unary-operand-type
+            if inner_wires:
+                inner_faces = [Face(w) for w in inner_wires]
+                subtraction = new_face.cut(*inner_faces)
+                if isinstance(subtraction, Compound):
+                    new_faces.extend(subtraction.faces())
+                elif isinstance(subtraction, ShapeList):
+                    new_faces.extend(subtraction)
+                else:
+                    new_faces.append(subtraction)
             else:
-                new_faces.append(subtraction)
-        else:
-            new_faces.append(new_face)
+                new_faces.append(new_face)
     if edges:
         if len(edges) == 1 and edges[0].geom_type == GeomType.LINE:
             # The line itself is offset, not a copy made from its ends: its
@@ -1016,9 +1019,11 @@ def project_to_plane(
         above = plane.to_local_coords(obj.center()).Z > 0
         direction = -plane.z_dir if above else plane.z_dir
         if isinstance(obj, (Edge, Wire)):
+            # an edge-on wire casts one segment, not one per edge
+            pieces = [obj] if _edge_on(obj, direction) else obj.edges()
             edge_shadows.extend(
                 shadow
-                for edge in obj.edges()
+                for edge in pieces
                 for shadow in _curve_shadow(edge, plane, direction)
             )
             continue
@@ -1061,15 +1066,22 @@ def _in_plane_order(plane: Plane, point: Vector) -> tuple[float, float]:
     )
 
 
-def _curve_shadow(edge: Edge, plane: Plane, direction: Vector) -> list[Edge]:
-    """The shadow an edge casts on a plane along a direction
+def _edge_on(curve: Edge | Wire, direction: Vector) -> bool:
+    """Is a curve planar, with the direction in its plane"""
+    curve_plane = curve.common_plane()
+    return curve_plane is not None and abs(curve_plane.z_dir.dot(direction)) < TOLERANCE
+
+
+def _curve_shadow(edge: Edge | Wire, plane: Plane, direction: Vector) -> list[Edge]:
+    """The shadow an edge, or an edge-on wire, casts on a plane along a
+    direction
 
     A planar curve whose plane contains the direction is edge-on; its shadow
     is the segment spanning its extent across the direction. A curve along the
     direction casts no shadow.
     """
-    curve_plane = edge.common_plane()
-    if curve_plane is not None and abs(curve_plane.z_dir.dot(direction)) < TOLERANCE:
+    if _edge_on(edge, direction):
+        curve_plane = cast(Plane, edge.common_plane())
         across = curve_plane.z_dir.cross(direction).normalized()
         frame = Plane(edge.position_at(0), x_dir=across, z_dir=direction)
         extent = frame.to_local_coords(edge).bounding_box(optimal=True)
@@ -1240,10 +1252,11 @@ def project(
         if target is None:
             target = context.part_local
         projection_flip = -1
-    else:
+    elif face_list or line_list:
         target = Face.make_rect(3 * object_size, 3 * object_size, plane=working_plane)
 
-    if not target:
+    # points are met with the working plane itself, so they need no screen
+    if not target and (face_list or line_list or projection_flip == -1):
         raise ValueError("A target object could not be determined")
 
     validate_inputs(context, "project")
@@ -1352,6 +1365,35 @@ def scale(
     return scale_compound.unwrap(fully=False)
 
 
+def _loop_offset(
+    face: Face, loop: Any, amount: float, kind: Kind, outer: bool
+) -> list[Wire]:
+    """One loop of a planar face offset in the face's plane: outwards from
+    the face's material for a positive amount, into it for a negative one;
+    no wires where the offset closes up
+
+    The side is worked out from which way the loop turns rather than asked
+    for as "outside" or "inside", which needs the offset on the other side
+    to exist too.
+
+    Raises:
+        RuntimeError: the kernel could not offset the loop
+    """
+    normal = tuple(face.normal_at())
+    # left of a loop turning anticlockwise about the normal is its inside;
+    # growing the face moves the outer loop out and a hole's loop in
+    grow_left = _sheets.turns_left(loop, normal) != outer
+    side = "left" if grow_left == (amount > 0) else "right"
+    corner = "arc" if kind == Kind.ARC else "intersection"
+    try:
+        found = loop.offset_2d(abs(amount), side, corner, normal=normal)
+    except EmptyResultError:
+        return []
+    except KernelError as err:
+        raise RuntimeError(f"Unable to offset the face by {amount}: {err}") from err
+    return [Wire(w) for w in found]
+
+
 def _as_wire(found: Edge | Wire) -> Wire:
     """An offset outline as a wire: a single closed edge comes back bare"""
     return Wire([found]) if isinstance(found, Edge) else found
@@ -1371,10 +1413,7 @@ def _flat_scaled(
         return obj.scale(by, about=about)
     centre = tuple(Vector(about) if about is not None else obj.location.position)
     shift = Vector(
-        *(
-            (centre[i] - low[i]) if factor == 0 else 0.0
-            for i, factor in enumerate(by)
-        )
+        *((centre[i] - low[i]) if factor == 0 else 0.0 for i, factor in enumerate(by))
     )
     factors = tuple(1.0 if factor == 0 else factor for factor in by)
     return obj.scale(factors, about=about).moved(Location(shift))

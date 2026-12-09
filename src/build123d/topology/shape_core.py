@@ -4638,7 +4638,11 @@ def _kernel_boolean_of(
             return []
         first = arg_bodies[0] if len(arg_bodies) == 1 else sc.fuse(*arg_bodies)
         second = tool_bodies[0] if len(tool_bodies) == 1 else sc.fuse(*tool_bodies)
-        return kernel.result_values(sc.intersect(first, second))
+        found = kernel.result_values(sc.intersect(first, second))
+        if not found:
+            # a sheet on a solid's face in its plane
+            found = _sheets.common_on_boundary(first, second)
+        return found
     raise ValueError(f"Unknown boolean operation {operation}")
 
 
@@ -4990,10 +4994,11 @@ def _merged_faces(value: Any) -> Any:
             return value
         return kernel.Group(items, value.placement)
     if isinstance(value, Body) and value.kind in ("solid", "sheet"):
-        if len(value.faces()) < 2:
-            return value
-        try:
-            return sc.merge_faces(value)
-        except kernel.KernelError:
-            return value
+        if len(value.faces()) >= 2:
+            try:
+                value = sc.merge_faces(value)
+            except kernel.KernelError:
+                pass
+        # a planar face's edges on one line or circle are made one
+        return _sheets.tidied_sheet(value)
     return value

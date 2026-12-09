@@ -167,7 +167,7 @@ def _bounds_in(view: sc.Face, frame: Frame) -> tuple[list[float], list[float]]:
     low = np.full(3, np.inf)
     high = np.full(3, -np.inf)
     for edge in view.edges():
-        (lo, hi) = edge.to_curve().moved(to_local).bounding_box()
+        lo, hi = edge.to_curve().moved(to_local).bounding_box()
         low = np.minimum(low, lo)
         high = np.maximum(high, hi)
     return [float(low[0]), float(high[0])], [float(low[1]), float(high[1])]
@@ -291,7 +291,9 @@ def face_on_surface(surface: Any, outer: Any, holes: Iterable[Any] = ()) -> Body
     for wire in [outer_wire, *hole_wires]:
         if not wire.is_closed:
             raise ValueError("Cannot build face(s): a wire is not closed")
-    view = kernel.face_view(kernel.to_free(surface) if isinstance(surface, sc.Face) else surface)
+    view = kernel.face_view(
+        kernel.to_free(surface) if isinstance(surface, sc.Face) else surface
+    )
     try:
         body = sc.face_on_surface(view.body, view.index, outer_wire, hole_wires)
     except KernelGapError:
@@ -401,7 +403,33 @@ def loop_wire(loop: Sequence[Any]) -> sc.Wire:
     return binding_wire(Chain(loop))
 
 
-def corner_indices(wire: sc.Wire, points: Sequence[Any], tolerance: float = 1e-6) -> list[int]:
+def face_loops(face: Any) -> list[sc.Wire]:
+    """A face's loops as binding Wires, the outer one first, each running
+    with the face's material on its left"""
+    view = face if isinstance(face, sc.Face) else kernel.face_view(face)
+    return [loop_wire(loop) for loop in view.loops()]
+
+
+def turns_left(wire: sc.Wire, normal: Sequence[float]) -> bool:
+    """Does a closed planar wire run anticlockwise seen down ``normal``"""
+    n = np.asarray(normal, dtype=float)
+    points = []
+    for curve in wire.curves:
+        low, high = curve.interval
+        points.extend(
+            np.asarray(curve.point_at(low + (high - low) * i / 16), dtype=float)
+            for i in range(16)
+        )
+    # twice the signed area, as the sum of the cross products round the loop
+    total = np.zeros(3)
+    for a, b in zip(points, points[1:] + points[:1]):
+        total += np.cross(a, b)
+    return float(total @ n) > 0
+
+
+def corner_indices(
+    wire: sc.Wire, points: Sequence[Any], tolerance: float = 1e-6
+) -> list[int]:
     """The corners of a wire at the given points: corner ``i`` is where curve
     ``i - 1`` meets curve ``i``"""
     found = []
@@ -411,7 +439,9 @@ def corner_indices(wire: sc.Wire, points: Sequence[Any], tolerance: float = 1e-6
         for index, start in enumerate(starts):
             if index == 0 and not wire.is_closed:
                 continue
-            if np.linalg.norm(start - target) <= tolerance * max(1.0, np.linalg.norm(target)):
+            if np.linalg.norm(start - target) <= tolerance * max(
+                1.0, np.linalg.norm(target)
+            ):
                 if index not in found:
                     found.append(index)
                 break
@@ -596,7 +626,9 @@ def kernel_planar(curves: Sequence[Curve]) -> bool:
 
 def _curve_record(poles: Sequence[Any], weights: Sequence[float] | None) -> dict:
     """The record of the Bézier curve through ``poles``"""
-    curve = sc.Curve.bezier([tuple(p) for p in poles], list(weights) if weights else None)
+    curve = sc.Curve.bezier(
+        [tuple(p) for p in poles], list(weights) if weights else None
+    )
     return json.loads(curve.to_record_json())["curve"]
 
 
@@ -614,7 +646,9 @@ def bezier_face(
     u_count, v_count = len(rows), len(rows[0])
     column = lambda j: [rows[i][j] for i in range(u_count)]  # noqa: E731
     column_weights = (
-        (lambda j: [weights[i][j] for i in range(u_count)]) if weights else (lambda j: None)
+        (lambda j: [weights[i][j] for i in range(u_count)])
+        if weights
+        else (lambda j: None)
     )
     side = lambda i: rows[i]  # noqa: E731
     side_weights = (lambda i: list(weights[i])) if weights else (lambda i: None)
@@ -647,7 +681,9 @@ def bezier_face(
             "kind": "spline",
             "u_knots": u_knots,
             "v_knots": v_knots,
-            "points": [[list(rows[i][j]) for j in range(v_count)] for i in range(u_count)],
+            "points": [
+                [list(rows[i][j]) for j in range(v_count)] for i in range(u_count)
+            ],
         }
     # the template's edges along v (u = 0 and u = 1) are its rulings: make them
     # the patch's first and last rows
@@ -686,9 +722,13 @@ def surface_derivative(
 
     def at(uu: float, vv: float, nu: int, nv: int) -> np.ndarray:
         if nu > 0:
-            return (at(uu + du, vv, nu - 1, nv) - at(uu - du, vv, nu - 1, nv)) / (2 * du)
+            return (at(uu + du, vv, nu - 1, nv) - at(uu - du, vv, nu - 1, nv)) / (
+                2 * du
+            )
         if nv > 0:
-            return (at(uu, vv + dv, nu, nv - 1) - at(uu, vv - dv, nu, nv - 1)) / (2 * dv)
+            return (at(uu, vv + dv, nu, nv - 1) - at(uu, vv - dv, nu, nv - 1)) / (
+                2 * dv
+            )
         return point(uu, vv)
 
     return at(u, v, u_order, v_order)
@@ -724,10 +764,44 @@ def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
     for part in sheet_faces(body):
         part = reframe(part, frame)
         part_view = part.faces()[0]
-        part_normal = np.asarray(part_view.normal_at(*[sum(r) / 2 for r in part_view.uv_bounds()]))
+        part_normal = np.asarray(
+            part_view.normal_at(*[sum(r) / 2 for r in part_view.uv_bounds()])
+        )
         if np.dot(part_normal, normal) < 0:
             part = reversed_sheet(part)
         found.append(part)
+    return found
+
+
+def common_on_boundary(first: Body, second: Body) -> list[Any]:
+    """Where a planar sheet lies on the flat faces of a solid in its plane:
+    the common part of a solid and a sheet when the kernel's intersection
+    finds nothing, as it does for a sheet on a face bounded by curves"""
+    kinds = {first.kind, second.kind}
+    if kinds != {"solid", "sheet"}:
+        return []
+    solid, sheet = (first, second) if first.kind == "solid" else (second, first)
+    found: list[Any] = []
+    for sheet_face in sheet.faces():
+        frame = face_frame(sheet_face)
+        if frame is None:
+            return []
+        normal = np.cross(frame[1], frame[2])
+        for face in solid.faces():
+            other = face_frame(face)
+            if (
+                other is None
+                or abs(abs(float(np.cross(other[1], other[2]) @ normal)) - 1) > 1e-9
+                or abs(float((other[0] - frame[0]) @ normal)) > 1e-7
+            ):
+                continue
+            try:
+                common = sc.intersect(face.to_sheet(), sheet_face.to_sheet())
+            except KernelGapError:
+                raise
+            except KernelError:
+                continue
+            found.extend(kernel.result_values(common))
     return found
 
 
@@ -778,7 +852,9 @@ def surface_parameters(
         basis = np.column_stack((along_u, along_v))
         (du, dv), *_ = np.linalg.lstsq(basis, target - start, rcond=None)
         on_plane = start + basis @ np.array([du, dv])
-        return (u0 + float(du), v0 + float(dv)), float(np.linalg.norm(target - on_plane))
+        return (u0 + float(du), v0 + float(dv)), float(
+            np.linalg.norm(target - on_plane)
+        )
     _found, (u, v), separation = view.closest_point(tuple(target))
     if separation <= 1e-9:
         return (u, v), separation
@@ -870,7 +946,9 @@ def uv_loops(view: sc.Face) -> list[list[tuple[sc.Edge, sc.Curve]]]:
     return loops
 
 
-def isoline_length(view: sc.Face, along_u: bool, fixed: float, a: float, b: float) -> float:
+def isoline_length(
+    view: sc.Face, along_u: bool, fixed: float, a: float, b: float
+) -> float:
     """The length on a face's surface of the line of constant v (``along_u``)
     or constant u at ``fixed``, between parameters ``a`` and ``b``"""
     nodes, weights = np.polynomial.legendre.leggauss(6)
@@ -897,7 +975,9 @@ def curve_on_planar_face(
     assert frame is not None
     origin, x_dir, y_dir = (tuple(float(c) for c in a) for a in frame)
     in_plane, points, _parts = curve.plane_intersections(origin, x_dir, y_dir)
-    on_face = lambda p: view.project_point(tuple(p), tolerance) is not None  # noqa: E731
+    on_face = (
+        lambda p: view.project_point(tuple(p), tolerance) is not None
+    )  # noqa: E731
     if not in_plane:
         found = []
         for x, y in points:
@@ -946,11 +1026,13 @@ def projected_curve(
     matrix = np.eye(3) - np.outer(d, n) / along
     offset = d * float(o @ n) / along
     image = lambda p: matrix @ np.asarray(p, dtype=float) + offset  # noqa: E731
-    record = json.loads(curve.to_record_json())
+    record = _circle_as_ellipse(curve) or json.loads(curve.to_record_json())
     found = record["curve"]
     kind = found.get("kind")
     if kind == "line":
-        found["start"], found["end"] = (image(found[k]).tolist() for k in ("start", "end"))
+        found["start"], found["end"] = (
+            image(found[k]).tolist() for k in ("start", "end")
+        )
         if np.linalg.norm(np.subtract(found["start"], found["end"])) < 1e-9:
             return None
     elif kind == "spline":
@@ -993,6 +1075,40 @@ def projected_curve(
         return None
 
 
+def _circle_as_ellipse(curve: sc.Curve) -> dict | None:
+    """The record of a circular arc held as a rational spline rewritten as an
+    ellipse of equal radii, parameterised by angle from its start; None for
+    any other curve"""
+    circle = _circle_of(curve)
+    if circle is None:
+        return None
+    centre, axis, radius = circle
+    start = np.asarray(curve.start_point, dtype=float) - centre
+    x_axis = start / np.linalg.norm(start)
+    y_axis = np.cross(axis, x_axis)
+    low, _high = curve.interval
+    if float(np.asarray(curve.tangent_at(low), dtype=float) @ y_axis) < 0:
+        y_axis = -y_axis
+    end = np.asarray(curve.end_point, dtype=float) - centre
+    sweep = float(np.arctan2(end @ y_axis, end @ x_axis)) % (2 * np.pi)
+    if curve.is_closed() if callable(curve.is_closed) else curve.is_closed:
+        sweep = 2 * np.pi
+    elif sweep < 1e-9:
+        return None
+    return {
+        "curve": {
+            "kind": "ellipse",
+            "frame": {
+                "origin": centre.tolist(),
+                "x_axis": x_axis.tolist(),
+                "y_axis": y_axis.tolist(),
+            },
+            "radii": [radius, radius],
+        },
+        "interval": [0.0, sweep],
+    }
+
+
 def _circle_of(curve: sc.Curve) -> tuple[np.ndarray, np.ndarray, float] | None:
     found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
     if found.kind != "circle" or found.origin is None or found.radius is None:
@@ -1000,31 +1116,83 @@ def _circle_of(curve: sc.Curve) -> tuple[np.ndarray, np.ndarray, float] | None:
     return np.asarray(found.origin), np.asarray(found.axis), float(found.radius)
 
 
+def _same_circle(one: sc.Curve, other: sc.Curve) -> bool:
+    a, b = _circle_of(one), _circle_of(other)
+    return (
+        a is not None
+        and b is not None
+        and float(np.linalg.norm(a[0] - b[0])) < 1e-6
+        and abs(a[2] - b[2]) < 1e-6
+        and abs(abs(float(a[1] @ b[1])) - 1) < 1e-9
+    )
+
+
+def _same_line(one: sc.Curve, other: sc.Curve) -> bool:
+    if (
+        one.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind != "line"
+        or other.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind != "line"
+    ):
+        return False
+    first = np.subtract(one.end_point, one.start_point)
+    second = np.subtract(other.end_point, other.start_point)
+    lengths = float(np.linalg.norm(first) * np.linalg.norm(second))
+    return (
+        lengths > 0
+        and float(np.linalg.norm(np.cross(first, second))) < 1e-9 * lengths
+        and float(first @ second) > 0
+    )
+
+
+def _joined_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
+    """Two curves that meet end to start made one, when they are pieces of
+    one line or one circle; None otherwise"""
+    if np.linalg.norm(np.subtract(one.end_point, other.start_point)) > 1e-7:
+        return None
+    if _same_line(one, other):
+        return sc.Curve.line(one.start_point, other.end_point)
+    if _same_circle(one, other):
+        # two arcs making up the whole circle stay as they are
+        if np.linalg.norm(np.subtract(other.end_point, one.start_point)) <= 1e-7:
+            return None
+        return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
+    return None
+
+
 def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
     """A loop without the zero-length curves a round can leave where it takes
-    a whole curve, and with the arcs of one circle that meet made one"""
+    a whole curve, and with the pieces of one line or one circle that meet
+    made one"""
     curves = [c for c in wire.curves if c.length() > tolerance]
-    if len(curves) == len(wire.curves):
-        return wire
-    def same_circle(one: sc.Curve, other: sc.Curve) -> bool:
-        a, b = _circle_of(one), _circle_of(other)
-        return (
-            a is not None
-            and b is not None
-            and float(np.linalg.norm(a[0] - b[0])) < 1e-6
-            and abs(a[2] - b[2]) < 1e-6
-            and abs(abs(float(a[1] @ b[1])) - 1) < 1e-9
-        )
-
-    def joined(one: sc.Curve, other: sc.Curve) -> sc.Curve:
-        return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
-
     merged: list[sc.Curve] = []
     for curve in curves:
-        if merged and same_circle(merged[-1], curve):
-            merged[-1] = joined(merged[-1], curve)
+        both = _joined_pair(merged[-1], curve) if merged else None
+        if both is not None:
+            merged[-1] = both
         else:
             merged.append(curve)
-    if len(merged) > 1 and same_circle(merged[-1], merged[0]):
-        merged[0] = joined(merged.pop(), merged[0])
+    if len(merged) > 1 and wire.is_closed:
+        both = _joined_pair(merged[-1], merged[0])
+        if both is not None:
+            merged[0] = both
+            merged.pop()
+    if len(merged) == len(wire.curves):
+        return wire
     return sc.Wire(merged, sequence=True)
+
+
+def tidied_sheet(sheet: Body) -> Body:
+    """A planar sheet of one face with the pieces of one line or one circle
+    in its loops made one; any other sheet as it is"""
+    if sheet.kind != "sheet" or len(sheet.faces()) != 1:
+        return sheet
+    view = sheet.faces()[0]
+    if face_frame(view) is None:
+        return sheet
+    loops = [loop_wire(loop) for loop in view.loops()]
+    tidied = [tidied_loop(wire) for wire in loops]
+    if all(a is b for a, b in zip(tidied, loops)):
+        return sheet
+    try:
+        return rebuilt_face(view, tidied)
+    except KernelError:
+        return sheet

@@ -172,15 +172,21 @@ class Mixin2D(ABC, Shape[TOPODS]):
             ValueError: operands are not all 2D
             ValueError: faces don't sew into one connected shell
         """
+        if other is not None and not isinstance(other, Shape):
+            other = list(other)
+        # A one-face Shell and a Face share a kernel value, so whether a Shell
+        # is involved is read from the operands as given, before flattening
+        given = [other] if isinstance(other, Shape) else (other or [])
+        shell_given = isinstance(self, Shell) or any(
+            isinstance(o, Shell) for o in given
+        )
         summands = Shape._operands(other)
         # If there is nothing to add return the original object
         if not summands:
             return self
 
         # Only sew when a Shell is being built up, otherwise fuse as before
-        if not isinstance(self, Shell) and not any(
-            isinstance(summand, Shell) for summand in summands
-        ):
+        if not shell_given:
             return super().__add__(other)
 
         if not all(summand._dim == 2 for summand in summands):
@@ -731,7 +737,9 @@ class Face(Mixin2D[Any]):
         found = kernel.surface_type(self.wrapped)
         if found.kind == "sphere" and found.origin is not None and found.axis is None:
             # the axis the parallels of the sphere's parameterisation turn about
-            return Axis(found.origin, _sheets.parallels_axis(kernel.face_view(self.wrapped)))
+            return Axis(
+                found.origin, _sheets.parallels_axis(kernel.face_view(self.wrapped))
+            )
         if found.kind in ("cone", "cylinder", "sphere", "torus", "revolution") and (
             found.origin is not None and found.axis is not None
         ):
@@ -833,11 +841,7 @@ class Face(Mixin2D[Any]):
                 # the principal directions of the boundary, evenly sampled: an
                 # ellipse's axes, which the box around it may miss
                 samples = np.array(
-                    [
-                        tuple(e @ (i / 32))
-                        for e in shape_edges
-                        for i in range(32)
-                    ]
+                    [tuple(e @ (i / 32)) for e in shape_edges for i in range(32)]
                 )
                 centered = samples - samples.mean(axis=0)
                 for direction in np.linalg.eigh(centered.T @ centered)[1].T:
@@ -1157,7 +1161,9 @@ class Face(Mixin2D[Any]):
                 sources.append((edge, curve))
                 # a pole the loop passes through has no edge: bridge it
                 following = loop[(index + 1) % len(loop)][1]
-                end, start = np.asarray(curve.end_point), np.asarray(following.start_point)
+                end, start = np.asarray(curve.end_point), np.asarray(
+                    following.start_point
+                )
                 if np.linalg.norm(end - start) > 1e-9:
                     curves.append(sc.Curve.line(tuple(end), tuple(start)))
             wires.append(_sheets.binding_wire(sc.Wire(curves, sequence=True)))
@@ -1177,9 +1183,7 @@ class Face(Mixin2D[Any]):
                     for e in uv_edges
                     if all(
                         (Vector(*a) - Vector(*b)).length < 1e-7
-                        for a, b in zip(
-                            ends, sorted([tuple(e @ 0.0), tuple(e @ 1.0)])
-                        )
+                        for a, b in zip(ends, sorted([tuple(e @ 0.0), tuple(e @ 1.0)]))
                     )
                 ),
                 key=lambda e: (e @ 0.5 - middle).length,
@@ -1241,9 +1245,17 @@ class Face(Mixin2D[Any]):
         view = kernel.face_view(self.wrapped)
         bounds = self.uv_face.bounding_box()
         if along_u:
-            low, high, fixed = bounds.min.X, bounds.max.X, (bounds.min.Y + bounds.max.Y) / 2
+            low, high, fixed = (
+                bounds.min.X,
+                bounds.max.X,
+                (bounds.min.Y + bounds.max.Y) / 2,
+            )
         else:
-            low, high, fixed = bounds.min.Y, bounds.max.Y, (bounds.min.X + bounds.max.X) / 2
+            low, high, fixed = (
+                bounds.min.Y,
+                bounds.max.Y,
+                (bounds.min.X + bounds.max.X) / 2,
+            )
         return _sheets.isoline_length(view, along_u, fixed, low, high)
 
     # ---- Class Methods ----
@@ -1658,8 +1670,10 @@ class Face(Mixin2D[Any]):
         sewn = _sheets.sew([f.wrapped for f in faces])
         sewn_faces: list[ShapeList] = []
         for shell in sewn.shells():
-            group = ShapeList(Face(face) for face in shell.faces())
-            sewn_faces.append(group)
+            # faces are contiguous through the edges they share; a shell can
+            # also hold faces that touch only at a vertex
+            for group in _edge_connected(list(shell.faces())):
+                sewn_faces.append(ShapeList(Face(face) for face in group))
         return sewn_faces
 
     @classmethod
@@ -2713,9 +2727,14 @@ class Shell(Mixin2D[Any]):
         if isinstance(obj, Face):
             if not obj:
                 raise ValueError("Can't create a Shell from empty Face")
-            obj = kernel.to_free(obj.wrapped)
+            obj = (
+                obj.wrapped.body.shells()[0]
+                if kernel.lone_face(obj.wrapped)
+                else kernel.to_free(obj.wrapped)
+            )
         elif isinstance(obj, Iterable):
             obj = _shell_of_faces([f.wrapped for f in obj], tolerance)
+        obj = _shell_value(obj)
 
         super().__init__(
             obj=obj,
@@ -3066,6 +3085,12 @@ class Shell(Mixin2D[Any]):
         """
         return tcast(Shell, super().__add__(other))
 
+    def clean(self) -> Self:
+        """clean - remove internal edges, keeping a Shell when one face is left"""
+        super().clean()
+        self.wrapped = _shell_value(self.wrapped)
+        return self
+
     def unfold(self, sheet_parameters: SheetMetalParameters) -> UnfoldOutput:
         """Develop this planar/cylindrical shell onto ``Plane.XY``.
 
@@ -3277,9 +3302,59 @@ def _shell_of_faces(faces: list[Any], tolerance: float = TOLERANCE) -> Any:
     shells = sewn.shells()
     if len(shells) != 1:
         raise ValueError("the faces do not sew into one connected shell")
-    if any(len(edge.faces()) > 2 for edge in sewn.edges()):
+    if any(len(edge.faces()) > 2 for edge in sewn.edges()) or _doubled_edges(
+        sewn, tolerance
+    ):
         raise ValueError("the faces do not sew into one manifold shell")
-    return shells[0] if sewn.kind == "solid" else sewn
+    return shells[0] if sewn.kind == "solid" else _shell_value(sewn)
+
+
+def _edge_connected(faces: list[Any]) -> list[list[Any]]:
+    """Face views grouped by the edges they share"""
+    parent = {face.index: face.index for face in faces}
+
+    def root(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for face in faces:
+        for edge in face.edges():
+            for other in edge.faces():
+                if other.index in parent:
+                    parent[root(other.index)] = root(face.index)
+    groups: dict[int, list[Any]] = {}
+    for face in faces:
+        groups.setdefault(root(face.index), []).append(face)
+    return list(groups.values())
+
+
+def _doubled_edges(body: Any, tolerance: float) -> bool:
+    """Are two edges of a sewn body left on top of each other: a third face
+    on an edge that two faces already share stays unsewn along it"""
+    seen: dict[tuple, list] = {}
+    for edge in body.edges():
+        ends = tuple(sorted(v.index for v in edge.vertices()))
+        lo, hi = edge.interval
+        middle = np.asarray(edge.point_at((lo + hi) / 2), dtype=float)
+        for other in seen.get(ends, []):
+            if np.linalg.norm(other - middle) <= max(tolerance, TOLERANCE):
+                return True
+        seen.setdefault(ends, []).append(middle)
+    return False
+
+
+def _shell_value(value: Any) -> Any:
+    """A Shell's kernel value: a sheet of one face reads as a Face, so it is
+    held by its shell view instead"""
+    if (
+        isinstance(value, kernel.Body)
+        and value.kind == "sheet"
+        and len(value.faces()) == 1
+    ):
+        return value.shells()[0]
+    return value
 
 
 def _coincide(first: Face, second: Face) -> bool:
