@@ -594,13 +594,27 @@ class TopologyHooks:
     """Shape queries that the geometry classes hand to the topology layer
 
     The geometry classes are plain Python and hold no kernel objects, but a
-    few of their constructors and methods take a shape: ``BoundBox(shape)``,
-    ``OrientedBoundBox(shape)``, ``Axis(edge)``, ``Plane(face)``,
-    ``Plane.get_topods_face_normal`` and ``Plane.to_local_coords(shape)``.
-    Those calls are forwarded to an instance of this class. The topology layer
-    subclasses it and installs its implementation with
+    few of their constructors and methods take a shape. Those calls are
+    forwarded to an instance of this class:
+
+    =============================  ======================================
+    Hook                           Used by
+    =============================  ======================================
+    :meth:`bounding_box`           ``BoundBox(shape)``,
+                                   ``BoundBox.from_topo_ds``
+    :meth:`oriented_bounding_box`  ``OrientedBoundBox(shape)``
+    :meth:`edge_start`             ``Axis(edge)``
+    :meth:`planar_face_frame`      ``Plane(face)``
+    :meth:`face_normal`            ``Plane.get_topods_face_normal``
+    :meth:`transformed_shape`      ``Plane.to_local_coords(shape)``,
+                                   ``Plane.from_local_coords(shape)``
+    =============================  ======================================
+
+    The topology layer subclasses it and installs its implementation with
     :func:`set_topology_hooks`; until then each method raises
-    ``NotImplementedError``.
+    ``NotImplementedError``. The geometry classes check their arguments
+    before calling a hook: a hook is only given a non-empty shape of the
+    expected type.
 
     Points and directions are returned as (x, y, z) sequences of floats.
     """
@@ -611,7 +625,8 @@ class TopologyHooks:
         """Axis aligned bounds of a shape
 
         Args:
-            shape: a Shape, or the kernel object of one
+            shape: a Shape (from ``BoundBox(shape)``) or the kernel object of
+                one (from ``BoundBox.from_topo_ds``)
             optimal: compute tight bounds rather than fast, looser ones
 
         Returns:
@@ -627,37 +642,57 @@ class TopologyHooks:
     ):
         """Smallest box around a shape in a frame of the box's own choosing
 
+        Args:
+            shape: a non-empty Shape
+
         Returns:
             (center, x direction, y direction, z direction, half sizes along
-            those directions) or None for an empty shape
+            those directions), the directions being a right-handed unit
+            frame, or None if the shape has no extent
         """
         raise NotImplementedError("needs the topology layer")
 
     def edge_start(self, edge: Any) -> tuple[VectorLike, VectorLike]:
         """Start point and tangent of the curve under an edge
 
-        Raises:
-            ValueError: edge is not an Edge
+        Args:
+            edge: a non-empty Edge
 
         Returns:
-            (point, tangent) at the first parameter of the edge's curve
+            (point, tangent) of the edge's curve, placed where the edge is,
+            at the curve's first parameter (whatever the edge's orientation)
         """
         raise NotImplementedError("needs the topology layer")
 
     def planar_face_frame(self, face: Any) -> tuple[VectorLike, VectorLike, VectorLike]:
         """Frame of a planar Face
 
+        Args:
+            face: a planar Face
+
         Returns:
-            (center of mass, x direction of the underlying surface, normal)
+            (center of mass, x direction, normal). The x direction is that of
+            the underlying surface: its own x direction for a plane, its first
+            derivative in u at parameters (0.5, 0.5) for a bounded (e.g.
+            B-spline) surface. The normal is as :meth:`face_normal` gives it.
         """
         raise NotImplementedError("needs the topology layer")
 
     def face_normal(self, face: Any) -> VectorLike:
-        """Normal of a face (the kernel object) at the point nearest the origin"""
+        """Normal of a face, taking its orientation into account, at the point
+        of its surface nearest the global origin
+
+        Args:
+            face: the kernel object of a Face (``Face.wrapped``)
+        """
         raise NotImplementedError("needs the topology layer")
 
     def transformed_shape(self, shape: Any, matrix: Matrix) -> Any:
-        """A copy of shape, of the same type, transformed by a similarity matrix
+        """A copy of shape, of the same type, transformed by a matrix
+
+        Args:
+            shape: a non-empty Shape
+            matrix: a rigid motion (rotation and translation)
 
         Raises:
             ValueError: Unknown object type
@@ -697,6 +732,15 @@ def _is_edge(obj: Any) -> bool:
     from build123d.topology import Edge  # pylint: disable=import-outside-toplevel
 
     return isinstance(obj, Edge)
+
+
+def _is_vertex(obj: Any) -> bool:
+    """Is obj a topological Vertex"""
+    if not _is_shape(obj):
+        return False
+    from build123d.topology import Vertex  # pylint: disable=import-outside-toplevel
+
+    return isinstance(obj, Vertex)
 
 
 # Directions closer than this to perpendicular to a plane's normal (as a dot
@@ -1918,8 +1962,6 @@ class BoundBox:
             point = cast(_Triple, tuple(float(v) for v in obj))
             if len(point) != 3:
                 raise TypeError(f"Expected a point (x, y, z), got {obj}")
-            if len(point) != 3:
-                raise TypeError(f"Expected a point (x, y, z), got {obj}")
             if extents is None:
                 extents = (point, point, gap)
             else:
@@ -1986,6 +2028,8 @@ class BoundBox:
         Returns:
 
         """
+        if shape is None:
+            raise TypeError("Expected the kernel object of a shape, not None")
         return cls._from_extents(_topology_hooks.bounding_box(shape, optimal))
 
     def _interior_axes(
@@ -4113,7 +4157,7 @@ class Plane(metaclass=PlaneMeta):
             Plane: plane with new origin
 
         """
-        if _is_shape(locator) and locator._dim == 0:  # a Vertex
+        if _is_vertex(locator):
             new_origin = Vector(locator)
             if not self.contains(new_origin):
                 raise ValueError(f"{locator} is not located within plane")
@@ -4274,6 +4318,8 @@ class Plane(metaclass=PlaneMeta):
                 )
             )
         if _is_shape(obj):  # Shapes
+            if obj.wrapped is None:
+                raise ValueError(f"Unable to reposition an empty {type(obj).__name__}")
             return _topology_hooks.transformed_shape(obj, Matrix._from_trsf(trsf))
         raise ValueError(
             f"Unable to repositioned type {type(obj)} with respect to local coordinates"
