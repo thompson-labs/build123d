@@ -475,6 +475,16 @@ def _lump_with_shell(lump: Body, shell: sc.Shell) -> Body | None:
     return None
 
 
+def lone_face(value: Any) -> bool:
+    """A face view that is the only face of a closed body: it has no sheet of
+    its own, so it is placed or transformed with its body"""
+    return (
+        isinstance(value, sc.Face)
+        and value.body.kind == "solid"
+        and len(value.body.faces()) == 1
+    )
+
+
 def moved(value: Any, matrix: Matrix4) -> Any:
     """A value placed by ``matrix`` on top of where it is
 
@@ -483,6 +493,8 @@ def moved(value: Any, matrix: Matrix4) -> Any:
     """
     if isinstance(value, (Body, Group)):
         return value.moved(matrix)
+    if lone_face(value):
+        return moved(value.body, matrix).faces()[0]
     if isinstance(value, VIEWS):
         return moved(to_free(value), matrix)
     if isinstance(value, Curve):
@@ -517,6 +529,8 @@ def transformed(value: Any, matrix: Matrix4) -> Any:
     scale or a mirror must: the value keeps its placement, and its geometry
     is changed so that it lands where ``matrix`` puts it.
     """
+    if lone_face(value):
+        return transformed(value.body, matrix).faces()[0]
     if isinstance(value, VIEWS):
         value = to_free(value)
     placement = placement_of(value)

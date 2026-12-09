@@ -486,7 +486,12 @@ class Mixin2D(ABC, Shape[TOPODS]):
             if isinstance(value, sc.Shell) and value.body.kind == "solid":
                 # a closed shell: the offset of the solid it bounds
                 solid = kernel.to_free(value)
-                offset_shape: Any = sc.offset_solid(solid, amount).shells()[0]
+                offset_shape: Any = sc.offset_solid(solid, amount, round=False)
+                offset_shape = offset_shape.shells()[0]
+            elif kernel.lone_face(value):
+                # the only face of a closed body: the offset of that body
+                offset_shape = sc.offset_solid(value.body, amount, round=False)
+                offset_shape = offset_shape.faces()[0]
             else:
                 sheets = kernel.bodies(value, "offset")
                 if len(sheets) != 1:
