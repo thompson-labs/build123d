@@ -4,8 +4,8 @@
 //! The kernel takes a profile as bounded curves: lines between two points, arcs between two
 //! angles, splines over all of their knots. A [`Curve`] value is a record curve over an
 //! interval and is handed over as the profile curve it is. Ellipses, polylines and splines
-//! trimmed to part of their knots are refused with `KernelGapError`: the kernel's profile has
-//! no such curve, and trimming a spline is not an operation the kernel offers its callers.
+//! trimmed to part of their knots go as their exact NURBS form over the interval
+//! ([`crate::curve_ext::sweep_curve`]).
 
 use pyo3::prelude::*;
 use solidcore_ops::datum::curve_circle;
@@ -15,7 +15,7 @@ use solidcore_record::brep::Curve as Record;
 
 use crate::body::Body;
 use crate::curve::Curve;
-use crate::errors::{argument, detach, failure, gap, KResult, Kernel};
+use crate::errors::{argument, detach, failure, KResult, Kernel};
 
 /// `curve` over `interval` as a curve of a profile ([`SweepCurve`]): a line between the points
 /// of its interval's ends (evaluated by the kernel), a circle as the arc over its interval
@@ -83,11 +83,8 @@ fn profile_curve(curve: &Record, interval: [f64; 2], operation: &str) -> KResult
                 knots: knots.clone(),
             })
         }
-        _ => Err(gap(
-            operation,
-            "a profile curve that is an ellipse, polyline, intersection curve or a spline trimmed \
-             to part of its knots",
-        )),
+        // an ellipse, polyline or spline over part of its knots: its exact NURBS form
+        _ => crate::curve_ext::sweep_curve(&(curve.clone(), interval), "profile"),
     }
 }
 
