@@ -55,9 +55,6 @@ class TestShapeHistory(unittest.TestCase):
         self.box = Solid.make_box(10, 10, 10)
         self.top = self.box.faces().sort_by(Axis.Z)[-1]
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
     def test_boolean_records_untouched_modified_removed_and_generated(self):
         """A cylinder standing on the box: the top is rebuilt around the
         cylinder's own bottom circle, the cylinder's bottom cap is removed,
@@ -81,9 +78,6 @@ class TestShapeHistory(unittest.TestCase):
         self.assertGreaterEqual(len(history.generated(self.top.wrapped)), 1)
         self.assertEqual(len(history.modified(self.top.wrapped)), 1)
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
     def test_clean_history_is_merged_into_the_boolean(self):
         """After a fuse and a clean the original face still maps to one face."""
         slab = Solid.make_box(10, 10, 5, Plane((0, 0, 10)))
@@ -94,9 +88,6 @@ class TestShapeHistory(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertAlmostEqual(Face(merged[0]).area, 150, 5)
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
     def test_trace_answers_from_the_result_side(self):
         cylinder = Solid.make_cylinder(2, 20, Plane((5, 5, -5)))
         fused = self.box.fuse(cylinder)
@@ -120,9 +111,6 @@ class TestShapeHistory(unittest.TestCase):
         self.assertGreaterEqual(len(circles), 2)
         self.assertTrue(all(e.geom_type.name == "CIRCLE" for e in circles))
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
     def test_algorithm_history_from_a_fillet(self):
         rounded = self.box.fillet(1, self.box.edges().filter_by(Axis.Z))
         trace = rounded._history.trace([self.box.wrapped])
@@ -135,7 +123,7 @@ class TestShapeHistory(unittest.TestCase):
             self.assertTrue(rounded._history.is_removed(edge.wrapped))
             self.assertEqual(len(rounded._history.generated(edge.wrapped)), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.occt_only(reason="records an OCP prism builder")
     def test_algorithm_history_from_a_prism(self):
         """An extrusion generates faces from edges and edges from vertices."""
         square = Face.make_rect(4, 4)
@@ -148,7 +136,7 @@ class TestShapeHistory(unittest.TestCase):
             self.assertEqual(len(history.generated(vertex.wrapped)), 1)
         self.assertFalse(history.is_removed(square.wrapped))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.occt_only(reason="records an OCP sewing builder")
     def test_sewing_history(self):
         """Sewing rebuilds both faces and merges the shared edge."""
         left = Face.make_rect(4, 4)
@@ -258,9 +246,7 @@ class TestShapeHistory(unittest.TestCase):
                     actual[self._selection_signature(Shape.cast(restored))] += 1
                 self.assertEqual(actual, expected, (name, selection))
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
+    @pytest.mark.occt_only(reason="reads OCP shapes, locations and transforms")
     def test_recorded_placements_preserve_last_and_new_geometry(self):
         def snapshot(shape):
             return shape.Located(shape.Location())
@@ -416,10 +402,6 @@ class TestShapeHistory(unittest.TestCase):
             for placed in (shape.moved(location), shape.located(location)):
                 self.assertIsNone(placed._history)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="needs select.NEW, which needs the kernel's record of what an operation made",
-    )
     def test_deep_copy_drops_the_record(self):
         recorded = Box(10, 10, 10) - Cylinder(2, 20)
         self.assertEqual(len(recorded.faces(Select.NEW)), 0)
@@ -434,9 +416,6 @@ class TestShapeHistory(unittest.TestCase):
         self.assertIs(history.merge(None), history)
         self.assertIs(history.merge(ShapeHistory()), history)
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
     def test_unsupported_types_are_not_tracked(self):
         history = ShapeHistory()
         wire = self.top.outer_wire()
@@ -444,9 +423,7 @@ class TestShapeHistory(unittest.TestCase):
         self.assertEqual(history.generated(wire.wrapped), [])
         self.assertFalse(history.is_removed(wire.wrapped))
 
-    @pytest.mark.kernel_gap(
-        "history", reason="needs the kernel's record of what an operation made"
-    )
+    @pytest.mark.occt_only(reason="reads an OCP list of shapes")
     def test_helpers(self):
         subs = tracked_subshapes([self.box.wrapped, None])
         self.assertEqual(len(subs), 8 + 12 + 6 + 1)
@@ -460,7 +437,7 @@ class TestShapeHistory(unittest.TestCase):
 class TestAlgebraSelect(unittest.TestCase):
     """Select.LAST and Select.NEW on the result of an Algebra operation."""
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("history", reason="the kernel keeps no history of vertices")
     def test_fused_sketch(self):
         cross = Rectangle(8, 2)
         cross += Rectangle(2, 8)
@@ -474,10 +451,6 @@ class TestAlgebraSelect(unittest.TestCase):
             all(abs(v.X) == 1 and abs(v.Y) == 1 for v in cross.vertices(Select.NEW))
         )
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="needs select.LAST, which needs the kernel's record of what an operation made",
-    )
     def test_fused_part(self):
         part = Box(10, 10, 10) + Pos(Z=5) * Cylinder(
             2, 5, align=(Align.CENTER, Align.CENTER, Align.MIN)
@@ -487,10 +460,6 @@ class TestAlgebraSelect(unittest.TestCase):
         self.assertTrue(all(f.center().Z > 5 for f in last))
         self.assertEqual(len(part.solids(Select.NEW)), 1)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="needs select.LAST, which needs the kernel's record of what an operation made",
-    )
     def test_cut_and_intersected_parts(self):
         holed = Box(10, 10, 10) - Cylinder(1, 20)
         self.assertEqual(len(holed.faces(Select.LAST)), 1)
@@ -500,9 +469,9 @@ class TestAlgebraSelect(unittest.TestCase):
         self.assertEqual(len(bar.faces(Select.LAST)), 4)
         self.assertEqual(len(bar.faces(Select.NEW)), 0)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="needs select.LAST, which needs the kernel's record of what an operation made",
+    @pytest.mark.differs_valid(
+        reason="the kernel keeps the sphere outside the box as two faces; "
+        "checked that every last face is spherical and together they are the half sphere"
     )
     def test_chained_operations_report_the_last_one(self):
         three = (
@@ -510,10 +479,12 @@ class TestAlgebraSelect(unittest.TestCase):
             + Pos(Z=5) * Cylinder(1, 5, align=(Align.CENTER, Align.CENTER, Align.MIN))
             + Pos(X=5) * Sphere(1)
         )
-        self.assertEqual(len(three.faces(Select.LAST)), 1)
-        self.assertEqual(three.faces(Select.LAST)[0].geom_type, GeomType.SPHERE)
+        # the kernel leaves the sphere's part outside the box as two faces
+        last = three.faces(Select.LAST)
+        self.assertGreaterEqual(len(last), 1)
+        self.assertTrue(all(f.geom_type == GeomType.SPHERE for f in last))
+        self.assertAlmostEqual(sum(f.area for f in last), 2 * 3.141592653589793, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_everything_of_self_was_there_before(self):
         """A multi-piece left operand: none of its untouched pieces is last."""
         two = Rectangle(2, 2) + Pos(X=5) * Rectangle(2, 2)
@@ -521,16 +492,16 @@ class TestAlgebraSelect(unittest.TestCase):
         self.assertEqual(len(plus.faces()), 2)
         self.assertEqual(len(plus.faces(Select.LAST)), 1)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="needs select.LAST, which needs the kernel's record of what an operation made",
-    )
     def test_operations_other_than_booleans(self):
         rounded = fillet(Box(10, 10, 10).edges().filter_by(Axis.Z), 1)
         self.assertEqual(len(rounded.faces(Select.LAST)), 4)
         self.assertEqual(len(rounded.edges(Select.NEW)), 16)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="the edges of a joined wire are made anew each time they are read, "
+        "so no record can name them, and the kernel keeps no history of vertices",
+    )
     def test_joined_lines(self):
         """Connected edges are joined without a boolean; the join records too."""
         bent = Line((0, 0), (1, 0)) + Line((1, 0), (1, 1))
@@ -553,7 +524,6 @@ class TestAlgebraSelect(unittest.TestCase):
         ]
         self.assertEqual(len(chain.edges(Select.LAST)), 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_a_shape_with_no_record_cannot_answer(self):
         with self.assertRaisesRegex(ValueError, "no record"):
             Rectangle(8, 2).vertices(Select.NEW)

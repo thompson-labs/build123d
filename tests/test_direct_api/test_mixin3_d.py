@@ -93,7 +93,9 @@ class TestFilletFailures(unittest.TestCase):
                     fillet(plate.edges(), radius=3)
             self.assertEqual(str(caught.exception), self.plate_message)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.occt_only(
+        reason="checks OpenCASCADE's per-edge fillet diagnostics in the message"
+    )
     def test_tangent_chain(self):
         """Unselected tangent edges are counted, with a point on a curved selection."""
         rounded = extrude(RectangleRounded(20, 10, 3), 2)

@@ -206,8 +206,16 @@ class ShapeHistory:
                 if origins or face_changes[old] == "kept":
                     continue
                 face = result_faces[old]
-                nearest = min(middles, key=lambda pair: face.closest_point(pair[1])[2])
-                face_origins[old] = [(0, "along_edge", nearest[0].index)]
+
+                def distance(pair, face=face):
+                    try:
+                        return face.closest_point(pair[1])[2]
+                    except kernel.KernelError:
+                        return float("inf")
+
+                nearest = min(middles, key=distance)
+                if distance(nearest) < float("inf"):
+                    face_origins[old] = [(0, "along_edge", nearest[0].index)]
         result_edges = result.edges()
         for old, origins in enumerate(edge_origins):
             if origins or edge_changes[old] == "kept":
@@ -250,6 +258,39 @@ class ShapeHistory:
                     solid_sources.append((operands[operand], KEPT))
             step[_key(lump)] = solid_sources
         return cls([step], before, brought)
+
+    @classmethod
+    def of_curves(
+        cls,
+        inputs: Iterable[Any],
+        results: Iterable[Any],
+        tolerance: float = 1e-6,
+    ) -> ShapeHistory:
+        """The record of a boolean of edges and wires, read from the geometry:
+        each result edge comes from the input edges it lies along, kept if it
+        is one of them and modified (trimmed, split or merged) otherwise. The
+        kernel's curve booleans keep no record of their own."""
+        sources = tracked_subshapes(inputs)
+        step: Step = {}
+        for value in results:
+            for edge in kernel.entities(value, "Edge"):
+                start, end = edge.interval
+                probes = [edge.point_at(t) for t in (start, (start + end) / 2, end)]
+                found = []
+                for source in sources:
+                    if _key(source) == _key(edge):
+                        found.append((source, KEPT))
+                        continue
+                    try:
+                        on = all(
+                            source.closest_point(p)[2] < tolerance for p in probes
+                        )
+                    except kernel.KernelError:
+                        on = False
+                    if on:
+                        found.append((source, MODIFIED))
+                step[_key(edge)] = found
+        return cls([step])
 
     @classmethod
     def _unsupported(cls, *_args: Any, **_kwargs: Any) -> ShapeHistory:
@@ -520,7 +561,7 @@ def _sheet_pieces(result: Body) -> list[tuple[Body, list[int], list[int]]]:
     return pieces
 
 
-def _recorded_step(
+def recorded_operation(
     operation: str, body: Body, tools: Sequence[Body], split: bool
 ) -> tuple[list[Body], ShapeHistory]:
     """One kernel boolean with its record; the result in solids or one-face
@@ -556,12 +597,12 @@ def recorded_boolean(
         everything = arg_bodies + tool_bodies
         if len(everything) == 1:
             return kernel.result_values(everything[0]), ShapeHistory()
-        return _recorded_step("fuse", everything[0], everything[1:], True)
+        return recorded_operation("fuse", everything[0], everything[1:], True)
     if operation == "cut":
         found: list[Body] = []
         side_by_side: Step = {}
         for body in arg_bodies:
-            pieces, history = _recorded_step("cut", body, tool_bodies, True)
+            pieces, history = recorded_operation("cut", body, tool_bodies, True)
             found.extend(pieces)
             side_by_side.update(history._flattened())
         return found, ShapeHistory([side_by_side])
@@ -573,7 +614,7 @@ def recorded_boolean(
         def joined(bodies: list[Body]) -> Body | None:
             if len(bodies) == 1:
                 return bodies[0]
-            pieces, history = _recorded_step("fuse", bodies[0], bodies[1:], False)
+            pieces, history = recorded_operation("fuse", bodies[0], bodies[1:], False)
             fused.update(history._flattened())
             return pieces[0] if pieces else None
 
@@ -581,6 +622,6 @@ def recorded_boolean(
         second = joined(tool_bodies)
         if first is None or second is None:
             return [], ShapeHistory()
-        found, history = _recorded_step("intersect", first, [second], True)
+        found, history = recorded_operation("intersect", first, [second], True)
         return found, ShapeHistory([fused] if fused else []).merge(history)
     raise ValueError(f"Unknown boolean operation {operation}")

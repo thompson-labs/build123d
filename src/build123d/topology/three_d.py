@@ -1086,6 +1086,7 @@ class Solid(Mixin3D[Body]):
         if normal.length < TOLERANCE:
             raise ValueError("Can't extrude by a zero length vector")
         loops = _section_loops(section, inner_wires)
+        _refuse_seams(loops, "sweep")
         _origin, plane_normal = _profile_plane(loops, "extrude")
         if abs(abs(plane_normal.dot(normal.normalized())) - 1) > TOLERANCE:
             raise gap(
@@ -1172,6 +1173,14 @@ class Solid(Mixin3D[Body]):
 
             try:
                 outside = tapered(loops[0], taper)
+                # a taper that closes the profile ends the kernel's extrusion
+                # at the apex or ridge where it does, short of the distance
+                reached = max(
+                    (Vector(*v.point) - _origin).dot(pull)
+                    for v in outside.vertices()
+                )
+                if reached < direction.length - TOLERANCE:
+                    raise RuntimeError(failure)
                 holes = [tapered(loop, hole_taper) for loop in loops[1:]]
                 body = sc.cut(outside, *holes) if holes else outside
             except (RuntimeError, KernelError) as err:
@@ -1772,6 +1781,8 @@ class Solid(Mixin3D[Body]):
             Solid: swept object
         """
         profiles = list(profiles)
+        for profile in profiles:
+            _refuse_seams(_section_loops(profile), "sweep")
         if len(profiles) == 1:
             profile = profiles[0]
             return cls.sweep(
@@ -1871,6 +1882,17 @@ class Solid(Mixin3D[Body]):
                 )
             views.append(view)
         pull = neutral_plane.z_dir
+        for face in faces:
+            if (
+                face.geom_type == GeomType.PLANE
+                and abs(face.normal_at().dot(pull)) > 1 - 1e-9
+            ):
+                # a face square to the pull has no side to tilt
+                raise DraftAngleError(
+                    "Draft could not be added to a face: it faces along the pull "
+                    "direction.",
+                    face=face,
+                )
         try:
             drafted = sc.draft(
                 body,
@@ -2022,7 +2044,61 @@ def _free_curves(value: Any) -> list[kernel.Curve]:
 def _face_loops(value: Any) -> list[list[kernel.Curve]]:
     """The loops of a face value, outer loop first, as free curves"""
     view = kernel.face_view(value)
-    return [[edge.to_curve() for edge in loop] for loop in view.loops()]
+    return [_chained([edge.to_curve() for edge in loop]) for loop in view.loops()]
+
+
+def _refuse_seams(loops: list[list[kernel.Curve]], operation: str) -> None:
+    """Refuse a profile bounded by a seam: a curve the loop runs along and
+    back, as the boundary of a sphere or cone face does
+
+    Raises:
+        ValueError: a loop has a seam
+    """
+    for loop in loops:
+        ends = []
+        for curve in loop:
+            low, high = curve.interval
+            ends.append(
+                (
+                    Vector(*curve.start_point),
+                    Vector(*curve.end_point),
+                    Vector(*curve.point_at((low + high) / 2)),
+                )
+            )
+        for i, (start, end, middle) in enumerate(ends):
+            for other_start, other_end, other_middle in ends[i + 1 :]:
+                if (
+                    (start - other_end).length < TOLERANCE
+                    and (end - other_start).length < TOLERANCE
+                    and (middle - other_middle).length < TOLERANCE
+                ):
+                    raise ValueError(
+                        f"A {operation} profile can't be bounded by a seam or a "
+                        "degenerate edge, as the boundary of a sphere or cone "
+                        "face is"
+                    )
+
+
+def _chained(curves: list[kernel.Curve]) -> list[kernel.Curve]:
+    """A loop's curves each turned to run on from the one before, as the
+    loop of a reversed face lists its edges in its own order but the edges
+    keep their direction"""
+    if len(curves) < 2:
+        return curves
+
+    def near(a: Any, b: Any) -> bool:
+        return (Vector(*a) - Vector(*b)).length < TOLERANCE
+
+    first, second = curves[0], curves[1]
+    joined = near(first.end_point, second.start_point) or near(
+        first.end_point, second.end_point
+    )
+    chain = [first if joined else first.reversed()]
+    for curve in curves[1:]:
+        chain.append(
+            curve if near(chain[-1].end_point, curve.start_point) else curve.reversed()
+        )
+    return chain
 
 
 def _section_loops(
@@ -2254,6 +2330,7 @@ def _sweep(
     transition: Transition,
 ) -> Solid | Shell:
     """The kernel's sweep of a profile's loops along a path"""
+    _refuse_seams(loops, "sweep")
     curves = _path_curves(path)
     if _path_corners(curves):
         raise gap(

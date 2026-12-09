@@ -66,7 +66,6 @@ class TestShells(unittest.TestCase):
         with self.assertRaises(ValueError):
             Shell(faces, tolerance=0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Shell.center")
     def test_center(self):
         box_faces = Solid.make_box(1, 1, 1).faces()
         box_shell = Shell(box_faces)
@@ -120,7 +119,6 @@ class TestShells(unittest.TestCase):
         self.assertEqual(len(sweep_w_w.faces()), 3)  # 3 with clean, 4 without
         self.assertEqual(len(sweep_c2_c2.faces()), 3)  # 3 with clean, 4 without
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_make_loft_is_deprecated(self):
         """Shell.make_loft still works, as Shell.loft, but warns."""
         sections = [Wire.make_circle(3, Plane((0, 0, 2))), Wire.make_circle(3)]
@@ -129,7 +127,6 @@ class TestShells(unittest.TestCase):
         self.assertIsInstance(old, Shell)
         self.assertAlmostEqual(old.area, Shell.loft(sections).area, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_loft(self):
         r = 3
         h = 2
@@ -199,7 +196,6 @@ class TestShellAdd(unittest.TestCase):
         self.assertEqual(len(result.shells()), 1)
         self.assertEqual(len(result.faces()), face_count)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shell_plus_face(self):
         self.assertSewn(Shell([self.base]) + self.wall, 2)
 
@@ -207,11 +203,9 @@ class TestShellAdd(unittest.TestCase):
     def test_face_plus_shell(self):
         self.assertSewn(self.wall + Shell([self.base]), 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shell_plus_shell(self):
         self.assertSewn(Shell([self.base]) + Shell([self.wall]), 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shell_plus_sketch(self):
         """Sketch objects contribute their faces, so shell += Rectangle works"""
         wall = Plane(origin=(10, 0, 5), z_dir=(1, 0, 0), x_dir=(0, 1, 0)) * Rectangle(
@@ -219,12 +213,10 @@ class TestShellAdd(unittest.TestCase):
         )
         self.assertSewn(Shell([self.base]) + wall, 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shell_plus_iterable(self):
         far_wall = Face.extrude(Edge.make_line((-10, -10, 0), (-10, 10, 0)), (0, 0, 10))
         self.assertSewn(Shell([self.base]) + [self.wall, far_wall], 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_augmented_assignment(self):
         shell = Shell()
         for face in (self.base, self.wall):
@@ -237,7 +229,6 @@ class TestShellAdd(unittest.TestCase):
         self.assertSewn(Shell([self.base]) + None, 1)
         self.assertSewn(sum([self.base, self.wall], Shell()), 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_area_preserved(self):
         self.assertAlmostEqual((Shell([self.base]) + self.wall).area, 600, 5)
 
@@ -267,7 +258,6 @@ class TestShellAdd(unittest.TestCase):
         with self.assertRaises(ValueError):
             Shell([self.base, self.wall]) + below
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_result_is_always_a_shell(self):
         """Adding to a Shell either yields a Shell or raises, never a Compound"""
         chained = (Shell([self.base]) + self.wall) + Face.extrude(
@@ -275,7 +265,6 @@ class TestShellAdd(unittest.TestCase):
         )
         self.assertSewn(chained, 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_attributes_carried_to_result(self):
         shell = Shell([self.base])
         shell.label = "sheet"
@@ -306,14 +295,12 @@ class TestShellAdd(unittest.TestCase):
                 self.assertEqual(len(last), 1)
                 self.assertAlmostEqual(last[0].area, self.wall.area, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_mismatched_dimensions_raise(self):
         with self.assertRaises(ValueError):
             Shell([self.base]) + Edge.make_line((0, 0, 0), (1, 0, 0))
         with self.assertRaises(ValueError):
             Shell([self.base]) + Solid.make_box(1, 1, 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_faces_without_a_shell_are_unchanged(self):
         """Sketch algebra keeps fusing: no Shell operand means no sewing"""
         left = Rectangle(10, 10).face()
@@ -321,7 +308,6 @@ class TestShellAdd(unittest.TestCase):
         self.assertIsInstance(left + overlapping, Face)
         self.assertNotIsInstance(self.base + self.wall, Shell)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_on_the_left_is_unchanged(self):
         """A Sketch keeps its own operator, so its type never changes"""
         wall = Plane(origin=(10, 0, 5), z_dir=(1, 0, 0), x_dir=(0, 1, 0)) * Rectangle(

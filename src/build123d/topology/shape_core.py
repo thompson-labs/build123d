@@ -109,7 +109,7 @@ from build123d.pack_utils import _pack2d
 from . import _kernel as kernel
 from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
-from .history import ShapeHistory, recorded_boolean
+from .history import ShapeHistory, recorded_boolean, recorded_operation
 
 if TYPE_CHECKING:  # pragma: no cover
     from build123d.build_part import BuildPart  # pylint: disable=R0801
@@ -2359,24 +2359,30 @@ class Shape(NodeMixin, Generic[TOPODS]):
             ),
         )
 
+        # the record of what the split did to this shape's faces and edges
+        steps: dict = {}
+
         def side(tool: Body) -> list[Body]:
-            return [
-                piece
-                for value in values
-                for piece in kernel.result_values(
-                    _kernel_call(sc.intersect, value, tool)
+            found = []
+            for value in values:
+                pieces, record = _kernel_call(
+                    recorded_operation, "intersect", value, [tool], True
                 )
-            ]
+                found.extend(pieces)
+                steps.update(record._flattened())
+            return found
 
         tops = side(top_tool) if keep != Keep.BOTTOM else []
         bottoms = side(bottom_tool) if keep != Keep.TOP else []
+        history = ShapeHistory([steps], before=[self.wrapped])
         split_side = getattr(self, "_split_side", None)
         if split_side is not None:  # a shell's pieces are sewn back into shells
             tops, bottoms = split_side(tops), split_side(bottoms)
+            history = None
         if keep == Keep.ALL:
-            return ShapeList(self._pieces(tops + bottoms, None))
-        top = self._one_or_list(self._pieces(tops, None))
-        bottom = self._one_or_list(self._pieces(bottoms, None))
+            return ShapeList(self._pieces(tops + bottoms, history))
+        top = self._one_or_list(self._pieces(tops, history))
+        bottom = self._one_or_list(self._pieces(bottoms, history))
         if keep == Keep.BOTH:
             return (top, bottom)
         if keep == Keep.TOP:
@@ -2647,6 +2653,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         else:
             records: list[ShapeHistory] = []
             values = _boolean(arg, tool, operation, records)
+            if not records and all(kernel.dimension(v) == 1 for v in arg + tool):
+                records.append(ShapeHistory.of_curves(arg + tool, values))
             for record in records:
                 history.merge(record)
 
