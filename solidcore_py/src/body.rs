@@ -186,6 +186,21 @@ impl Body {
         self.resolved()?.topo()
     }
 
+    /// The shared kernel body, without the placement.
+    pub(crate) fn base(&self) -> &Arc<Resolved> {
+        &self.base
+    }
+
+    /// The pending placement, in the kernel's convention.
+    pub(crate) fn placement_matrix(&self) -> Option<Matrix> {
+        self.placement
+    }
+
+    /// A body on `base` with `placement` pending (kernel convention).
+    pub(crate) fn placed(base: Arc<Resolved>, placement: Option<Matrix>) -> Body {
+        Body::with_placement(base, placement)
+    }
+
     /// Whether measures of the base hold for this body as placed (no placement, or a rigid one).
     fn base_measures(&self) -> bool {
         self.placement.as_ref().is_none_or(place::is_rigid)
@@ -576,13 +591,11 @@ impl Body {
         })
     }
 
+    /// Pickled as the shared kernel body's `.smb` bytes and the pending placement.
     fn __reduce__<'py>(
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
-        let py = slf.py();
-        let data = slf.get().to_smb(py, false)?;
-        let ctor = slf.get_type().getattr("from_smb")?;
-        Ok((ctor, PyTuple::new(py, [data])?))
+        crate::persist::reduce_body(slf)
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
