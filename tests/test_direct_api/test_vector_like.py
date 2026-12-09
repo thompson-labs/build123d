@@ -28,13 +28,19 @@ license:
 
 import unittest
 
+import pytest
 from build123d.geometry import Axis, Vector
-from build123d.topology import Vertex
+
+try:  # tests that need it are marked kernel_gap("topology")
+    from build123d.topology import Vertex
+except ImportError:
+    pass
 
 
 class TestVectorLike(unittest.TestCase):
     """Test typedef"""
 
+    @pytest.mark.kernel_gap("topology")
     def test_axis_from_vertex(self):
         axis = Axis(Vertex(1, 2, 3), Vertex(0, 0, 1))
         self.assertAlmostEqual(axis.position, (1, 2, 3), 5)

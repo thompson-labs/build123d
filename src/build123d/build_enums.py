@@ -34,13 +34,6 @@ from typing import TypeAlias
 
 from typing_extensions import deprecated
 
-from OCP.GccEnt import (
-    GccEnt_enclosed,
-    GccEnt_enclosing,
-    GccEnt_outside,
-    GccEnt_unqualified,
-)
-
 # enum.StrEnum arrived in 3.11 and build123d supports 3.10; drop this when the
 # minimum version moves up
 if sys.version_info >= (3, 11):
@@ -455,12 +448,16 @@ class PageSize(Enum):
 
 
 class Tangency(Enum):
-    """Tangency constraint for solvers edge selection"""
+    """Tangency constraint for solvers edge selection
 
-    UNQUALIFIED = GccEnt_unqualified
-    ENCLOSING = GccEnt_enclosing
-    ENCLOSED = GccEnt_enclosed
-    OUTSIDE = GccEnt_outside
+    The values are the conventional qualifier codes of 2D tangency solvers
+    (as in OCCT's GccEnt_Position).
+    """
+
+    UNQUALIFIED = 0
+    ENCLOSING = 1
+    ENCLOSED = 2
+    OUTSIDE = 3
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"

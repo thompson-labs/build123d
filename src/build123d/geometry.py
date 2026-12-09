@@ -29,19 +29,31 @@ license:
 
 from __future__ import annotations
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
 # other pylint warning to temp remove:
 #   too-many-arguments, too-many-locals, too-many-public-methods,
 #   too-many-statements, too-many-instance-attributes, too-many-branches
 import colorsys
 import copy as copy_module
+import functools
 import itertools
 import json
 import logging
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from math import copysign, degrees, log10, pi, prod, radians
+from math import (
+    acos,
+    asin,
+    atan2,
+    copysign,
+    cos,
+    degrees,
+    log10,
+    pi,
+    prod,
+    radians,
+    sin,
+    sqrt,
+)
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -57,38 +69,8 @@ from typing import (
 import numpy as np
 import webcolors  # type: ignore
 from typing_extensions import deprecated
-from OCP.Bnd import Bnd_Box, Bnd_OBB
-from OCP.BRep import BRep_Tool
-from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
-from OCP.BRepGProp import BRepGProp, BRepGProp_Face  # used for mass calculation
-from OCP.BRepTools import BRepTools
-from OCP.Geom import Geom_BoundedSurface, Geom_ElementarySurface, Geom_Line, Geom_Plane
-from OCP.GeomAPI import GeomAPI_IntCS, GeomAPI_IntSS, GeomAPI_ProjectPointOnSurf
-from OCP.gp import (
-    gp_Ax1,
-    gp_Ax2,
-    gp_Ax3,
-    gp_Dir,
-    gp_EulerSequence,
-    gp_GTrsf,
-    gp_Lin,
-    gp_Pln,
-    gp_Pnt,
-    gp_Quaternion,
-    gp_Trsf,
-    gp_TrsfForm,
-    gp_Vec,
-    gp_XYZ,
-)
 
-# properties used to store mass calculation result
-from OCP.GProp import GProp_GProps
-from OCP.Quantity import Quantity_Color, Quantity_ColorRGBA, Quantity_TypeOfColor
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Vertex
-
+from build123d._named_colors import NAMED_COLORS
 from build123d.build_enums import Align, Align2D, Align3D, Extrinsic, Intrinsic
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -117,16 +99,666 @@ def _rounded_key(
 
 
 def _canonical_quaternion_key(
-    quaternion: gp_Quaternion, digits: int = GEOM_KEY_DIGITS
+    quaternion: tuple[float, float, float, float], digits: int = GEOM_KEY_DIGITS
 ) -> tuple[float, ...]:
-    """Return a rounded quaternion key with a canonical sign."""
-    components = [quaternion.X(), quaternion.Y(), quaternion.Z(), quaternion.W()]
+    """Return a rounded (x, y, z, w) quaternion key with a canonical sign."""
+    components = list(quaternion)
     for value in components:
         if abs(value) > TOLERANCE:
             if value < 0:
                 components = [-component for component in components]
             break
     return _rounded_key(components, digits)
+
+
+# ---------------------------------------------------------------------------
+# Plain-number linear algebra
+#
+# Points and directions are 3-tuples of floats, 3x3 matrices are tuples of
+# three row tuples. The arithmetic follows the conventions build123d has always
+# had (those of OpenCASCADE's gp package): directions are normalised by
+# dividing each coordinate by the length, rotations about an axis use the
+# Rodrigues form, Euler angles use the same sequences and branch rules, and a
+# placement is kept as a rotation, a uniform scale factor and a translation.
+# ---------------------------------------------------------------------------
+
+_Triple: TypeAlias = tuple[float, float, float]
+_Mat3: TypeAlias = tuple[_Triple, _Triple, _Triple]
+
+# The smallest length a direction may have (the smallest normal double)
+_RESOLUTION = 2.2250738585072014e-308
+_IDENTITY3: _Mat3 = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+_ORIGIN: _Triple = (0.0, 0.0, 0.0)
+
+
+def _unit(x: float, y: float, z: float, what: str = "vector") -> _Triple:
+    """Return (x, y, z) scaled to length 1; raise ValueError for a null vector"""
+    length = sqrt(x * x + y * y + z * z)
+    if length <= _RESOLUTION:
+        raise ValueError(f"{what} has zero length")
+    return (x / length, y / length, z / length)
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> _Triple:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _unit_cross(a: Sequence[float], b: Sequence[float], what: str) -> _Triple:
+    """Normalised a × b"""
+    return _unit(*_cross(a, b), what=what)
+
+
+def _unit_cross_cross(n: Sequence[float], v: Sequence[float], what: str) -> _Triple:
+    """Normalised n × (v × n): v made perpendicular to the unit vector n"""
+    x, y, z = n
+    a1, a2, a3 = v
+    b1, b2, b3 = n
+    return _unit(
+        y * (a1 * b2 - a2 * b1) - z * (a3 * b1 - a1 * b3),
+        z * (a2 * b3 - a3 * b2) - x * (a1 * b2 - a2 * b1),
+        x * (a3 * b1 - a1 * b3) - y * (a2 * b3 - a3 * b2),
+        what=what,
+    )
+
+
+def _unit_angle(a: Sequence[float], b: Sequence[float]) -> float:
+    """Angle in radians, in [0, pi], between two unit vectors
+
+    acos is used where it is well conditioned and asin of the cross product's
+    length elsewhere, so angles near 0 and 180 degrees are accurate.
+    """
+    cosine = _dot(a, b)
+    if -0.70710678118655 < cosine < 0.70710678118655:
+        return acos(cosine)
+    cross = _cross(a, b)
+    sine = sqrt(_dot(cross, cross))
+    return pi - asin(sine) if cosine < 0.0 else asin(sine)
+
+
+def _mat_vec(m: _Mat3, v: Sequence[float]) -> _Triple:
+    """m @ v"""
+    return (
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    )
+
+
+def _mat_mul(a: _Mat3, b: _Mat3) -> _Mat3:
+    """a @ b"""
+    return cast(
+        _Mat3,
+        tuple(
+            tuple(
+                a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c]
+                for c in range(3)
+            )
+            for r in range(3)
+        ),
+    )
+
+
+def _transpose(m: _Mat3) -> _Mat3:
+    return cast(_Mat3, tuple(zip(*m)))
+
+
+def _axis_rotation(direction: Sequence[float], angle: float) -> _Mat3:
+    """Rotation matrix for a turn of angle radians about direction
+
+    R = I + sin(angle) K + (1 - cos(angle)) K², K being the cross product
+    matrix of the unit direction.
+    """
+    a, b, c = _unit(*direction, what="rotation axis")
+    s = sin(angle)
+    k = 1.0 - cos(angle)
+    return (
+        (1.0 + (-c * c - b * b) * k, -c * s + a * b * k, b * s + a * c * k),
+        (c * s + a * b * k, 1.0 + (-a * a - c * c) * k, -a * s + b * c * k),
+        (-b * s + a * c * k, a * s + b * c * k, 1.0 + (-a * a - b * b) * k),
+    )
+
+
+# Euler sequences: (first axis, odd permutation, proper Euler angles, extrinsic).
+# An intrinsic sequence is computed as the extrinsic one with the axis order and
+# the first and last angles swapped.
+_EULER_SEQUENCES: dict[Intrinsic | Extrinsic, tuple[int, bool, bool, bool]] = {
+    Extrinsic.XYZ: (1, False, False, True),
+    Extrinsic.XZY: (1, True, False, True),
+    Extrinsic.YZX: (2, False, False, True),
+    Extrinsic.YXZ: (2, True, False, True),
+    Extrinsic.ZXY: (3, False, False, True),
+    Extrinsic.ZYX: (3, True, False, True),
+    Intrinsic.XYZ: (3, True, False, False),
+    Intrinsic.XZY: (2, False, False, False),
+    Intrinsic.YZX: (1, True, False, False),
+    Intrinsic.YXZ: (3, False, False, False),
+    Intrinsic.ZXY: (2, True, False, False),
+    Intrinsic.ZYX: (1, False, False, False),
+    Extrinsic.XYX: (1, False, True, True),
+    Extrinsic.XZX: (1, True, True, True),
+    Extrinsic.YZY: (2, False, True, True),
+    Extrinsic.YXY: (2, True, True, True),
+    Extrinsic.ZXZ: (3, False, True, True),
+    Extrinsic.ZYZ: (3, True, True, True),
+    Intrinsic.XYX: (1, False, True, False),
+    Intrinsic.XZX: (1, True, True, False),
+    Intrinsic.YZY: (2, False, True, False),
+    Intrinsic.YXY: (2, True, True, False),
+    Intrinsic.ZXZ: (3, False, True, False),
+    Intrinsic.ZYZ: (3, True, True, False),
+}
+
+
+def _euler_axes(order: Intrinsic | Extrinsic) -> tuple[int, int, int, bool, bool, bool]:
+    first, odd, two_axes, extrinsic = _EULER_SEQUENCES[order]
+    second = 1 + (first + (1 if odd else 0)) % 3
+    third = 1 + (first + (0 if odd else 1)) % 3
+    return first, second, third, odd, two_axes, extrinsic
+
+
+def _quaternion_from_euler(
+    order: Intrinsic | Extrinsic, alpha: float, beta: float, gamma: float
+) -> tuple[float, float, float, float]:
+    """(x, y, z, w) quaternion of three Euler angles in radians"""
+    i, j, k, odd, two_axes, extrinsic = _euler_axes(order)
+    a, b, c = (alpha, beta, gamma) if extrinsic else (gamma, beta, alpha)
+    if odd:
+        b = -b
+    ci, cj, ch = cos(0.5 * a), cos(0.5 * b), cos(0.5 * c)
+    si, sj, sh = sin(0.5 * a), sin(0.5 * b), sin(0.5 * c)
+    cc, cs, sc, ss = ci * ch, ci * sh, si * ch, si * sh
+    values = [0.0, 0.0, 0.0, 0.0]  # w, x, y, z
+    if two_axes:
+        values[i] = cj * (cs + sc)
+        values[j] = sj * (cc + ss)
+        values[k] = sj * (cs - sc)
+        values[0] = cj * (cc - ss)
+    else:
+        values[i] = cj * sc - sj * cs
+        values[j] = cj * ss + sj * cc
+        values[k] = cj * cs - sj * sc
+        values[0] = cj * cc + sj * ss
+    if odd:
+        values[j] = -values[j]
+    return (values[1], values[2], values[3], values[0])
+
+
+def _quaternion_matrix(quaternion: tuple[float, float, float, float]) -> _Mat3:
+    """Rotation matrix of a (x, y, z, w) quaternion"""
+    x, y, z, w = quaternion
+    s = 2.0 / (x * x + y * y + z * z + w * w)
+    x2, y2, z2 = x * s, y * s, z * s
+    xx, xy, xz = x * x2, x * y2, x * z2
+    yy, yz, zz = y * y2, y * z2, z * z2
+    wx, wy, wz = w * x2, w * y2, w * z2
+    return (
+        (1.0 - (yy + zz), xy - wz, xz + wy),
+        (xy + wz, 1.0 - (xx + zz), yz - wx),
+        (xz - wy, yz + wx, 1.0 - (xx + yy)),
+    )
+
+
+def _matrix_quaternion(m: _Mat3) -> tuple[float, float, float, float]:
+    """(x, y, z, w) quaternion of a rotation matrix"""
+    trace = m[0][0] + m[1][1] + m[2][2]
+    if trace > 0.0:
+        x, y, z, w = (
+            m[2][1] - m[1][2],
+            m[0][2] - m[2][0],
+            m[1][0] - m[0][1],
+            trace + 1.0,
+        )
+        factor = 0.5 / sqrt(w)
+    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        x, y, z, w = (
+            1.0 + m[0][0] - m[1][1] - m[2][2],
+            m[0][1] + m[1][0],
+            m[0][2] + m[2][0],
+            m[2][1] - m[1][2],
+        )
+        factor = 0.5 / sqrt(x)
+    elif m[1][1] > m[2][2]:
+        x, y, z, w = (
+            m[0][1] + m[1][0],
+            1.0 + m[1][1] - m[0][0] - m[2][2],
+            m[1][2] + m[2][1],
+            m[0][2] - m[2][0],
+        )
+        factor = 0.5 / sqrt(y)
+    else:
+        x, y, z, w = (
+            m[0][2] + m[2][0],
+            m[1][2] + m[2][1],
+            1.0 + m[2][2] - m[0][0] - m[1][1],
+            m[1][0] - m[0][1],
+        )
+        factor = 0.5 / sqrt(z)
+    return (x * factor, y * factor, z * factor, w * factor)
+
+
+def _euler_from_matrix(
+    m: _Mat3, order: Intrinsic | Extrinsic
+) -> tuple[float, float, float]:
+    """Euler angles in radians of a rotation matrix"""
+    i, j, k, odd, two_axes, extrinsic = _euler_axes(order)
+
+    def at(row: int, col: int) -> float:
+        return m[row - 1][col - 1]
+
+    if two_axes:
+        sy = sqrt(at(i, j) * at(i, j) + at(i, k) * at(i, k))
+        if sy > 16 * _EPSILON:
+            alpha = atan2(at(i, j), at(i, k))
+            gamma = atan2(at(j, i), -at(k, i))
+        else:
+            alpha = atan2(-at(j, k), at(j, j))
+            gamma = 0.0
+        beta = atan2(sy, at(i, i))
+    else:
+        cy = sqrt(at(i, i) * at(i, i) + at(j, i) * at(j, i))
+        if cy > 16 * _EPSILON:
+            alpha = atan2(at(k, j), at(k, k))
+            gamma = atan2(at(j, i), at(i, i))
+        else:
+            alpha = atan2(-at(j, k), at(j, j))
+            gamma = 0.0
+        beta = atan2(-at(k, i), cy)
+    if odd:
+        alpha, beta, gamma = -alpha, -beta, -gamma
+    if not extrinsic:
+        alpha, gamma = gamma, alpha
+    return alpha, beta, gamma
+
+
+_EPSILON = 2.220446049250313e-16
+
+
+def _default_x_dir(z_dir: Sequence[float]) -> _Triple:
+    """A unit vector perpendicular to the unit vector z_dir
+
+    One coordinate of the result is zero: the one matching the smallest
+    coordinate of z_dir.
+    """
+    a, b, c = z_dir
+    a_abs, b_abs, c_abs = abs(a), abs(b), abs(c)
+    if b_abs <= a_abs and b_abs <= c_abs:
+        x_dir = (-c, 0.0, a) if a_abs > c_abs else (c, 0.0, -a)
+    elif a_abs <= b_abs and a_abs <= c_abs:
+        x_dir = (0.0, -c, b) if b_abs > c_abs else (0.0, c, -b)
+    else:
+        x_dir = (-b, a, 0.0) if a_abs > b_abs else (b, -a, 0.0)
+    return _unit(*x_dir)
+
+
+def _frame(
+    z_dir: Sequence[float], x_dir: Sequence[float]
+) -> tuple[_Triple, _Triple, _Triple]:
+    """Right-handed unit frame (x, y, z) with z along z_dir
+
+    x_dir is made perpendicular to z_dir; it must not be parallel to it.
+    """
+    z = _unit(*z_dir, what="z_dir")
+    x = _unit(*x_dir, what="x_dir")
+    x = _unit_cross_cross(z, x, "x_dir parallel to z_dir")
+    y = _unit_cross(z, x, "y_dir")
+    return x, y, z
+
+
+class _Trsf:
+    """A similarity transformation: x ↦ scale · (rotation @ x) + translation
+
+    ``rotation`` is a proper rotation matrix and ``scale`` a non-zero factor
+    (negative for a point reflection). Values are immutable; every operation
+    returns a new one.
+    """
+
+    __slots__ = ("rotation", "scale", "translation")
+
+    def __init__(
+        self,
+        rotation: _Mat3 = _IDENTITY3,
+        translation: _Triple = _ORIGIN,
+        scale: float = 1.0,
+    ):
+        self.rotation = rotation
+        self.translation = translation
+        self.scale = scale
+
+    @classmethod
+    def from_axis_rotation(
+        cls, origin: Sequence[float], direction: Sequence[float], angle: float
+    ) -> _Trsf:
+        """Rotation by angle radians about the line through origin along direction"""
+        rotation = _axis_rotation(direction, angle)
+        turned = _mat_vec(rotation, (-origin[0], -origin[1], -origin[2]))
+        return cls(
+            rotation,
+            (turned[0] + origin[0], turned[1] + origin[1], turned[2] + origin[2]),
+        )
+
+    @classmethod
+    def from_affine(cls, matrix: Sequence[Sequence[float]]) -> _Trsf:
+        """Split a 3x4 or 4x4 similarity matrix into rotation, scale and translation"""
+        linear = [[float(matrix[r][c]) for c in range(3)] for r in range(3)]
+        det = (
+            linear[0][0] * (linear[1][1] * linear[2][2] - linear[1][2] * linear[2][1])
+            - linear[0][1] * (linear[1][0] * linear[2][2] - linear[1][2] * linear[2][0])
+            + linear[0][2] * (linear[1][0] * linear[2][1] - linear[1][1] * linear[2][0])
+        )
+        if abs(det) <= _RESOLUTION:
+            raise ValueError("A placement can't be made from a singular matrix")
+        scale = copysign(abs(det) ** (1.0 / 3.0), det)
+        if abs(scale - 1.0) <= 4 * _EPSILON:
+            scale = 1.0
+        rotation = cast(
+            _Mat3, tuple(tuple(value / scale for value in row) for row in linear)
+        )
+        translation = cast(_Triple, tuple(float(matrix[r][3]) for r in range(3)))
+        return cls(rotation, translation, scale)
+
+    def __mul__(self, other: _Trsf) -> _Trsf:
+        """The transformation applying other first and then self"""
+        moved = _mat_vec(self.rotation, other.translation)
+        if self.scale != 1.0:
+            moved = (
+                moved[0] * self.scale,
+                moved[1] * self.scale,
+                moved[2] * self.scale,
+            )
+        t = self.translation
+        return _Trsf(
+            _mat_mul(self.rotation, other.rotation),
+            (t[0] + moved[0], t[1] + moved[1], t[2] + moved[2]),
+            self.scale * other.scale,
+        )
+
+    def inverted(self) -> _Trsf:
+        rotation = _transpose(self.rotation)
+        factor = 1.0 / self.scale
+        t = _mat_vec(rotation, self.translation)
+        return _Trsf(rotation, (t[0] * -factor, t[1] * -factor, t[2] * -factor), factor)
+
+    def powered(self, exponent: int) -> _Trsf:
+        result = _Trsf()
+        base = self if exponent >= 0 else self.inverted()
+        remaining = abs(exponent)
+        while remaining:
+            if remaining & 1:
+                result = result * base
+            remaining >>= 1
+            if remaining:
+                base = base * base
+        return result
+
+    def point(self, p: Sequence[float]) -> _Triple:
+        """Transform a point"""
+        x, y, z = _mat_vec(self.rotation, p)
+        if self.scale != 1.0:
+            x, y, z = x * self.scale, y * self.scale, z * self.scale
+        t = self.translation
+        return (x + t[0], y + t[1], z + t[2])
+
+    def direction(self, d: Sequence[float]) -> _Triple:
+        """Transform a direction (unit length in and out)"""
+        x, y, z = _unit(*_mat_vec(self.rotation, d))
+        return (-x, -y, -z) if self.scale < 0.0 else (x, y, z)
+
+    def affine(self) -> np.ndarray:
+        """The 4x4 homogeneous matrix"""
+        result = np.identity(4)
+        result[:3, :3] = np.array(self.rotation) * self.scale
+        result[:3, 3] = self.translation
+        return result
+
+
+def _frame_trsf(
+    to_rows: tuple[_Triple, _Triple, _Triple],
+    to_origin: Sequence[float],
+    from_cols: tuple[_Triple, _Triple, _Triple],
+    from_origin: Sequence[float],
+) -> _Trsf:
+    """The transformation taking coordinates in one frame to another
+
+    from_cols are the (x, y, z) unit vectors of the source frame and
+    to_rows those of the target frame, both in global coordinates.
+    """
+    rows = cast(_Mat3, tuple(to_rows))
+    to_loc = _mat_vec(rows, to_origin)
+    from_loc = _mat_vec(rows, from_origin)
+    return _Trsf(
+        _mat_mul(rows, _transpose(cast(_Mat3, tuple(from_cols)))),
+        (
+            -to_loc[0] + from_loc[0],
+            -to_loc[1] + from_loc[1],
+            -to_loc[2] + from_loc[2],
+        ),
+    )
+
+
+def _single(value: float) -> float:
+    """value rounded to single precision"""
+    return float(np.float32(value))
+
+
+def _srgb_to_linear(value: float) -> float:
+    """sRGB component to linear RGB"""
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(value: float) -> float:
+    """Linear RGB component to sRGB"""
+    return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+
+
+@functools.cache
+def _named_colors_by_name() -> dict[str, tuple[float, float, float]]:
+    """Linear RGB of the X11 based named colors by every accepted upper case name"""
+    lookup = {}
+    for name, aliases, _, linear_rgb in NAMED_COLORS:
+        rgb = cast(_Triple, tuple(_single(value) for value in linear_rgb))
+        for key in (name, *aliases):
+            lookup.setdefault(key, rgb)
+    return lookup
+
+
+@functools.cache
+def _named_colors_srgb() -> tuple[tuple[str, ...], np.ndarray]:
+    """Names of the named colors and their sRGB values (single precision)"""
+    names = tuple(name for name, _, _, _ in NAMED_COLORS)
+    srgb = np.array([srgb for _, _, srgb, _ in NAMED_COLORS], dtype=np.float32)
+    return names, srgb
+
+
+def _nearest_named_color(srgb: Sequence[float]) -> str:
+    """Name of the X11 based named color nearest to an sRGB color
+
+    Distances are compared in single precision; of equally near colors the
+    first in the table wins.
+    """
+    names, table = _named_colors_srgb()
+    delta = table - np.array(srgb, dtype=np.float32)
+    distance = delta[:, 0] * delta[:, 0] + delta[:, 1] * delta[:, 1]
+    distance = distance + delta[:, 2] * delta[:, 2]
+    return names[int(np.argmin(distance))]
+
+
+class TopologyHooks:
+    """Shape queries that the geometry classes hand to the topology layer
+
+    The geometry classes are plain Python and hold no kernel objects, but a
+    few of their constructors and methods take a shape: ``BoundBox(shape)``,
+    ``OrientedBoundBox(shape)``, ``Axis(edge)``, ``Plane(face)``,
+    ``Plane.get_topods_face_normal`` and ``Plane.to_local_coords(shape)``.
+    Those calls are forwarded to an instance of this class. The topology layer
+    subclasses it and installs its implementation with
+    :func:`set_topology_hooks`; until then each method raises
+    ``NotImplementedError``.
+
+    Points and directions are returned as (x, y, z) sequences of floats.
+    """
+
+    def bounding_box(
+        self, shape: Any, optimal: bool
+    ) -> tuple[VectorLike, VectorLike, float] | None:
+        """Axis aligned bounds of a shape
+
+        Args:
+            shape: a Shape, or the kernel object of one
+            optimal: compute tight bounds rather than fast, looser ones
+
+        Returns:
+            (min corner, max corner, gap) or None for an empty shape. The
+            box reported is the corners enlarged by gap on every side.
+        """
+        raise NotImplementedError("needs the topology layer")
+
+    def oriented_bounding_box(
+        self, shape: Any
+    ) -> (
+        tuple[VectorLike, VectorLike, VectorLike, VectorLike, tuple[float, ...]] | None
+    ):
+        """Smallest box around a shape in a frame of the box's own choosing
+
+        Returns:
+            (center, x direction, y direction, z direction, half sizes along
+            those directions) or None for an empty shape
+        """
+        raise NotImplementedError("needs the topology layer")
+
+    def edge_start(self, edge: Any) -> tuple[VectorLike, VectorLike]:
+        """Start point and tangent of the curve under an edge
+
+        Raises:
+            ValueError: edge is not an Edge
+
+        Returns:
+            (point, tangent) at the first parameter of the edge's curve
+        """
+        raise NotImplementedError("needs the topology layer")
+
+    def planar_face_frame(self, face: Any) -> tuple[VectorLike, VectorLike, VectorLike]:
+        """Frame of a planar Face
+
+        Returns:
+            (center of mass, x direction of the underlying surface, normal)
+        """
+        raise NotImplementedError("needs the topology layer")
+
+    def face_normal(self, face: Any) -> VectorLike:
+        """Normal of a face (the kernel object) at the point nearest the origin"""
+        raise NotImplementedError("needs the topology layer")
+
+    def transformed_shape(self, shape: Any, matrix: Matrix) -> Any:
+        """A copy of shape, of the same type, transformed by a similarity matrix
+
+        Raises:
+            ValueError: Unknown object type
+        """
+        raise NotImplementedError("needs the topology layer")
+
+
+_topology_hooks = TopologyHooks()
+
+
+def set_topology_hooks(hooks: TopologyHooks) -> None:
+    """Install the topology layer's implementation of :class:`TopologyHooks`"""
+    global _topology_hooks  # pylint: disable=global-statement
+    if not isinstance(hooks, TopologyHooks):
+        raise TypeError(f"Expected TopologyHooks, got {type(hooks).__name__}")
+    _topology_hooks = hooks
+
+
+def _is_shape(obj: Any) -> bool:
+    """Is obj a topological Shape (the only objects with a ``wrapped`` kernel value)"""
+    return hasattr(obj, "wrapped")
+
+
+def _is_face(obj: Any) -> bool:
+    """Is obj a topological Face"""
+    if not _is_shape(obj):
+        return False
+    from build123d.topology import Face  # pylint: disable=import-outside-toplevel
+
+    return isinstance(obj, Face)
+
+
+def _is_edge(obj: Any) -> bool:
+    """Is obj a topological Edge"""
+    if not _is_shape(obj):
+        return False
+    from build123d.topology import Edge  # pylint: disable=import-outside-toplevel
+
+    return isinstance(obj, Edge)
+
+
+# Directions closer than this to perpendicular to a plane's normal (as a dot
+# product) are taken as parallel to the plane when intersecting
+_ANGULAR_RESOLUTION = 1e-12
+# Planes whose normals' cross product is shorter than this are taken as parallel
+_PLANE_PARALLEL_TOLERANCE = 1e-8
+# Below this angle (radians) the point found on two planes' line is refined
+_SMALL_PLANE_ANGLE = 2e-6
+
+
+def _plane_plane_line(first: Plane, second: Plane) -> tuple[_Triple, _Triple] | None:
+    """(point, unit direction) of the line where two planes meet, None if parallel"""
+    n1, n2 = first._axes[2], second._axes[2]
+    o1, o2 = first._origin, second._origin
+    d1 = -_dot(n1, o1)
+    d2 = -_dot(n2, o2)
+    along = _cross(n1, n2)
+    if sqrt(_dot(along, along)) <= _PLANE_PARALLEL_TOLERANCE:
+        return None
+    dist1 = n2[0] * o1[0] + n2[1] * o1[1] + n2[2] * o1[2] + d2
+    dist2 = n1[0] * o2[0] + n1[1] * o2[1] + n1[2] * o2[2] + d1
+    cosine = _dot(n1, n2)
+    denominator = 1.0 - cosine * cosine
+    if abs(denominator) <= 1e-16:
+        denominator = 1e-16
+    param1 = dist1 / denominator
+    param2 = -dist2 / denominator
+    toward1 = _cross(n1, along)
+    toward2 = _cross(n2, along)
+    point = tuple(
+        ((o1[i] + param1 * toward1[i]) + (o2[i] + param2 * toward2[i])) * 0.5
+        for i in range(3)
+    )
+    direction = _unit(*along)
+    if sqrt(_dot(along, along)) < _SMALL_PLANE_ANGLE:
+        # At small angles the point above can be far off both planes: when it
+        # is, drop it onto the first plane, then slide it within that plane,
+        # across the line, onto the second
+        off1 = n1[0] * point[0] + n1[1] * point[1] + n1[2] * point[2] + d1
+        off2 = n2[0] * point[0] + n2[1] * point[1] + n2[2] * point[2] + d2
+        if abs(off1) > 1e-12 or abs(off2) > 1e-12:
+            normal1 = _unit(*n1)
+            point = _line_plane_point(point, normal1, n1, d1)
+            across = _unit_cross(direction, normal1, "direction")
+            if abs(_dot(n2, across)) < _PLANE_PARALLEL_TOLERANCE:
+                return None
+            point = _line_plane_point(point, across, n2, d2)
+    return cast(_Triple, point), direction
+
+
+def _line_plane_point(
+    origin: Sequence[float], direction: Sequence[float], normal: _Triple, d: float
+) -> _Triple:
+    """Where the line meets the plane normal·p + d = 0 (the line must cross it)"""
+    distance = normal[0] * origin[0] + normal[1] * origin[1] + normal[2] * origin[2] + d
+    param = -distance / _dot(normal, direction)
+    return (
+        origin[0] + param * direction[0],
+        origin[1] + param * direction[1],
+        origin[2] + param * direction[2],
+    )
 
 
 def _parse_intersect_args(*args, **kwargs):
@@ -168,14 +800,10 @@ class Vector:
         x (float): x component
         y (float): y component
         z (float): z component
-        vec (Vector |  Sequence(float) |  gp_Vec |  gp_Pnt |  gp_Dir |  gp_XYZ): vector
-            representations
+        vec (Vector | Sequence(float) | Vertex): vector representations
 
     Note that if no z value is provided it's assumed to be zero. If no values are provided
     the returned Vector has the value of 0, 0, 0.
-
-    Attributes:
-        wrapped (gp_Vec): the OCP vector object
 
     """
 
@@ -185,7 +813,9 @@ class Vector:
     # auto-converting array-like objects (objects with __len__() and indexing) into NumPy
     # arrays during certain arithmetic operations.
 
-    _wrapped: gp_Vec
+    _x: float
+    _y: float
+    _z: float
     _dim = 0
 
     @overload
@@ -205,10 +835,6 @@ class Vector:
         ...
 
     @overload
-    def __init__(self, v: gp_Vec | gp_Pnt | gp_Dir | gp_XYZ):  # pragma: no cover
-        ...
-
-    @overload
     def __init__(self, v: Vertex):  # pragma: no cover
         ...
 
@@ -218,108 +844,106 @@ class Vector:
 
     def __init__(self, *args, **kwargs):
         self.vector_index = 0
-        x, y, z, ocp_vec = 0, 0, 0, None
+        x, y, z = 0.0, 0.0, 0.0
+        values: tuple[float, float, float] | None = None
 
         unknown_args = ", ".join(set(kwargs.keys()).difference(["v", "X", "Y", "Z"]))
         if unknown_args:
             raise ValueError(f"Unexpected argument(s) {unknown_args}")
 
         if args and all(isinstance(args[i], (int, float)) for i in range(len(args))):
-            values = list(args)
-            values += [0.0] * max(0, (3 - len(args)))
-            x, y, z = values[0:3]
+            coordinates = list(args)
+            coordinates += [0.0] * max(0, (3 - len(args)))
+            x, y, z = coordinates[0:3]
         elif len(args) == 1 or "v" in kwargs:
             first_arg = args[0] if args else None
             first_arg = kwargs.get("v", first_arg)  # override with kwarg
             if isinstance(first_arg, Vector):
-                ocp_vec = gp_Vec(first_arg.wrapped.XYZ())
-            elif hasattr(first_arg, "wrapped") and isinstance(
-                first_arg.wrapped, TopoDS_Vertex
-            ):
-                geom_point = BRep_Tool.Pnt_s(first_arg.wrapped)
-                ocp_vec = gp_Vec(geom_point.XYZ())
+                values = (first_arg._x, first_arg._y, first_arg._z)
             elif isinstance(first_arg, (tuple, Iterable)):
+                # a Vertex iterates over its coordinates too
                 try:
-                    values = [float(value) for value in first_arg]
+                    coordinates = [float(value) for value in first_arg]
                 except (TypeError, ValueError) as exc:
                     raise TypeError("Expected floats") from exc
-                if len(values) < 3:
-                    values += [0.0] * (3 - len(values))
-                ocp_vec = gp_Vec(*values[0:3])
-            elif isinstance(first_arg, (gp_Vec, gp_Pnt, gp_Dir)):
-                ocp_vec = gp_Vec(first_arg.XYZ())
-            elif isinstance(first_arg, gp_XYZ):
-                ocp_vec = gp_Vec(first_arg)
+                if len(coordinates) < 3:
+                    coordinates += [0.0] * (3 - len(coordinates))
+                values = (coordinates[0], coordinates[1], coordinates[2])
             else:
-                raise TypeError("Expected floats, OCC gp_, or iterable")
+                raise TypeError("Expected floats, Vector, Vertex or iterable")
         x = kwargs.get("X", x)
         y = kwargs.get("Y", y)
         z = kwargs.get("Z", z)
-        ocp_vec = gp_Vec(x, y, z) if ocp_vec is None else ocp_vec
+        if values is None:
+            values = (float(x), float(y), float(z))
+        self._x, self._y, self._z = values
 
-        self._wrapped = ocp_vec
+    @classmethod
+    def _of(cls, x: float, y: float, z: float) -> Vector:
+        """Fast constructor from three floats"""
+        vector = cls.__new__(cls)
+        vector.vector_index = 0
+        vector._x, vector._y, vector._z = x, y, z
+        return vector
+
+    def _xyz(self) -> tuple[float, float, float]:
+        return (self._x, self._y, self._z)
 
     def __iter__(self):
-        return iter((self.X, self.Y, self.Z))
+        return iter((self._x, self._y, self._z))
 
     @property
     def X(self) -> float:
         """Get x value"""
-        return self.wrapped.X()
+        return self._x
 
     @X.setter
     def X(self, value: float) -> None:
         """Set x value"""
-        self.wrapped.SetX(value)
+        self._x = float(value)
 
     @property
     def Y(self) -> float:
         """Get y value"""
-        return self.wrapped.Y()
+        return self._y
 
     @Y.setter
     def Y(self, value: float) -> None:
         """Set y value"""
-        self.wrapped.SetY(value)
+        self._y = float(value)
 
     @property
     def Z(self) -> float:
         """Get z value"""
-        return self.wrapped.Z()
+        return self._z
 
     @Z.setter
     def Z(self, value: float) -> None:
         """Set z value"""
-        self.wrapped.SetZ(value)
-
-    @property
-    def wrapped(self) -> gp_Vec:
-        """OCCT object"""
-        return self._wrapped
+        self._z = float(value)
 
     @property
     def length(self) -> float:
         """Vector length"""
-        return self.wrapped.Magnitude()
+        return sqrt(self._x * self._x + self._y * self._y + self._z * self._z)
 
     def cross(self, vec: Vector) -> Vector:
         """Mathematical cross function"""
-        return Vector(self.wrapped.Crossed(vec.wrapped))
+        return Vector._of(*_cross(self._xyz(), vec._xyz()))
 
     def dot(self, vec: Vector) -> float:
         """Mathematical dot function"""
-        return self.wrapped.Dot(vec.wrapped)
+        return self._x * vec._x + self._y * vec._y + self._z * vec._z
 
     def sub(self, vec: VectorLike) -> Vector:
         """Mathematical subtraction function"""
         if isinstance(vec, Vector):
-            result = Vector(self.wrapped.Subtracted(vec.wrapped))
+            other = vec
         elif isinstance(vec, tuple):
-            result = Vector(self.wrapped.Subtracted(Vector(vec).wrapped))
+            other = Vector(vec)
         else:
             raise ValueError("Only Vectors or tuples can be subtracted from Vectors")
-
-        return result
+        return Vector._of(self._x - other._x, self._y - other._y, self._z - other._z)
 
     def __sub__(self, vec: VectorLike) -> Vector:
         """Mathematical subtraction operator -"""
@@ -328,13 +952,12 @@ class Vector:
     def add(self, vec: VectorLike) -> Vector:
         """Mathematical addition function"""
         if isinstance(vec, Vector):
-            result = Vector(self.wrapped.Added(vec.wrapped))
+            other = vec
         elif isinstance(vec, tuple):
-            result = Vector(self.wrapped.Added(Vector(vec).wrapped))
+            other = Vector(vec)
         else:
             raise ValueError("Only Vectors or tuples can be added to Vectors")
-
-        return result
+        return Vector._of(self._x + other._x, self._y + other._y, self._z + other._z)
 
     def __add__(self, vec: VectorLike) -> Vector:
         """Mathematical addition operator +"""
@@ -347,7 +970,7 @@ class Vector:
 
     def multiply(self, scale: float) -> Vector:
         """Mathematical multiply function"""
-        return Vector(self.wrapped.Multiplied(scale))
+        return Vector._of(self._x * scale, self._y * scale, self._z * scale)
 
     def __mul__(self, scale: float) -> Vector:
         """Mathematical multiply operator *"""
@@ -362,8 +985,12 @@ class Vector:
         return self.multiply(scale)
 
     def normalized(self) -> Vector:
-        """Scale to length of 1"""
-        return Vector(self.wrapped.Normalized())
+        """Scale to length of 1
+
+        Raises:
+            ValueError: the vector has zero length
+        """
+        return Vector._of(*_unit(*self._xyz()))
 
     def reverse(self) -> Vector:
         """Return a vector with the same magnitude but pointing in the opposite direction"""
@@ -381,9 +1008,13 @@ class Vector:
         """
         return self
 
+    def _angle_to(self, vec: Vector) -> float:
+        """Unsigned angle in radians; both vectors must be non-null"""
+        return _unit_angle(_unit(*self._xyz()), _unit(*vec._xyz()))
+
     def get_angle(self, vec: Vector) -> float:
         """Unsigned angle between vectors"""
-        return self.wrapped.Angle(vec.wrapped) * RAD2DEG
+        return self._angle_to(vec) * RAD2DEG
 
     def get_signed_angle(self, vec: Vector, normal: Vector | None = None) -> float:
         """Signed Angle Between Vectors
@@ -398,11 +1029,13 @@ class Vector:
         Returns:
             float: Angle between vectors
         """
-        if normal is None:
-            gp_normal = gp_Vec(0, 0, -1)
-        else:
-            gp_normal = normal.wrapped
-        return self.wrapped.AngleWithRef(vec.wrapped, gp_normal) * RAD2DEG
+        reference = (0.0, 0.0, -1.0) if normal is None else normal._xyz()
+        first, second = _unit(*self._xyz()), _unit(*vec._xyz())
+        reference = _unit(*reference)
+        angle = _unit_angle(first, second)
+        if _dot(_cross(first, second), reference) < 0.0:
+            angle = -angle
+        return angle * RAD2DEG
 
     def is_normal(self, other: VectorLike, angular_tolerance: float = 1e-5) -> bool:
         """are vectors normal
@@ -424,7 +1057,7 @@ class Vector:
         other = Vector(other)
         if self.length == 0 or other.length == 0:
             raise ValueError("vectors must be non null")
-        return self.wrapped.IsNormal(other.wrapped, radians(angular_tolerance))
+        return abs(pi / 2.0 - self._angle_to(other)) <= radians(angular_tolerance)
 
     def is_opposite(self, other: VectorLike, angular_tolerance: float = 1e-5) -> bool:
         """are vectors opposite
@@ -447,7 +1080,7 @@ class Vector:
         other = Vector(other)
         if self.length == 0 or other.length == 0:
             raise ValueError("vectors must be non null")
-        return self.wrapped.IsOpposite(other.wrapped, radians(angular_tolerance))
+        return pi - self._angle_to(other) <= radians(angular_tolerance)
 
     def is_parallel(self, other: VectorLike, angular_tolerance: float = 1e-5) -> bool:
         """are vectors parallel
@@ -470,7 +1103,9 @@ class Vector:
         other = Vector(other)
         if self.length == 0 or other.length == 0:
             raise ValueError("vectors must be non null")
-        return self.wrapped.IsParallel(other.wrapped, radians(angular_tolerance))
+        angle = self._angle_to(other)
+        tolerance = radians(angular_tolerance)
+        return angle <= tolerance or pi - angle <= tolerance
 
     def project_to_line(self, line: Vector) -> Vector:
         """Returns a new vector equal to the projection of this Vector onto the line
@@ -489,7 +1124,7 @@ class Vector:
 
     def distance_to_plane(self, plane: Plane) -> float:
         """Minimum unsigned distance between vector and plane"""
-        return plane.wrapped.Distance(self.to_pnt())
+        return plane._distance(self._xyz())
 
     def signed_distance_from_plane(self, plane: Plane) -> float:
         """Signed distance from plane to point vector."""
@@ -563,7 +1198,7 @@ class Vector:
 
     def _key(self) -> tuple[float, ...]:
         """Canonical key used for equality and hashing."""
-        return _rounded_key((self.X, self.Y, self.Z))
+        return _rounded_key((self._x, self._y, self._z))
 
     def __round__(self, ndigits: int | None = None):
         return Vector(
@@ -577,14 +1212,6 @@ class Vector:
     def __deepcopy__(self, _memo) -> Vector:
         """Return deepcopy of self"""
         return Vector(self.X, self.Y, self.Z)
-
-    def to_pnt(self) -> gp_Pnt:
-        """Convert to OCCT gp_Pnt object"""
-        return gp_Pnt(self.wrapped.XYZ())
-
-    def to_dir(self) -> gp_Dir:
-        """Convert to OCCT gp_Dir object"""
-        return gp_Dir(self.wrapped.XYZ())
 
     def transform(self, affine_transform: Matrix, is_direction: bool = False) -> Vector:
         """Multiply this vector by a transformation matrix
@@ -602,22 +1229,19 @@ class Vector:
         Returns:
             Vector: transformed vector
         """
-        # gp_GTrsf.Transforms applies the general transform directly; converting
-        # to a gp_Trsf first would reject every matrix that is not a similarity
-        coords = self.wrapped.XYZ()
-        affine_transform.wrapped.Transforms(coords)
+        rows = affine_transform._rows
+        linear = cast(_Mat3, tuple(row[:3] for row in rows))
+        x, y, z = _mat_vec(linear, self._xyz())
         if is_direction:
-            # a direction has no position: remove the translation by
-            # subtracting where the origin lands
-            origin = gp_XYZ(0.0, 0.0, 0.0)
-            affine_transform.wrapped.Transforms(origin)
-            return Vector(coords - origin).normalized()
-        return Vector(coords)
+            # a direction has no position: the translation is left out
+            return Vector._of(x, y, z).normalized()
+        return Vector._of(x + rows[0][3], y + rows[1][3], z + rows[2][3])
 
     def rotate(self, axis: Axis, angle: float) -> Vector:
         """Rotate about axis
 
-        Rotate about the given Axis by an angle in degrees
+        Rotate about the direction of the given Axis by an angle in degrees. A
+        vector has no position, so where the axis is doesn't matter.
 
         Args:
             axis (Axis): Axis of rotation
@@ -626,7 +1250,8 @@ class Vector:
         Returns:
             Vector: rotated vector
         """
-        return Vector(self.wrapped.Rotated(axis.wrapped, radians(angle)))
+        rotation = _axis_rotation(axis._direction, radians(angle))
+        return Vector._of(*_mat_vec(rotation, self._xyz()))
 
     @overload
     def intersect(self, vector: VectorLike) -> Vector | None:
@@ -717,16 +1342,13 @@ class Axis(metaclass=AxisMeta):
     Attributes:
         position (Vector): the global position of the axis origin
         direction (Vector): the normalized direction vector
-        wrapped (gp_Ax1): the OCP axis object
     """
 
     build123d_type: ClassVar[str] = "Axis"
 
     _dim = 1
-
-    @overload
-    def __init__(self, gp_ax1: gp_Ax1) -> None:
-        """Axis: point and direction"""
+    _position: _Triple
+    _direction: _Triple
 
     @overload
     def __init__(self, location: Location) -> None:
@@ -746,7 +1368,6 @@ class Axis(metaclass=AxisMeta):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
 
-        gp_ax1 = kwargs.pop("gp_ax1", None)
         origin = kwargs.pop("origin", None)
         direction = kwargs.pop("direction", None)
         end_point = kwargs.pop("end_point", None)
@@ -760,11 +1381,9 @@ class Axis(metaclass=AxisMeta):
         # Handle positional arguments
         if len(args) == 1:
             arg = args[0]
-            if isinstance(arg, gp_Ax1):
-                gp_ax1 = arg
-            elif isinstance(arg, Location):
+            if isinstance(arg, Location):
                 location = arg
-            elif hasattr(arg, "wrapped") and isinstance(arg.wrapped, TopoDS_Edge):
+            elif _is_edge(arg):
                 edge = arg
             elif isinstance(arg, (Vector, tuple)):
                 origin = arg
@@ -781,62 +1400,52 @@ class Axis(metaclass=AxisMeta):
 
         # Handle edge-based construction
         if edge is not None:
-            if not (hasattr(edge, "wrapped") and isinstance(edge.wrapped, TopoDS_Edge)):
+            if not _is_edge(edge) or edge.wrapped is None:
                 raise ValueError(f"Invalid edge argument: {edge}")
-
-            topods_edge: TopoDS_Edge = edge.wrapped  # type: ignore[annotation-unchecked]
-            curve = BRep_Tool.Curve_s(topods_edge, float(), float())
-            param_min, _ = BRep_Tool.Range_s(topods_edge)
-            origin_pnt = gp_Pnt()
-            tangent_vec = gp_Vec()
-            curve.D1(param_min, origin_pnt, tangent_vec)
-            origin = Vector(origin_pnt)
-            direction = Vector(gp_Dir(tangent_vec))
+            origin, direction = _topology_hooks.edge_start(edge)
 
         # Convert location to axis
         if location is not None:
-            gp_ax1 = Axis.Z.located(location).wrapped
+            located = Axis.Z.located(location)
+            self._position, self._direction = located._position, located._direction
+            return
 
-        # Construct self.wrapped from gp_ax1 or origin/direction
-        if gp_ax1 is None:
-            try:
-                origin_vector = Vector(origin)
-                direction_vector = Vector(direction)
-                gp_ax1 = gp_Ax1(
-                    origin_vector.to_pnt(),
-                    gp_Dir(*tuple(direction_vector.normalized())),
-                )
-            except Exception as exc:
-                raise ValueError("Invalid Axis parameters") from exc
-        elif not isinstance(gp_ax1, gp_Ax1):
-            raise ValueError(f"Invalid Axis parameter: {gp_ax1}")
+        try:
+            position = Vector(origin)._xyz()
+            direction_vector = Vector(direction).normalized()
+            unit_direction = _unit(*direction_vector._xyz())
+        except Exception as exc:
+            raise ValueError("Invalid Axis parameters") from exc
 
-        self._wrapped: gp_Ax1 = gp_ax1
+        self._position = position
+        self._direction = unit_direction
 
-    @property
-    def wrapped(self):
-        """OCP object"""
-        return self._wrapped
+    @classmethod
+    def _of(cls, position: _Triple, direction: _Triple) -> Axis:
+        """Axis from a point and a unit direction, without checks"""
+        axis = cls.__new__(cls)
+        axis._position, axis._direction = position, direction
+        return axis
 
     @property
     def position(self) -> Vector:
         """The position or origin of the Axis"""
-        return Vector(self.wrapped.Location())
+        return Vector._of(*self._position)
 
     @position.setter
     def position(self, position: VectorLike):
         """Set the position or origin of the Axis"""
-        self.wrapped.SetLocation(Vector(position).to_pnt())
+        self._position = Vector(position)._xyz()
 
     @property
     def direction(self) -> Vector:
         """The normalized direction of the Axis"""
-        return Vector(self.wrapped.Direction())
+        return Vector._of(*self._direction)
 
     @direction.setter
     def direction(self, direction: VectorLike):
         """Set the direction of the Axis"""
-        self.wrapped.SetDirection(Vector(direction).to_dir())
+        self._direction = _unit(*Vector(direction)._xyz(), what="direction")
 
     @property
     def location(self) -> Location:
@@ -881,14 +1490,12 @@ class Axis(metaclass=AxisMeta):
 
     def _key(self) -> tuple[tuple[float, ...], tuple[float, ...]]:
         """Canonical key used for equality and hashing."""
-        return (self.position._key(), self.direction._key())
+        return (_rounded_key(self._position), _rounded_key(self._direction))
 
     def located(self, new_location: Location):
         """relocates self to a new location possibly changing position and direction"""
-        top_location = new_location.wrapped
-        self_gp_ax1: gp_Ax1 = self.wrapped
-        new_gp_ax1: gp_Ax1 = self_gp_ax1.Transformed(top_location.Transformation())
-        return Axis(new_gp_ax1)
+        trsf = new_location._trsf
+        return Axis._of(trsf.point(self._position), trsf.direction(self._direction))
 
     def is_coaxial(
         self,
@@ -909,8 +1516,18 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are coaxial
         """
-        return self.wrapped.IsCoaxial(
-            other.wrapped, angular_tolerance * (pi / 180), linear_tolerance
+        p1, p2 = self._position, other._position
+        offset1 = _cross(
+            (p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]), other._direction
+        )
+        offset2 = _cross((p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]), self._direction)
+        same_direction = _unit_angle(self._direction, other._direction) <= (
+            angular_tolerance * (pi / 180)
+        )
+        return (
+            same_direction
+            and sqrt(_dot(offset1, offset1)) <= linear_tolerance
+            and sqrt(_dot(offset2, offset2)) <= linear_tolerance
         )
 
     def is_normal(self, other: Axis, angular_tolerance: float = 1e-5) -> bool:
@@ -926,7 +1543,8 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are normal
         """
-        return self.wrapped.IsNormal(other.wrapped, angular_tolerance * (pi / 180))
+        angle = _unit_angle(self._direction, other._direction)
+        return abs(pi / 2.0 - angle) <= angular_tolerance * (pi / 180)
 
     def is_opposite(self, other: Axis, angular_tolerance: float = 1e-5) -> bool:
         """are axes opposite
@@ -942,7 +1560,8 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are opposite
         """
-        return self.wrapped.IsOpposite(other.wrapped, angular_tolerance * (pi / 180))
+        angle = _unit_angle(self._direction, other._direction)
+        return pi - angle <= angular_tolerance * (pi / 180)
 
     def is_parallel(self, other: Axis, angular_tolerance: float = 1e-5) -> bool:
         """are axes parallel
@@ -958,7 +1577,9 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are parallel
         """
-        return self.wrapped.IsParallel(other.wrapped, angular_tolerance * (pi / 180))
+        angle = _unit_angle(self._direction, other._direction)
+        tolerance = angular_tolerance * (pi / 180)
+        return angle <= tolerance or pi - angle <= tolerance
 
     def is_skew(self, other: Axis, tolerance: float = 1e-5) -> bool:
         """are axes skew
@@ -1011,11 +1632,12 @@ class Axis(metaclass=AxisMeta):
         Returns:
             float: angle between axes
         """
-        return self.wrapped.Angle(other.wrapped) * RAD2DEG
+        return _unit_angle(self._direction, other._direction) * RAD2DEG
 
     def reverse(self) -> Axis:
         """Return a copy of self with the direction reversed"""
-        return type(self)(self.wrapped.Reversed())
+        x, y, z = self._direction
+        return type(self)._of(self._position, (-x, -y, -z))
 
     def __neg__(self) -> Axis:
         """Flip direction operator -"""
@@ -1125,23 +1747,26 @@ class BoundBox:
     coordinates remain distinct: for example, rectangles on parallel planes
     do not have a shared interior. This behavior concerns bounding-box extents
     only; it does not infer the topological dimension of the underlying shape.
+
+    A box keeps the extents it was built from and a gap: the margin by which
+    those extents are enlarged on every side. ``min`` and ``max`` include the
+    gap. ``BoundBox()`` is the empty box.
     """
 
     @overload
-    def __init__(self, bounding_box: Bnd_Box) -> None:
-        """Construct a bounding box from a Bnd_Box"""
+    def __init__(self) -> None:
+        """The empty bounding box"""
 
     @overload
     def __init__(
         self,
-        shape: Shape | TopoDS_Shape,
+        shape: Shape,
         tolerance: float | None = None,
         optimal: bool = True,
     ) -> None:
-        """Construct a bounding box from a Shape or TopoDS_Shape"""
+        """Construct a bounding box from a Shape"""
 
     def __init__(self, *args, **kwargs):
-        bounding_box = kwargs.pop("bounding_box", None)
         shape = kwargs.pop("shape", None)
         tolerance = kwargs.pop("tolerance", None)
         optimal = kwargs.pop("optimal", True)
@@ -1153,12 +1778,7 @@ class BoundBox:
         # Fill from positional args if not given via kwargs
         if args:
             first_arg = args[0]
-            topo_arg = getattr(first_arg, "_wrapped", first_arg)
-            if bounding_box is None and isinstance(args[0], Bnd_Box):
-                bounding_box = args[0]
-            elif isinstance(topo_arg, TopoDS_Shape) or (
-                hasattr(first_arg, "_wrapped") and topo_arg is None
-            ):
+            if _is_shape(first_arg):
                 shape = first_arg
                 if len(args) > 1:
                     if isinstance(args[1], float):
@@ -1172,41 +1792,50 @@ class BoundBox:
                         raise TypeError(f"Third parameter must be a bool not {args[2]}")
                     optimal = args[2]
             else:
-                raise TypeError(f"Invalid positional arguments: {', '.join(args)}")
+                raise TypeError(
+                    f"Invalid positional arguments: {', '.join(map(str, args))}"
+                )
 
+        extents = None
         if shape is not None:
-            topo_shape = getattr(shape, "_wrapped", shape)
-            if topo_shape is not None and not isinstance(topo_shape, TopoDS_Shape):
-                raise TypeError(f"Invalid argument for shape: {topo_shape}")
+            if not _is_shape(shape):
+                raise TypeError(f"Invalid argument for shape: {shape}")
+            if shape.wrapped is not None:
+                extents = _topology_hooks.bounding_box(shape, optimal)
+        self._set_extents(extents)
 
-            bounding_box = Bnd_Box()
-            if topo_shape is not None:
-                BRepTools.Clean_s(topo_shape)  # Remove mesh which may impact bbox
-
-                tolerance = (
-                    TOLERANCE if tolerance is None else tolerance
-                )  # tol = TOLERANCE (by default)
-
-                if optimal:
-                    BRepBndLib.AddOptimal_s(topo_shape, bounding_box)
-                else:
-                    BRepBndLib.Add_s(topo_shape, bounding_box, True)
-
-        if bounding_box.IsVoid():
+    def _set_extents(
+        self, extents: tuple[VectorLike, VectorLike, float] | None
+    ) -> None:
+        """Set the box from (min corner, max corner, gap), or None for empty"""
+        if extents is None:
+            self._lo = self._hi = _ORIGIN
+            self._gap = 0.0
+            self._void = True
             x_min, y_min, z_min, x_max, y_max, z_max = (0.0,) * 6
         else:
-            x_min, y_min, z_min, x_max, y_max, z_max = (
-                bounding_box.GetXMin(),
-                bounding_box.GetYMin(),
-                bounding_box.GetZMin(),
-                bounding_box.GetXMax(),
-                bounding_box.GetYMax(),
-                bounding_box.GetZMax(),
-            )
-        self.wrapped = None if bounding_box.IsVoid() else bounding_box
+            low, high, gap = extents
+            self._lo = cast(_Triple, tuple(float(v) for v in low))
+            self._hi = cast(_Triple, tuple(float(v) for v in high))
+            self._gap = abs(float(gap))
+            self._void = False
+            x_min, y_min, z_min = (v - self._gap for v in self._lo)
+            x_max, y_max, z_max = (v + self._gap for v in self._hi)
         self.min = Vector(x_min, y_min, z_min)  #: location of minimum corner
         self.max = Vector(x_max, y_max, z_max)  #: location of maximum corner
         self.size = Vector(x_max - x_min, y_max - y_min, z_max - z_min)  #: overall size
+
+    @classmethod
+    def _from_extents(
+        cls, extents: tuple[VectorLike, VectorLike, float] | None
+    ) -> BoundBox:
+        """Box from (min corner, max corner, gap), or the empty box for None"""
+        box = cls.__new__(cls)
+        box._set_extents(extents)
+        return box
+
+    def _extents(self) -> tuple[_Triple, _Triple, float] | None:
+        return None if self._void else (self._lo, self._hi, self._gap)
 
     @property
     def measure(self) -> float:
@@ -1225,14 +1854,16 @@ class BoundBox:
         An empty box has zero size at the origin, adds nothing to another box,
         and contains, covers, touches and intersects nothing.
         """
-        return self.wrapped is None
+        return self._void
 
     @property
     def diagonal(self) -> float:
         """body diagonal length (i.e. object maximum size)"""
-        if self.wrapped is None:
+        if self._void:
             return 0.0
-        return self.wrapped.SquareExtent() ** 0.5
+        gap = self._gap
+        dx, dy, dz = (high - low + gap + gap for low, high in zip(self._lo, self._hi))
+        return (dx * dx + dy * dy + dz * dz) ** 0.5
 
     def __repr__(self):
         """Display bounding box parameters"""
@@ -1258,6 +1889,9 @@ class BoundBox:
             3. another bounding box, where a new box will be created that
                encloses both.
 
+        tol is the gap given to the result when this box is empty; otherwise
+        the result keeps this box's gap (or the larger gap of the two boxes).
+
         This bounding box is not changed.
 
         Args:
@@ -1270,19 +1904,31 @@ class BoundBox:
 
         tol = TOL if tol is None else tol  # tol = TOL (by default)
 
-        tmp = Bnd_Box()
-        tmp.SetGap(tol)
-        if self.wrapped is not None:
-            tmp.Add(self.wrapped)
+        extents = self._extents()
+        gap = abs(tol) if extents is None else extents[2]
 
-        if isinstance(obj, tuple):
-            tmp.Update(*obj)
-        elif isinstance(obj, Vector):
-            tmp.Update(*obj)
-        elif isinstance(obj, BoundBox) and obj.wrapped is not None:
-            tmp.Add(obj.wrapped)
+        def merged(low, high, gap, other_low, other_high, other_gap):
+            return (
+                tuple(map(min, low, other_low)),
+                tuple(map(max, high, other_high)),
+                max(gap, other_gap),
+            )
 
-        return BoundBox(tmp)
+        if isinstance(obj, (tuple, Vector)):
+            point = cast(_Triple, tuple(float(v) for v in obj))
+            if len(point) != 3:
+                raise TypeError(f"Expected a point (x, y, z), got {obj}")
+            if len(point) != 3:
+                raise TypeError(f"Expected a point (x, y, z), got {obj}")
+            if extents is None:
+                extents = (point, point, gap)
+            else:
+                extents = merged(*extents, point, point, 0.0)
+        elif isinstance(obj, BoundBox) and not obj._void:
+            other = cast(tuple, obj._extents())
+            extents = other if extents is None else merged(*extents, *other)
+
+        return BoundBox._from_extents(extents)
 
     @staticmethod
     @deprecated(
@@ -1326,21 +1972,21 @@ class BoundBox:
     @classmethod
     def from_topo_ds(
         cls,
-        shape: TopoDS_Shape,
+        shape: Any,
         tolerance: float | None = None,
         optimal: bool = True,
     ) -> BoundBox:
-        """Constructs a bounding box from a TopoDS_Shape
+        """Constructs a bounding box from the kernel object of a shape
 
         Args:
-            shape: TopoDS_Shape:
+            shape: the shape's kernel object (Shape.wrapped):
             tolerance: float:  (Default value = None)
             optimal: bool:  This algorithm builds precise bounding box (Default value = True)
 
         Returns:
 
         """
-        return cls(shape, tolerance, optimal)
+        return cls._from_extents(_topology_hooks.bounding_box(shape, optimal))
 
     def _interior_axes(
         self, other: BoundBox, tolerance: float
@@ -1369,7 +2015,7 @@ class BoundBox:
 
     def _has_interior_overlap(self, other: BoundBox, tolerance: float) -> bool:
         """Check whether two bounding boxes share relevant-dimensional interior."""
-        if self.wrapped is None or other.wrapped is None:
+        if self._void or other._void:
             return False
         axes = self._interior_axes(other, tolerance)
         return axes is not None and all(
@@ -1383,7 +2029,7 @@ class BoundBox:
         Boundary contact is included, so this predicate also applies to
         degenerate bounding boxes such as those of vertices, edges, and faces.
         """
-        if self.wrapped is None or other.wrapped is None:
+        if self._void or other._void:
             return False
         return all(
             self_min <= other_min + tolerance and other_max <= self_max + tolerance
@@ -1408,7 +2054,7 @@ class BoundBox:
 
     def contains_properly(self, other: BoundBox, tolerance: float = TOLERANCE) -> bool:
         """Return whether *other* is contained without touching this box's boundary."""
-        if self.wrapped is None or other.wrapped is None:
+        if self._void or other._void:
             return False
         axes = self._interior_axes(other, tolerance)
         if not axes:
@@ -1424,9 +2070,17 @@ class BoundBox:
 
     def intersects(self, other: BoundBox, tolerance: float = TOLERANCE) -> bool:
         """Return whether the distance between bounding boxes is within *tolerance*."""
-        if self.wrapped is None or other.wrapped is None:
+        if self._void or other._void:
             return False
-        return self.wrapped.Distance(other.wrapped) <= tolerance
+        squared = 0.0
+        for self_min, self_max, other_min, other_max in zip(
+            self.min, self.max, other.min, other.max
+        ):
+            if self_max < other_min:
+                squared += (other_min - self_max) ** 2
+            elif other_max < self_min:
+                squared += (self_min - other_max) ** 2
+        return sqrt(squared) <= tolerance
 
     def disjoint(self, other: BoundBox, tolerance: float = TOLERANCE) -> bool:
         """Return whether these bounding boxes do not intersect."""
@@ -1462,10 +2116,11 @@ class BoundBox:
 
 class Color:
     """
-    Color object based on OCCT Quantity_ColorRGBA.
+    An sRGB color with an alpha value.
 
-    Attributes:
-        wrapped (Quantity_ColorRGBA): the OCP color object
+    The red, green and blue values are kept as single precision linear RGB, as
+    OpenCASCADE does, so colors compare, print and export exactly as in earlier
+    releases. Iterating gives sRGB values rounded to 7 digits.
     """
 
     @overload
@@ -1480,8 +2135,7 @@ class Color:
                 rgb + alpha, ex: (1., 0., 0., 0.5),
                 hex, ex: 0xff0000,
                 hex + alpha, ex: (0xff0000, 0x80),
-                Color,
-                Quantity_ColorRGBA
+                Color
         """
 
     @overload
@@ -1522,7 +2176,6 @@ class Color:
         """
 
     def __init__(self, *args, **kwargs):
-        self.wrapped = None
         red, green, blue, alpha, name, color_code = (1.0, 1.0, 1.0, 1.0, None, None)
         default_rgb = (red, green, blue, alpha)
 
@@ -1545,10 +2198,8 @@ class Color:
             else:
                 match args[0]:
                     case Color():
-                        self.wrapped = args[0].wrapped
-                        return
-                    case Quantity_ColorRGBA():
-                        self.wrapped = args[0]
+                        self._linear_rgb = args[0]._linear_rgb
+                        self._alpha = args[0]._alpha
                         return
                     case str():
                         name, alpha = fill_defaults(args, (name, alpha))
@@ -1613,15 +2264,22 @@ class Color:
             case _:
                 raise TypeError(f"Unsupported color definition: {color_format}")
 
-        if not self.wrapped:
-            the_color = Quantity_Color(
-                red, green, blue, Quantity_TypeOfColor.Quantity_TOC_sRGB
+        if any(not 0.0 <= value <= 1.0 for value in (red, green, blue)):
+            raise ValueError(
+                f"Color values must be within 0.0 and 1.0, not {(red, green, blue)}"
             )
-            self.wrapped = Quantity_ColorRGBA(the_color, alpha)
+        self._linear_rgb = tuple(
+            _single(_srgb_to_linear(value)) for value in (red, green, blue)
+        )
+        self._alpha = _single(alpha)
+
+    def _srgb(self) -> tuple[float, float, float]:
+        """Unrounded sRGB values"""
+        red, green, blue = (_linear_to_srgb(value) for value in self._linear_rgb)
+        return red, green, blue
 
     def __iter__(self):
-        r, g, b = self.wrapped.GetRGB().Values(Quantity_TypeOfColor.Quantity_TOC_sRGB)
-        rgb_tuple = (r, g, b, self.wrapped.Alpha())
+        rgb_tuple = (*self._srgb(), self._alpha)
         return (round(value, 7) for value in rgb_tuple)
 
     def __copy__(self) -> Color:
@@ -1648,14 +2306,13 @@ class Color:
 
     def __str__(self) -> str:
         """Generate string"""
-        rgb = self.wrapped.GetRGB().Values(Quantity_TypeOfColor.Quantity_TOC_sRGB)
+        rgb = self._srgb()
         try:
             name = webcolors.rgb_to_name([round(c * 255) for c in rgb])
             qualifier = "is"
         except ValueError:
-            # This still uses OCCT X11 colors instead of css3
-            quantity_color_enum = self.wrapped.GetRGB().Name()
-            name = Quantity_Color.StringName_s(quantity_color_enum)
+            # The nearest of the X11 based named colors, not css3
+            name = _nearest_named_color(rgb)
             qualifier = "near"
         return f"{type(self).__name__}: {str(tuple(self))} {qualifier} {name.upper()!r}"
 
@@ -1744,14 +2401,17 @@ class Color:
                 # Use css3 color names by default
                 triplet = webcolors.name_to_rgb(name)
             except ValueError as exc:
-                # Fall back to OCCT/X11 color names
-                color = Quantity_Color()
-                exists = Quantity_Color.ColorFromName_s(name, color)
-                if not exists:
+                # Fall back to the OCCT/X11 color names. These have always
+                # given their linear RGB values, which are kept for consistency.
+                key = name.upper()
+                if key.startswith("QUANTITY_NOC_"):
+                    key = key[len("QUANTITY_NOC_") :]
+                linear = _named_colors_by_name().get(key)
+                if linear is None:
                     raise ValueError(
                         f"{name!r} is not defined as a named color in CSS3 or OCCT/X11"
                     ) from exc
-                return (color.Red(), color.Green(), color.Blue())
+                return linear
         else:
             triplet = webcolors.hex_to_rgb(name)
         return tuple(i / 255 for i in tuple(triplet))
@@ -1767,7 +2427,6 @@ ColorLike: TypeAlias = (
     | int  # hex, ex: 0xff0000
     | tuple[int, int]  # hex + alpha, ex: (0xff0000, 0x80)
     | Color
-    | Quantity_ColorRGBA  # OCP color
 )
 
 
@@ -1836,43 +2495,16 @@ class GeomEncoder(json.JSONEncoder):
 class Location:
     """Location in 3D space. Depending on usage can be absolute or relative.
 
-    This class wraps the TopLoc_Location class from OCCT. It can be used to move Shape
-    objects in both relative and absolute manner. It is the preferred type to locate objects
-    in build123d.
-
-    Attributes:
-        wrapped (TopLoc_Location): the OCP location object
+    A Location is a rigid placement: a rotation followed by a translation (a
+    Location made by the topology layer may also carry a uniform scale). It
+    can be used to move Shape objects in both relative and absolute manner. It
+    is the preferred type to locate objects in build123d.
 
     """
 
     build123d_type: ClassVar[str] = "Location"
 
-    _rot_order_dict = {
-        Intrinsic.XYZ: gp_EulerSequence.gp_Intrinsic_XYZ,
-        Intrinsic.XZY: gp_EulerSequence.gp_Intrinsic_XZY,
-        Intrinsic.YZX: gp_EulerSequence.gp_Intrinsic_YZX,
-        Intrinsic.YXZ: gp_EulerSequence.gp_Intrinsic_YXZ,
-        Intrinsic.ZXY: gp_EulerSequence.gp_Intrinsic_ZXY,
-        Intrinsic.ZYX: gp_EulerSequence.gp_Intrinsic_ZYX,
-        Intrinsic.XYX: gp_EulerSequence.gp_Intrinsic_XYX,
-        Intrinsic.XZX: gp_EulerSequence.gp_Intrinsic_XZX,
-        Intrinsic.YZY: gp_EulerSequence.gp_Intrinsic_YZY,
-        Intrinsic.YXY: gp_EulerSequence.gp_Intrinsic_YXY,
-        Intrinsic.ZXZ: gp_EulerSequence.gp_Intrinsic_ZXZ,
-        Intrinsic.ZYZ: gp_EulerSequence.gp_Intrinsic_ZYZ,
-        Extrinsic.XYZ: gp_EulerSequence.gp_Extrinsic_XYZ,
-        Extrinsic.XZY: gp_EulerSequence.gp_Extrinsic_XZY,
-        Extrinsic.YZX: gp_EulerSequence.gp_Extrinsic_YZX,
-        Extrinsic.YXZ: gp_EulerSequence.gp_Extrinsic_YXZ,
-        Extrinsic.ZXY: gp_EulerSequence.gp_Extrinsic_ZXY,
-        Extrinsic.ZYX: gp_EulerSequence.gp_Extrinsic_ZYX,
-        Extrinsic.XYX: gp_EulerSequence.gp_Extrinsic_XYX,
-        Extrinsic.XZX: gp_EulerSequence.gp_Extrinsic_XZX,
-        Extrinsic.YZY: gp_EulerSequence.gp_Extrinsic_YZY,
-        Extrinsic.YXY: gp_EulerSequence.gp_Extrinsic_YXY,
-        Extrinsic.ZXZ: gp_EulerSequence.gp_Extrinsic_ZXZ,
-        Extrinsic.ZYZ: gp_EulerSequence.gp_Extrinsic_ZYZ,
-    }
+    _trsf: _Trsf
 
     @overload
     def __init__(self) -> None:
@@ -1912,14 +2544,6 @@ class Location:
         """Location from location of Plane translated by plane_offset"""
 
     @overload
-    def __init__(self, top_loc: TopLoc_Location) -> None:
-        """Location from low-level TopLoc_Location object"""
-
-    @overload
-    def __init__(self, gp_trsf: gp_Trsf) -> None:
-        """Location from low-level gp_Trsf object"""
-
-    @overload
     def __init__(
         self, position: VectorLike, direction: VectorLike, angle: float
     ) -> None:
@@ -1936,8 +2560,6 @@ class Location:
         angle = kwargs.pop("angle", None)
         plane = kwargs.pop("plane", None)
         location = kwargs.pop("location", None)
-        top_loc = kwargs.pop("top_loc", None)
-        gp_trsf = kwargs.pop("gp_trsf", None)
 
         # If any unexpected kwargs remain
         if kwargs:
@@ -1949,10 +2571,6 @@ class Location:
                 plane = args[0]
             elif location is None and isinstance(args[0], (Location, Rotation)):
                 location = args[0]
-            elif top_loc is None and isinstance(args[0], TopLoc_Location):
-                top_loc = args[0]
-            elif gp_trsf is None and isinstance(args[0], gp_Trsf):
-                gp_trsf = args[0]
             elif isinstance(args[0], (Vector, Iterable)):
                 position = Vector(args[0])  # type: ignore
                 if len(args) > 1:
@@ -1976,51 +2594,53 @@ class Location:
                 raise TypeError(f"Invalid positional arguments: {args}")
 
         # Construct transformation
-        trsf = gp_Trsf()
+        trsf = _Trsf()
 
         if isinstance(plane, Plane):
-            cs = gp_Ax3(
-                plane.origin.to_pnt(),
-                plane.z_dir.to_dir(),
-                plane.x_dir.to_dir(),
-            )
-            trsf.SetTransformation(cs)
-            trsf.Invert()
-
-        elif isinstance(gp_trsf, gp_Trsf):
-            trsf = gp_trsf
+            # the inverse of the global-to-plane transformation, with the
+            # frame rebuilt from the plane's z and x directions
+            axes = _frame(plane._axes[2], plane._axes[0])
+            moved = _mat_vec(axes, plane._origin)
+            trsf = _Trsf(axes, (-moved[0], -moved[1], -moved[2])).inverted()
 
         elif angle is not None:
-            axis = gp_Ax1(
-                gp_Pnt(0, 0, 0),
-                Vector(direction).to_dir() if direction else gp_Dir(0, 0, 1),
-            )
-            trsf.SetRotation(axis, radians(angle))
+            axis_direction = Vector(direction)._xyz() if direction else (0.0, 0.0, 1.0)
+            trsf = _Trsf.from_axis_rotation(_ORIGIN, axis_direction, radians(angle))
 
         elif orientation is not None:
             angles = [radians(a) for a in orientation]
-            rot_order = self._rot_order_dict.get(
-                ordering, gp_EulerSequence.gp_Intrinsic_XYZ
+            rot_order = (
+                ordering if isinstance(ordering, (Intrinsic, Extrinsic)) else None
             )
-            quat = gp_Quaternion()
-            quat.SetEulerAngles(rot_order, *angles)
-            trsf.SetRotation(quat)
+            quaternion = _quaternion_from_euler(rot_order or Intrinsic.XYZ, *angles)
+            trsf = _Trsf(_quaternion_matrix(quaternion))
 
         if position:
-            trsf.SetTranslationPart(Vector(position).wrapped)
+            trsf = _Trsf(trsf.rotation, Vector(position)._xyz(), trsf.scale)
 
         # Final assignment based on input
         if isinstance(location, Location):
-            self._wrapped = location.wrapped
-        elif isinstance(top_loc, TopLoc_Location):
-            self._wrapped = top_loc
+            self._trsf = location._trsf
         else:
-            self._wrapped = TopLoc_Location(trsf)
+            self._trsf = trsf
+
+    @classmethod
+    def _from_trsf(cls, trsf: _Trsf) -> Location:
+        location = Location.__new__(Location)
+        location.location_index = 0
+        location._trsf = trsf
+        return location
+
+    @classmethod
+    def _from_matrix(cls, matrix: Sequence[Sequence[float]]) -> Location:
+        """Location from a 3x4 or 4x4 matrix of a rotation, translation and
+        optional uniform scale (for the topology layer)"""
+        return cls._from_trsf(_Trsf.from_affine(matrix))
 
     @property
-    def wrapped(self) -> TopLoc_Location:
-        """OCP object"""
-        return self._wrapped
+    def _matrix(self) -> np.ndarray:
+        """The 4x4 homogeneous matrix of this location"""
+        return self._trsf.affine()
 
     @property
     def position(self) -> Vector:
@@ -2030,7 +2650,7 @@ class Location:
           Vector: Position part of Location
 
         """
-        return Vector(tuple(self)[0])
+        return Vector._of(*self._trsf.translation)
 
     @position.setter
     def position(self, value: VectorLike):
@@ -2039,11 +2659,8 @@ class Location:
         Args:
             value (VectorLike): New position
         """
-        trsf_position = gp_Trsf()
-        trsf_position.SetTranslationPart(Vector(value).wrapped)
-        trsf_orientation = gp_Trsf()
-        trsf_orientation.SetRotation(self.wrapped.Transformation().GetRotation())
-        self._wrapped = TopLoc_Location(trsf_position * trsf_orientation)
+        rotation = _quaternion_matrix(_matrix_quaternion(self._trsf.rotation))
+        self._trsf = _Trsf(rotation, Vector(value)._xyz())
 
     @property
     def orientation(self) -> Vector:
@@ -2062,20 +2679,9 @@ class Location:
         Args:
             rotation (VectorLike): Intrinsic XYZ angles in degrees
         """
-
-        ordering = Intrinsic.XYZ
-
-        position_xyz = self.wrapped.Transformation().TranslationPart()
-        trsf_position = gp_Trsf()
-        trsf_position.SetTranslationPart(
-            gp_Vec(position_xyz.X(), position_xyz.Y(), position_xyz.Z())
-        )
-        rotation = [radians(a) for a in rotation]
-        quaternion = gp_Quaternion()
-        quaternion.SetEulerAngles(self._rot_order_dict[ordering], *rotation)
-        trsf_orientation = gp_Trsf()
-        trsf_orientation.SetRotation(quaternion)
-        self._wrapped = TopLoc_Location(trsf_position * trsf_orientation)
+        angles = [radians(a) for a in rotation]
+        quaternion = _quaternion_from_euler(Intrinsic.XYZ, *angles)
+        self._trsf = _Trsf(_quaternion_matrix(quaternion), self._trsf.translation)
 
     @property
     def x_axis(self) -> Axis:
@@ -2097,15 +2703,15 @@ class Location:
 
     def inverse(self) -> Location:
         """Inverted location"""
-        return Location(self.wrapped.Inverted())
+        return Location._from_trsf(self._trsf.inverted())
 
     def __copy__(self) -> Location:
         """Lib/copy.py shallow copy"""
-        return Location(self.wrapped.Transformation())
+        return Location._from_trsf(self._trsf)
 
     def __deepcopy__(self, _memo) -> Location:
         """Lib/copy.py deep copy"""
-        return Location(self.wrapped.Transformation())
+        return Location._from_trsf(self._trsf)
 
     @overload
     def __mul__(self, other: _ShapeT) -> _ShapeT: ...
@@ -2138,7 +2744,7 @@ class Location:
 
         # Compose locations directly.
         if isinstance(other, Location):
-            return Location(self.wrapped * other.wrapped)
+            return Location._from_trsf(self._trsf * other._trsf)
 
         # Shapes such as Sketch and Compound may also be iterable. Check for
         # a movable object before creating a list, so it is moved as a whole.
@@ -2154,7 +2760,7 @@ class Location:
 
         # Apply locations element-wise by composing each one with self.
         if all(isinstance(item, Location) for item in others):
-            return [Location(self.wrapped * loc.wrapped) for loc in others]
+            return [Location._from_trsf(self._trsf * loc._trsf) for loc in others]
 
         # Apply self element-wise to movable objects such as Shapes and Planes.
         if all(callable(getattr(o, "moved", None)) for o in others):
@@ -2163,7 +2769,7 @@ class Location:
         return NotImplemented
 
     def __pow__(self, exponent: int) -> Location:
-        return Location(self.wrapped.Powered(exponent))
+        return Location._from_trsf(self._trsf.powered(exponent))
 
     def __eq__(self, other: object) -> bool:
         """Compare Locations"""
@@ -2177,17 +2783,16 @@ class Location:
 
     def _key(self) -> tuple[tuple[float, ...], tuple[float, ...]]:
         """Canonical key used for equality and hashing."""
-        quaternion = self.wrapped.Transformation().GetRotation()
+        quaternion = _matrix_quaternion(self._trsf.rotation)
         return (self.position._key(), _canonical_quaternion_key(quaternion))
 
     def __iter__(self) -> Iterator[Vector]:
-        transformation = self.wrapped.Transformation()
-        trans = transformation.TranslationPart()
-        rot = transformation.GetRotation()
-        rv_trans = Vector(trans)
-        # GetEulerAngles returns a tuple; map alone is not a Sequence[float]
-        rv_rot = Vector(
-            tuple(map(degrees, rot.GetEulerAngles(gp_EulerSequence.gp_Intrinsic_XYZ)))
+        rv_trans = Vector._of(*self._trsf.translation)
+        # the rotation is read through its quaternion, which keeps the angles of
+        # a rotation that has picked up rounding errors stable
+        rotation = _quaternion_matrix(_matrix_quaternion(self._trsf.rotation))
+        rv_rot = Vector._of(
+            *(degrees(angle) for angle in _euler_from_matrix(rotation, Intrinsic.XYZ))
         )
         return iter((rv_trans, rv_rot))
 
@@ -2320,34 +2925,39 @@ class OrientedBoundBox:
     consistent across platforms or time.
     """
 
-    def __init__(self, shape: Bnd_OBB | Shape):
+    def __init__(self, shape: Shape):
         """
-        Create an oriented bounding box from either a precomputed Bnd_OBB or
-        a build123d Shape (which wraps a TopoDS_Shape).
+        Create an oriented bounding box from a build123d Shape.
 
         Args:
-            shape (Bnd_OBB | Shape): Either a precomputed Bnd_OBB or a build123d shape
-                from which to compute the oriented bounding box.
+            shape (Shape): the shape from which to compute the oriented bounding box.
         """
-        if isinstance(shape, Bnd_OBB):
-            obb = shape
-        elif hasattr(shape, "wrapped") and isinstance(shape.wrapped, TopoDS_Shape):
-            obb = Bnd_OBB()
-            # Compute the oriented bounding box for the shape.
-            BRepBndLib.AddOBB_s(shape.wrapped, obb, True)
+        if not _is_shape(shape):
+            raise TypeError(f"Expected a Shape, got {type(shape).__name__}")
+        box = (
+            None
+            if shape.wrapped is None
+            else _topology_hooks.oriented_bounding_box(shape)
+        )
+        if box is None:
+            # nothing: no axes and negative half sizes
+            self._center: _Triple = _ORIGIN
+            self._axes: tuple[_Triple, _Triple, _Triple] = (_ORIGIN, _ORIGIN, _ORIGIN)
+            self._half_sizes: _Triple = (-1.0, -1.0, -1.0)
         else:
-            raise TypeError(f"Expected Bnd_OBB or Shape, got {type(shape).__name__}")
-        self._wrapped = obb
-
-    @property
-    def wrapped(self):
-        """OCP object"""
-        return self._wrapped
+            center, x_dir, y_dir, z_dir, half_sizes = box
+            self._center = Vector(center)._xyz()
+            self._axes = (
+                Vector(x_dir)._xyz(),
+                Vector(y_dir)._xyz(),
+                Vector(z_dir)._xyz(),
+            )
+            self._half_sizes = cast(_Triple, tuple(float(h) for h in half_sizes))
 
     @property
     def is_empty(self) -> bool:
         """True for the oriented bounding box of nothing, which has no size or axes"""
-        return self.wrapped.IsVoid()
+        return any(half_size < 0.0 for half_size in self._half_sizes)
 
     @property
     def corners(self) -> list[Vector]:
@@ -2394,7 +3004,7 @@ class OrientedBoundBox:
         Returns:
             float: The diagonal length.
         """
-        return self.wrapped.SquareExtent() ** 0.5
+        return (4.0 * sum(h * h for h in self._half_sizes)) ** 0.5
 
     @property
     def location(self) -> Location:
@@ -2431,10 +3041,7 @@ class OrientedBoundBox:
         """
         if self.is_empty:
             return Vector(0, 0, 0)
-        return (
-            Vector(self.wrapped.XHSize(), self.wrapped.YHSize(), self.wrapped.ZHSize())
-            * 2.0
-        )
+        return Vector._of(*self._half_sizes) * 2.0
 
     @property
     def x_direction(self) -> Vector:
@@ -2444,9 +3051,7 @@ class OrientedBoundBox:
         Returns:
             Vector: The X direction as a unit vector.
         """
-        x_direction_xyz = self.wrapped.XDirection()
-        coords = [getattr(x_direction_xyz, attr)() for attr in ("X", "Y", "Z")]
-        return Vector(*coords)
+        return Vector._of(*self._axes[0])
 
     @property
     def y_direction(self) -> Vector:
@@ -2456,9 +3061,7 @@ class OrientedBoundBox:
         Returns:
             Vector: The Y direction as a unit vector.
         """
-        y_direction_xyz = self.wrapped.YDirection()
-        coords = [getattr(y_direction_xyz, attr)() for attr in ("X", "Y", "Z")]
-        return Vector(*coords)
+        return Vector._of(*self._axes[1])
 
     @property
     def z_direction(self) -> Vector:
@@ -2468,9 +3071,7 @@ class OrientedBoundBox:
         Returns:
             Vector: The Z direction as a unit vector.
         """
-        z_direction_xyz = self.wrapped.ZDirection()
-        coords = [getattr(z_direction_xyz, attr)() for attr in ("X", "Y", "Z")]
-        return Vector(*coords)
+        return Vector._of(*self._axes[2])
 
     def center(self) -> Vector:
         """
@@ -2479,47 +3080,62 @@ class OrientedBoundBox:
         Returns:
             Vector: The center point of the box.
         """
-        center_xyz = self.wrapped.Center()
-        coords = [getattr(center_xyz, attr)() for attr in ("X", "Y", "Z")]
-        return Vector(*coords)
+        return Vector._of(*self._center)
 
     def is_completely_inside(self, other: OrientedBoundBox) -> bool:
         """
         Determine whether the given oriented bounding box is entirely contained
         within this bounding box.
 
-        This method checks that every point of 'other' lies strictly within the
-        boundaries of this box, according to the tolerance criteria inherent to the
-        underlying OCCT implementation.
+        This method checks that every corner of 'other' lies within the
+        boundaries of this box (see :meth:`is_outside`).
 
         Args:
             other (OrientedBoundBox): The bounding box to test for containment.
 
-        Raises:
-            ValueError: If the 'other' bounding box has an uninitialized (null) underlying geometry.
-
         Returns:
             bool: True if 'other' is completely inside this bounding box; otherwise, False.
         """
-        return self.wrapped.IsCompletelyInside(other.wrapped)
+        if self.is_empty or other.is_empty:
+            return False
+        center, axes, half_sizes = other._center, other._axes, other._half_sizes
+        for signs in itertools.product((-1.0, 1.0), repeat=3):
+            corner = Vector._of(
+                *(
+                    center[i]
+                    + signs[0] * half_sizes[0] * axes[0][i]
+                    + signs[1] * half_sizes[1] * axes[1][i]
+                    + signs[2] * half_sizes[2] * axes[2][i]
+                    for i in range(3)
+                )
+            )
+            if self.is_outside(corner):
+                return False
+        return True
 
     def is_outside(self, point: Vector) -> bool:
         """
         Determine whether a given point lies entirely outside this oriented bounding box.
 
-        A point is considered outside if it is neither inside the box nor on its surface,
-        based on the criteria defined by the OCCT implementation.
+        A point is considered outside if it is neither inside the box nor on its
+        surface: its distance from the center along any of the box's axes is
+        more than the half size along that axis.
 
         Args:
             point (Vector): The point to test.
 
-        Raises:
-            ValueError: If the point's underlying geometry is not set (null).
-
         Returns:
             bool: True if the point is completely outside the bounding box; otherwise, False.
         """
-        return self.wrapped.IsOut(point.to_pnt())
+        offset = (
+            point.X - self._center[0],
+            point.Y - self._center[1],
+            point.Z - self._center[2],
+        )
+        return any(
+            abs(_dot(axis, offset)) > half_size
+            for axis, half_size in zip(self._axes, self._half_sizes)
+        )
 
     def __repr__(self) -> str:
         return (
@@ -2621,10 +3237,11 @@ class Rotation(Location):
                     f"Angle must be an int or float, not {type(axis_angle).__name__}"
                 )
 
-            trsf = gp_Trsf()
+            super().__init__()
             if axis_angle != 0.0:
-                trsf.SetRotation(axis.wrapped, radians(axis_angle))
-            super().__init__(trsf)
+                self._trsf = _Trsf.from_axis_rotation(
+                    axis._position, axis._direction, radians(axis_angle)
+                )
 
         elif rotation_like is not None:
             if has_euler_angles:
@@ -2725,8 +3342,7 @@ class Matrix:
 
     Used to move geometry in space.
 
-    The provided "matrix" parameter may be None, a gp_GTrsf, or a nested list of
-    values.
+    The provided "matrix" parameter may be None or a nested list of values.
 
     If given a nested list, it is expected to be of the form:
 
@@ -2737,16 +3353,14 @@ class Matrix:
     A fourth row may be given, but it is expected to be: [0.0, 0.0, 0.0, 1.0]
     since this is a transform matrix.
 
-    Attributes:
-        wrapped (gp_GTrsf): the OCP transformation function
+    Any affine transformation may be held: rotations, translations, uniform
+    and non-uniform scales, mirrors, shears and projections.
     """
+
+    _rows: tuple[tuple[float, float, float, float], ...]
 
     @overload
     def __init__(self):  # pragma: no cover
-        ...
-
-    @overload
-    def __init__(self, trsf: gp_GTrsf | gp_Trsf):  # pragma: no cover
         ...
 
     @overload
@@ -2755,26 +3369,26 @@ class Matrix:
 
     def __init__(self, *args, **kwargs):
         default_matrix = None
-        default_trsf = gp_GTrsf()
 
         # Handle args
         if args:
-            if isinstance(args[0], gp_GTrsf):
-                default_trsf = args[0]
-            elif isinstance(args[0], gp_Trsf):
-                default_trsf = gp_GTrsf(args[0])
-            elif isinstance(args[0], Sequence):
+            if isinstance(args[0], Sequence):
                 default_matrix = args[0]
             else:
                 raise TypeError(f"{args[0]} is of an unexpected type")
 
         # Handle kwargs
-        trsf = kwargs.pop("trsf", default_trsf)
         matrix = kwargs.pop("matrix", default_matrix)
 
         # Handle unexpected kwargs
         if kwargs:
             raise ValueError(f"Unexpected argument(s): {', '.join(kwargs.keys())}")
+
+        rows: list[list[float]] = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]
 
         # Validate matrix
         if matrix is not None:
@@ -2797,24 +3411,40 @@ class Matrix:
                         raise TypeError("Only float or int are valid in the matrix")
             rows = [[float(element) for element in row] for row in matrix[:3]]
 
-            if Matrix._is_similarity(rows):
-                # A rotation, translation, uniform scale or mirror, or any
-                # product of them: build it as a gp_Trsf so that OCCT records
-                # its form and scale factor and it converts back to a gp_Trsf
-                # wherever one is needed. Filling a gp_GTrsf value by value
-                # marks it gp_Other whatever the values are, and gp_GTrsf.Trsf()
-                # then refuses it.
-                similarity = gp_Trsf()
-                similarity.SetValues(*(value for row in rows for value in row))
-                trsf = gp_GTrsf(similarity)
-            else:
-                # A general affine transformation (non-uniform scale, shear,
-                # projection) is legitimately gp_Other.
-                for i, row in enumerate(rows):
-                    for j, value in enumerate(row):
-                        trsf.SetValue(i + 1, j + 1, value)
+        self._rows = tuple(tuple(row) for row in rows)
 
-        self.wrapped = trsf  #: the OCP transformation function
+    @classmethod
+    def _of(cls, rows: Sequence[Sequence[float]]) -> Matrix:
+        """Matrix from three rows of four floats, without checks"""
+        matrix = cls.__new__(cls)
+        matrix._rows = tuple(tuple(float(value) for value in row) for row in rows[:3])
+        return matrix
+
+    @classmethod
+    def _from_trsf(cls, trsf: _Trsf) -> Matrix:
+        scale = trsf.scale
+        return cls._of(
+            [
+                [*(value * scale for value in trsf.rotation[r]), trsf.translation[r]]
+                for r in range(3)
+            ]
+        )
+
+    @property
+    def _matrix(self) -> np.ndarray:
+        """The 4x4 homogeneous matrix"""
+        return np.array([*self._rows, (0.0, 0.0, 0.0, 1.0)])
+
+    def _trsf(self) -> _Trsf:
+        """This matrix as a similarity transformation
+
+        Raises:
+            ValueError: the matrix is not a rotation or reflection times a
+                uniform scale, plus a translation
+        """
+        if not Matrix._is_similarity([list(row) for row in self._rows]):
+            raise ValueError("The matrix is not a similarity transformation")
+        return _Trsf.from_affine(self._rows)
 
     @staticmethod
     def _is_similarity(rows: list[list[float]]) -> bool:
@@ -2822,8 +3452,6 @@ class Matrix:
 
         ``rows`` are the three rows of the 3x4 matrix as floats. Checked as
         (M / s)ᵀ (M / s) = I with s the cube root of the determinant.
-        gp_Trsf.SetValues would orthogonalise any matrix it is given without
-        complaint, so this decides whether it may be used.
         """
         m = [row[:3] for row in rows]
         det = (
@@ -2832,7 +3460,7 @@ class Matrix:
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
         )
         if abs(det) < TOLERANCE**3:
-            return False  # singular: a projection, which no gp_Trsf can hold
+            return False  # singular: a projection
         scale = copysign(abs(det) ** (1.0 / 3.0), det)
         for i in range(3):
             for j in range(3):
@@ -2842,14 +3470,27 @@ class Matrix:
         return True
 
     def rotate(self, axis: Axis, angle: float):
-        """General rotate about axis by angle in degrees"""
-        new = gp_Trsf()
-        new.SetRotation(axis.wrapped, radians(angle))
-        self.wrapped = self.wrapped * gp_GTrsf(new)
+        """General rotate about axis by angle in degrees
+
+        The rotation is applied before this matrix (``self @ rotation``).
+        """
+        rotation = _Trsf.from_axis_rotation(
+            axis._position, axis._direction, radians(angle)
+        )
+        self._rows = self.multiply(Matrix._from_trsf(rotation))._rows
 
     def inverse(self) -> Matrix:
-        """Invert Matrix"""
-        return Matrix(self.wrapped.Inverted())
+        """Invert Matrix
+
+        Raises:
+            ValueError: the matrix is singular
+        """
+        linear = [list(row[:3]) for row in self._rows]
+        det = np.linalg.det(np.array(linear))
+        if abs(det) <= _RESOLUTION:
+            raise ValueError("A singular matrix can't be inverted")
+        inverted = np.linalg.inv(self._matrix)
+        return Matrix._of(inverted[:3].tolist())
 
     @overload
     def multiply(self, other: Vector) -> Vector:  # pragma: no cover
@@ -2868,10 +3509,7 @@ class Matrix:
         if isinstance(other, Vector):
             return other.transform(self)
 
-        # OCCT's gp_GTrsf product mixes the bare rotation of a similarity with
-        # its scale factor kept aside, so a mirror or a uniform scale times a
-        # general affine matrix loses that factor; multiply the values instead
-        return Matrix(
+        return Matrix._of(
             [
                 [
                     sum(self[row, k] * other[k, col] for k in range(3))
@@ -2885,10 +3523,7 @@ class Matrix:
     def transposed_list(self) -> Sequence[float]:
         """Needed by the cqparts gltf exporter"""
 
-        trsf = self.wrapped
-        data = [[trsf.Value(i, j) for j in range(1, 5)] for i in range(1, 4)] + [
-            [0.0, 0.0, 0.0, 1.0]
-        ]
+        data = [list(row) for row in self._rows] + [[0.0, 0.0, 0.0, 1.0]]
 
         return [data[j][i] for i in range(4) for j in range(4)]
 
@@ -2929,28 +3564,16 @@ class Matrix:
 
     def __copy__(self) -> Matrix:
         """Return copy of self"""
-        return Matrix(self._copied_trsf())
+        return Matrix._of(self._rows)
 
     def __deepcopy__(self, _memo) -> Matrix:
         """Return deepcopy of self"""
-        return Matrix(self._copied_trsf())
-
-    def _copied_trsf(self) -> gp_GTrsf:
-        """An independent copy of the OCP transform
-
-        ``gp_GTrsf`` has no copy constructor in OCP. A similarity is copied
-        through its ``gp_Trsf``, which keeps OCCT's record of its form and
-        scale; a general affine transform, which ``Trsf()`` refuses, is copied
-        from its matrix and translation, which hold everything it has.
-        """
-        if self.wrapped.Form() != gp_TrsfForm.gp_Other:
-            return gp_GTrsf(self.wrapped.Trsf())
-        return gp_GTrsf(self.wrapped.VectorialPart(), self.wrapped.TranslationPart())
+        return Matrix._of(self._rows)
 
     def __getitem__(self, row_col: tuple[int, int]) -> float:
         """Provide Matrix[r, c] syntax for accessing individual values. The row
         and column parameters start at zero, which is consistent with most
-        python libraries, but is counter to gp_GTrsf(), which is 1-indexed.
+        python libraries.
         """
         if not isinstance(row_col, tuple) or (len(row_col) != 2):
             raise IndexError("Matrix subscript must provide (row, column)")
@@ -2958,10 +3581,9 @@ class Matrix:
         if not ((0 <= row <= 3) and (0 <= col <= 3)):
             raise IndexError(f"Out of bounds access into 4x4 matrix: {repr(row_col)}")
         if row < 3:
-            return_value = self.wrapped.Value(row + 1, col + 1)
+            return_value = self._rows[row][col]
         else:
-            # gp_GTrsf doesn't provide access to the 4th row because it has
-            # an implied value as below:
+            # the 4th row isn't stored because it has an implied value as below:
             return_value = [0.0, 0.0, 0.0, 1.0][col]
         return return_value
 
@@ -3079,7 +3701,6 @@ class Plane(metaclass=PlaneMeta):
     =========   ====== ======== ========
 
     Args:
-        gp_pln (gp_Pln): an OCCT plane object
         origin (tuple[float, float, float] | Vector): the origin in global coordinates
         x_dir (tuple[float, float, float] | Vector | None): an optional vector
             representing the X Direction. Defaults to None.
@@ -3095,7 +3716,6 @@ class Plane(metaclass=PlaneMeta):
         z_dir (Vector): z direction
         forward_transform (Matrix): forward location transformation matrix
         reverse_transform (Matrix): reverse location transformation matrix
-        wrapped (gp_Pln): the OCP plane object
 
     Raises:
         ValueError: z_dir must be non null
@@ -3112,15 +3732,14 @@ class Plane(metaclass=PlaneMeta):
 
     build123d_type: ClassVar[str] = "Plane"
 
+    _origin: _Triple
+    _axes: tuple[_Triple, _Triple, _Triple]  # unit x, y and z directions
+
     @staticmethod
-    def get_topods_face_normal(face: TopoDS_Face) -> Vector:
-        """Find the normal at the center of a TopoDS_Face"""
-        gp_pnt = gp_Pnt()
-        normal = gp_Vec()
-        projector = GeomAPI_ProjectPointOnSurf(gp_pnt, BRep_Tool.Surface_s(face))
-        u_val, v_val = projector.LowerDistanceParameters()
-        BRepGProp_Face(face).Normal(u_val, v_val, gp_pnt, normal)
-        return Vector(normal)
+    def get_topods_face_normal(face: Any) -> Vector:
+        """Find the normal of a face's kernel object (Face.wrapped) at the point
+        of the face nearest the global origin"""
+        return Vector(_topology_hooks.face_normal(face))
 
     @staticmethod
     def _single_arg_as_origin_and_dirs(
@@ -3141,10 +3760,6 @@ class Plane(metaclass=PlaneMeta):
         x_dir = points[1] - points[0]
         z_dir = x_dir.cross(points[2] - points[0])
         return points[0], (x_dir, z_dir)
-
-    @overload
-    def __init__(self, gp_pln: gp_Pln) -> None:
-        """Return a plane from a OCCT gp_pln"""
 
     @overload
     def __init__(self, points: Iterable[VectorLike]) -> None:
@@ -3183,16 +3798,15 @@ class Plane(metaclass=PlaneMeta):
         """Return a plane with the z_dir aligned with the axis and optional x_dir direction"""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Create a plane from either an OCCT gp_pln, Face, Location, or coordinates"""
+        """Create a plane from a Face, Location, Axis, or coordinates"""
 
         type_error_message = (
-            "Expected gp_Pln, Face, Location, Axis, VectorLike, or three points"
+            "Expected Face, Location, Axis, VectorLike, or three points"
         )
 
         passed_z_dir = "z_dir" in kwargs
         passed_y_dir = "y_dir" in kwargs
 
-        arg_plane = kwargs.pop("gp_pln", None)
         arg_face = kwargs.pop("face", None)
         arg_location = kwargs.pop("location", None)
         arg_axis = kwargs.pop("axis", None)
@@ -3206,13 +3820,7 @@ class Plane(metaclass=PlaneMeta):
 
         if args:
             arg0 = args[0]
-            if arg_plane is None and isinstance(arg0, gp_Pln):
-                arg_plane = arg0
-            elif (
-                arg_face is None
-                and hasattr(arg0, "wrapped")
-                and isinstance(arg0.wrapped, TopoDS_Face)
-            ):
+            if arg_face is None and _is_face(arg0):
                 arg_face = arg0
                 if arg_x_dir is None and len(args) > 1:
                     arg_x_dir = args[1]
@@ -3247,16 +3855,10 @@ class Plane(metaclass=PlaneMeta):
                 except Exception as exc:
                     raise TypeError(type_error_message) from exc
 
-        if arg_plane:
-            assert isinstance(arg_plane, gp_Pln)
-            self._wrapped = self._ensure_right_handed(arg_plane)
-            return
-
         x_dir = None
         y_dir = None
         z_dir = None
         if arg_face:
-            surface = BRep_Tool.Surface_s(arg_face.wrapped)
             if not arg_face.is_planar:
                 raise ValueError("Planes can only be created from planar faces")
             if arg_origin is not None:
@@ -3264,35 +3866,26 @@ class Plane(metaclass=PlaneMeta):
                     "The origin parameter is ignored when creating a Plane from a Face",
                     stacklevel=2,
                 )
-            properties = GProp_GProps()
-            BRepGProp.SurfaceProperties_s(arg_face.wrapped, properties)
-            origin = Vector(properties.CentreOfMass())
-
-            if isinstance(surface, Geom_BoundedSurface):
-                point = gp_Pnt()
-                face_x_dir = gp_Vec()
-                tangent_v = gp_Vec()
-                surface.D1(0.5, 0.5, point, face_x_dir, tangent_v)
-            else:
-                assert isinstance(surface, Geom_ElementarySurface)  # for .Position()
-                face_x_dir = gp_Vec(surface.Position().XDirection())
+            face_origin, face_x_dir, face_normal = _topology_hooks.planar_face_frame(
+                arg_face
+            )
+            origin = Vector(face_origin)
 
             x_dir = Vector(arg_x_dir) if arg_x_dir else Vector(face_x_dir)
             x_dir = round(Vector(x_dir), 14)
-            z_dir = Plane.get_topods_face_normal(arg_face.wrapped)
-            z_dir = round(Vector(z_dir), 14)
+            z_dir = round(Vector(face_normal), 14)
         elif arg_location:
-            topo_face = BRepBuilderAPI_MakeFace(
-                Plane.XY.wrapped, -1.0, 1.0, -1.0, 1.0
-            ).Face()
-            topo_face.Move(arg_location.wrapped)
+            # the frame of the XY plane moved by the location
+            trsf = arg_location._trsf
             origin = arg_location.position
-            surface = BRep_Tool.Surface_s(topo_face)
-            assert isinstance(surface, Geom_ElementarySurface)  # for .Position()
-            x_dir = Vector(surface.Position().XDirection())
-            x_dir = round(Vector(x_dir), 14)
-            z_dir = Plane.get_topods_face_normal(topo_face)
-            z_dir = round(Vector(z_dir), 14)
+            x_dir = round(Vector._of(*trsf.direction((1.0, 0.0, 0.0))), 14)
+            # the normal is the cross product of the moved, unnormalised
+            # surface derivatives: the first two columns of the linear part
+            scale = trsf.scale
+            column_x, column_y = (
+                tuple(row[col] * scale for row in trsf.rotation) for col in (0, 1)
+            )
+            z_dir = round(Vector._of(*_cross(column_x, column_y)), 14)
         elif arg_axis:
             origin = arg_axis.position
             x_dir = Vector(arg_x_dir) if arg_x_dir is not None else None
@@ -3331,30 +3924,30 @@ class Plane(metaclass=PlaneMeta):
             z_dir = z_dir.normalized()
 
             if x_dir is None:
-                ax3 = gp_Ax3(origin.to_pnt(), z_dir.to_dir())
-                x_dir = Vector(ax3.XDirection()).normalized()
+                x_dir = Vector._of(*_default_x_dir(_unit(*z_dir._xyz())))
             else:
                 if Vector(x_dir).length == 0.0:
                     raise ValueError("x_dir must be non null")
                 x_dir = Vector(x_dir).normalized()
 
-        ax3 = gp_Ax3(origin.to_pnt(), z_dir.to_dir(), x_dir.to_dir())
-        self._wrapped = self._ensure_right_handed(gp_Pln(ax3))
+        self._origin = Vector(origin)._xyz()
+        self._axes = _frame(z_dir._xyz(), x_dir._xyz())
 
-    @property
-    def wrapped(self) -> gp_Pln:
-        """The OCP object"""
-        return self._wrapped
+    @classmethod
+    def _of(cls, origin: _Triple, axes: tuple[_Triple, _Triple, _Triple]) -> Plane:
+        """Plane from an origin and a right-handed unit frame, without checks"""
+        plane = cls.__new__(cls)
+        plane._origin, plane._axes = origin, axes
+        return plane
 
-    @staticmethod
-    def _ensure_right_handed(pln: gp_Pln):
-        """Check for right handedness and fix if required"""
-        if pln.Position().Direct():
-            return pln
-
-        warnings.warn("Trying to set a left-handed plane", stacklevel=3)
-        ax2 = gp_Ax2(pln.Location(), pln.Axis().Direction(), pln.XAxis().Direction())
-        return gp_Pln(gp_Ax3(ax2))
+    def _distance(self, point: Sequence[float]) -> float:
+        """Unsigned distance from the plane to a point"""
+        o, z = self._origin, self._axes[2]
+        return abs(
+            z[0] * (point[0] - o[0])
+            + z[1] * (point[1] - o[1])
+            + z[2] * (point[2] - o[2])
+        )
 
     def offset(self, amount: float) -> Plane:
         """Move the Plane by amount in the direction of z_dir"""
@@ -3364,11 +3957,11 @@ class Plane(metaclass=PlaneMeta):
 
     def __copy__(self) -> Plane:
         """Return copy of self"""
-        return Plane(gp_Pln(self.wrapped.Position()))
+        return Plane._of(self._origin, self._axes)
 
     def __deepcopy__(self, _memo) -> Plane:
         """Return deepcopy of self"""
-        return Plane(gp_Pln(self.wrapped.Position()))
+        return Plane._of(self._origin, self._axes)
 
     def __eq__(self, other: object):
         """Are planes equal operator =="""
@@ -3457,41 +4050,45 @@ class Plane(metaclass=PlaneMeta):
     @property
     def origin(self) -> Vector:
         """global position of local (0,0,0) point"""
-        return Vector(self.wrapped.Location())
+        return Vector._of(*self._origin)
 
     @origin.setter
     def origin(self, value: VectorLike):
         """Set the Plane origin"""
-        self.wrapped.SetLocation(Vector(value).to_pnt())
+        self._origin = Vector(value)._xyz()
 
     @property
     def z_dir(self) -> Vector:
         """Local Z direction normal to the plane."""
-        return Vector(self.wrapped.Axis().Direction())
+        return Vector._of(*self._axes[2])
 
     @property
     def x_dir(self) -> Vector:
         """Local X direction of the plane."""
-        return Vector(self.wrapped.XAxis().Direction())
+        return Vector._of(*self._axes[0])
 
     @x_dir.setter
     def x_dir(self, direction: VectorLike):
-        """Set the local X direction of the plane."""
-        ax2 = self.to_gp_ax2()
-        ax2.SetXDirection(Vector(direction).to_dir())
-        self.wrapped.SetPosition(gp_Ax3(ax2))
+        """Set the local X direction of the plane; z_dir is kept and the given
+        direction is made perpendicular to it."""
+        z = self._axes[2]
+        x = _unit_cross_cross(
+            z, _unit(*Vector(direction)._xyz(), what="x_dir"), "x_dir"
+        )
+        self._axes = (x, _unit_cross(z, x, "y_dir"), z)
 
     @property
     def y_dir(self) -> Vector:
         """Local Y direction of the plane."""
-        return Vector(self.wrapped.YAxis().Direction())
+        return Vector._of(*self._axes[1])
 
     @y_dir.setter
     def y_dir(self, direction: VectorLike):
-        """Set the local Y direction of the plane."""
-        ax2 = self.to_gp_ax2()
-        ax2.SetYDirection(Vector(direction).to_dir())
-        self.wrapped.SetPosition(gp_Ax3(ax2))
+        """Set the local Y direction of the plane; z_dir is kept and the given
+        direction is made perpendicular to it."""
+        z = self._axes[2]
+        x = _unit_cross(_unit(*Vector(direction)._xyz(), what="y_dir"), z, "x_dir")
+        self._axes = (x, _unit_cross(z, x, "y_dir"), z)
 
     def shift_origin(self, locator: Axis | VectorLike | Vertex) -> Plane:
         """shift plane origin
@@ -3516,9 +4113,8 @@ class Plane(metaclass=PlaneMeta):
             Plane: plane with new origin
 
         """
-        if hasattr(locator, "wrapped") and isinstance(locator.wrapped, TopoDS_Vertex):
-            geom_point = BRep_Tool.Pnt_s(locator.wrapped)
-            new_origin = Vector(geom_point.X(), geom_point.Y(), geom_point.Z())
+        if _is_shape(locator) and locator._dim == 0:  # a Vertex
+            new_origin = Vector(locator)
             if not self.contains(new_origin):
                 raise ValueError(f"{locator} is not located within plane")
         elif isinstance(locator, tuple) and len(locator) == 2:
@@ -3610,39 +4206,32 @@ class Plane(metaclass=PlaneMeta):
         Returns:
             Plane: relocated self
         """
-        self._wrapped = self._ensure_right_handed(self.moved(loc).wrapped)
+        moved = self.moved(loc)
+        self._origin, self._axes = moved._origin, moved._axes
         return self
+
+    def _forward_trsf(self) -> _Trsf:
+        """Global to local coordinates"""
+        return _frame_trsf(self._axes, self._origin, _IDENTITY3, _ORIGIN)
+
+    def _reverse_trsf(self) -> _Trsf:
+        """Local to global coordinates"""
+        return _frame_trsf(_IDENTITY3, _ORIGIN, self._axes, self._origin)
 
     @property
     def forward_transform(self):
         """forward location transformation matrix"""
-        global_coord_system = gp_Ax3()
-        local_coord_system = self.to_gp_ax3()
-        forward_t = gp_Trsf()
-        forward_t.SetTransformation(global_coord_system, local_coord_system)
-        return Matrix(gp_GTrsf(forward_t))
+        return Matrix._from_trsf(self._forward_trsf())
 
     @property
     def reverse_transform(self):
         """reverse location transformation matrix"""
-        global_coord_system = gp_Ax3()
-        local_coord_system = self.to_gp_ax3()
-        inverse_t = gp_Trsf()
-        inverse_t.SetTransformation(local_coord_system, global_coord_system)
-        return Matrix(gp_GTrsf(inverse_t))
+        return Matrix._from_trsf(self._reverse_trsf())
 
     @property
     def location(self) -> Location:
         """Return Location representing the origin and z direction"""
         return Location(self)
-
-    def to_gp_ax3(self) -> gp_Ax3:
-        """Return gp_Ax3 version of the plane"""
-        return self.wrapped.Position()
-
-    def to_gp_ax2(self) -> gp_Ax2:
-        """Return gp_Ax2 version of the plane"""
-        return self.wrapped.Position().Ax2()
 
     def _to_from_local_coords(
         self, obj: VectorLike | Any | BoundBox, to_from: bool = True
@@ -3663,42 +4252,29 @@ class Plane(metaclass=PlaneMeta):
             an object of the same type, but repositioned to local coordinates
         """
 
-        transform_matrix = self.forward_transform if to_from else self.reverse_transform
+        trsf = self._forward_trsf() if to_from else self._reverse_trsf()
 
         if isinstance(obj, (tuple, Vector)):
-            return Vector(obj).transform(transform_matrix)
+            return Vector(obj).transform(Matrix._from_trsf(trsf))
         if isinstance(obj, BoundBox):
-            if obj.wrapped is None:
-                return BoundBox(Bnd_Box())
+            extents = obj._extents()
+            if extents is None:
+                return BoundBox()
             # the corners holding the extremes differ between the two frames,
-            # so the box is transformed as a whole and not corner by corner
-            return BoundBox(obj.wrapped.Transformed(transform_matrix.wrapped.Trsf()))
-        if hasattr(obj, "wrapped") and isinstance(obj.wrapped, TopoDS_Shape):  # Shapes
-            # return_value = obj.transform_shape(transform_matrix)
-            downcast_lut: dict[
-                TopAbs_ShapeEnum, Callable[[TopoDS_Shape], TopoDS_Shape]
-            ] = {
-                TopAbs_ShapeEnum.TopAbs_VERTEX: TopoDS.Vertex,
-                TopAbs_ShapeEnum.TopAbs_EDGE: TopoDS.Edge,
-                TopAbs_ShapeEnum.TopAbs_WIRE: TopoDS.Wire,
-                TopAbs_ShapeEnum.TopAbs_FACE: TopoDS.Face,
-                TopAbs_ShapeEnum.TopAbs_SHELL: TopoDS.Shell,
-                TopAbs_ShapeEnum.TopAbs_SOLID: TopoDS.Solid,
-                TopAbs_ShapeEnum.TopAbs_COMPOUND: TopoDS.Compound,
-            }
-            assert obj.wrapped is not None
-            try:
-                f_downcast = downcast_lut[obj.wrapped.ShapeType()]
-            except KeyError as exc:
-                raise ValueError(f"Unknown object type {obj}") from exc
-
-            new_shape: Shape = copy_module.deepcopy(obj, None)  # type: ignore[arg-type]
-            new_shape.wrapped = f_downcast(
-                BRepBuilderAPI_Transform(
-                    obj.wrapped, transform_matrix.wrapped.Trsf()
-                ).Shape()
+            # so all eight corners are transformed; the gap is kept
+            low, high, gap = extents
+            corners = [
+                trsf.point(corner) for corner in itertools.product(*zip(low, high))
+            ]
+            return BoundBox._from_extents(
+                (
+                    tuple(map(min, *corners)),
+                    tuple(map(max, *corners)),
+                    gap,
+                )
             )
-            return new_shape
+        if _is_shape(obj):  # Shapes
+            return _topology_hooks.transformed_shape(obj, Matrix._from_trsf(trsf))
         raise ValueError(
             f"Unable to repositioned type {type(obj)} with respect to local coordinates"
         )
@@ -3732,11 +4308,9 @@ class Plane(metaclass=PlaneMeta):
     def location_between(self, other: Plane) -> Location:
         """Return a location representing the translation from self to other"""
 
-        transformation = gp_Trsf()
-        transformation.SetTransformation(
-            self.wrapped.Position(), other.wrapped.Position()
+        return Location._from_trsf(
+            _frame_trsf(other._axes, other._origin, self._axes, self._origin)
         )
-        return Location(transformation)
 
     def contains(self, obj: VectorLike | Axis, tolerance: float = TOLERANCE) -> bool:
         """contains
@@ -3752,13 +4326,13 @@ class Plane(metaclass=PlaneMeta):
 
         """
         if isinstance(obj, Axis):
-            return_value = self.wrapped.Contains(
-                gp_Lin(obj.position.to_pnt(), obj.direction.to_dir()),
-                tolerance,
-                tolerance,
+            angle = _unit_angle(self._axes[2], _unit(*obj._direction))
+            return_value = (
+                self._distance(obj._position) <= tolerance
+                and abs(pi / 2.0 - angle) <= tolerance
             )
         else:
-            return_value = self.wrapped.Contains(Vector(obj).to_pnt(), tolerance)
+            return_value = self._distance(Vector(obj)._xyz()) <= tolerance
         return return_value
 
     def _intersect_axis(self, axis: Axis) -> Axis | Vector | None:
@@ -3766,27 +4340,25 @@ class Plane(metaclass=PlaneMeta):
         if self.contains(axis):
             return axis
 
-        geom_line = Geom_Line(axis.wrapped)
-        geom_plane = Geom_Plane(self.to_gp_ax3())
-        intersection_calculator = GeomAPI_IntCS(geom_line, geom_plane)
-
-        if intersection_calculator.IsDone() and intersection_calculator.NbPoints() == 1:
-            return Vector(intersection_calculator.Point(1))
-        return None
+        a, b, c = self._axes[2]
+        o = self._origin
+        p, d = axis._position, axis._direction
+        along = a * d[0] + b * d[1] + c * d[2]
+        if abs(along) < _ANGULAR_RESOLUTION:
+            return None  # parallel to the plane and not in it
+        offset = a * p[0] + b * p[1] + c * p[2] - (a * o[0] + b * o[1] + c * o[2])
+        param = -offset / along
+        return Vector._of(p[0] + param * d[0], p[1] + param * d[1], p[2] + param * d[2])
 
     def _intersect_plane(self, plane: Plane) -> Axis | Plane | None:
         """Find intersection of this plane and another plane."""
         if self.contains(plane.origin) and self.z_dir == plane.z_dir:
             return self
 
-        surface1 = Geom_Plane(self.wrapped)
-        surface2 = Geom_Plane(plane.wrapped)
-        intersector = GeomAPI_IntSS(surface1, surface2, TOLERANCE)
-        if intersector.IsDone() and intersector.NbLines() > 0:
-            intersection_line = intersector.Line(1)
-            assert isinstance(intersection_line, Geom_Line)
-            return Axis(intersection_line.Position())
-        return None
+        line = _plane_plane_line(self, plane)
+        if line is None:
+            return None
+        return Axis._of(*line)
 
     def _intersect_location(self, location: Location) -> Vector | Location | None:
         """Find intersection of this plane and a location."""

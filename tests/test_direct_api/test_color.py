@@ -32,9 +32,18 @@ import math
 
 import numpy as np
 import pytest
-from OCP.Quantity import Quantity_ColorRGBA
+
+try:
+    from OCP.Quantity import Quantity_ColorRGBA
+except ImportError:
+    Quantity_ColorRGBA = None
 
 from build123d.geometry import Color
+
+
+def _occt_color(*rgba):
+    """An OCCT color, or None where OCCT is not installed (the test is skipped)"""
+    return None if Quantity_ColorRGBA is None else Quantity_ColorRGBA(*rgba)
 
 
 # Overloads
@@ -123,7 +132,11 @@ def test_overload_tuple(color, expected):
 @pytest.mark.parametrize(
     "color_like",
     [
-        pytest.param(Quantity_ColorRGBA(1, 0, 0, 1), id="Quantity_ColorRGBA"),
+        pytest.param(
+            _occt_color(1, 0, 0, 1),
+            id="Quantity_ColorRGBA",
+            marks=pytest.mark.occt_only,
+        ),
         pytest.param("red", id="name str"),
         pytest.param("red ", id="name str whitespace"),
         pytest.param(("red",), id="tuple name str"),
@@ -178,7 +191,11 @@ def test_color_likes_incomplete(color_like, expected):
 @pytest.mark.parametrize(
     "color_like",
     [
-        pytest.param(Quantity_ColorRGBA(1, 0, 0, 0.6), id="Quantity_ColorRGBA"),
+        pytest.param(
+            _occt_color(1, 0, 0, 0.6),
+            id="Quantity_ColorRGBA",
+            marks=pytest.mark.occt_only,
+        ),
         pytest.param(("red", 0.6), id="tuple name str + alpha"),
         pytest.param(("#ff0000", 0.6), id="tuple hex str rgb 24bit + alpha"),
         pytest.param(("#ff000099"), id="tuple hex str rgba 24bit"),
@@ -236,6 +253,7 @@ def test_exceptions_color_type(color_type):
 
 
 # Methods
+@pytest.mark.occt_only
 def test_rgba_wrapped():
     c = Color(1.0, 1.0, 0.0, 0.5)
     assert c.wrapped.GetRGB().Red() == 1.0
@@ -277,7 +295,7 @@ class TestColorCategoricalSet:
         assert all(math.isclose(d, avg_diff, rel_tol=1e-2) for d in diffs)
 
     def test_starting_hue_as_float(self):
-        (r, g, b, _) = tuple(Color.categorical_set(1, starting_hue=0.25)[0])
+        r, g, b, _ = tuple(Color.categorical_set(1, starting_hue=0.25)[0])
         h = colorsys.rgb_to_hls(r, g, b)[0]
         assert math.isclose(h, 0.25, rel_tol=0.05)
 
@@ -303,14 +321,14 @@ class TestColorCategoricalSet:
     def test_constant_alpha_applied(self):
         colors = Color.categorical_set(3, alpha=0.7)
         for c in colors:
-            (_, _, _, a) = tuple(c)
+            _, _, _, a = tuple(c)
             assert math.isclose(a, 0.7, rel_tol=1e-6)
 
     def test_iterable_alpha_applied(self):
         alphas = (0.1, 0.5, 0.9)
         colors = Color.categorical_set(3, alpha=alphas)
         for a, c in zip(alphas, colors):
-            (_, _, _, returned_alpha) = tuple(c)
+            _, _, _, returned_alpha = tuple(c)
             assert math.isclose(a, returned_alpha, rel_tol=1e-6)
 
     def test_iterable_alpha_length_mismatch(self):
@@ -325,7 +343,7 @@ class TestColorCategoricalSet:
     def test_alpha_defaults_to_one(self):
         colors = Color.categorical_set(4)
         for c in colors:
-            (_, _, _, a) = tuple(c)
+            _, _, _, a = tuple(c)
             assert math.isclose(a, 1.0, rel_tol=1e-6)
 
 

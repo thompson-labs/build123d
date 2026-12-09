@@ -33,21 +33,26 @@ import random
 import unittest
 import warnings
 
-from OCP.gp import gp_Ax2
-from OCP.TopoDS import TopoDS_Builder, TopoDS_CompSolid
 import numpy as np
-from OCP.BRepGProp import BRepGProp
-from OCP.GProp import GProp_GProps
-from build123d.build_common import Locations
+import pytest
 from build123d.build_enums import Align, Extrinsic, GeomType, Intrinsic, Mode
-from build123d.build_part import BuildPart
-from build123d.build_sketch import BuildSketch
 from build123d.geometry import Axis, Location, Plane, Pos, Rotation, Vector
-from build123d.objects_part import Box, Cylinder
-from build123d.objects_sketch import Circle, Rectangle
-from build123d.operations_generic import fillet, insert
-from build123d.operations_part import extrude
-from build123d.topology import Edge, Face, Solid, Vertex
+
+try:  # tests that need these are marked kernel_gap or occt_only
+    from OCP.gp import gp_Ax2
+    from OCP.TopoDS import TopoDS_Builder, TopoDS_CompSolid
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from build123d.build_common import Locations
+    from build123d.build_part import BuildPart
+    from build123d.build_sketch import BuildSketch
+    from build123d.objects_part import Box, Cylinder
+    from build123d.objects_sketch import Circle, Rectangle
+    from build123d.operations_generic import fillet, insert
+    from build123d.operations_part import extrude
+    from build123d.topology import Edge, Face, Solid, Vertex
+except ImportError:
+    pass
 
 
 class AlwaysEqual:
@@ -151,13 +156,34 @@ class TestPlane(unittest.TestCase):
         self.assertAlmostEqual(loc.position, p.location.position, 6)
         self.assertAlmostEqual(loc.orientation, p.location.orientation, 6)
 
+        # from three points, with the first two points defining x_dir and all
+        # three points defining the normal
+        point_plane = Plane([(0, 1, 2), (-3, 4, 5), (6, 7, -8)])
+        self.assertAlmostEqual(point_plane.origin, (0, 1, 2), 6)
+        self.assertAlmostEqual(point_plane.x_dir, Vector((-3, 3, 3)).normalized(), 6)
+        self.assertAlmostEqual(
+            point_plane.z_dir,
+            Vector((-3, 3, 3)).cross(Vector((6, 6, -10))).normalized(),
+            6,
+        )
+
+        with self.assertRaises(ValueError):
+            Plane([(0, 0, 0), (1, 1, 1), (2, 2, 2)])
+
+        with self.assertRaises(TypeError):
+            Plane([(0, 0, 0), (1, 0, 0)])
+
+        with self.assertRaises(TypeError):
+            Plane([object(), object(), object()])
+
+    @pytest.mark.kernel_gap("topology")
+    def test_plane_init_from_face(self):
         # from a face
         f = Face.make_rect(1, 2).located(Location((1, 2, 3), (45, 0, 45)))
         p_from_face = Plane(f)
         p_from_named_face = Plane(face=f)
-        plane_from_gp_pln = Plane(gp_pln=p_from_face.wrapped)
         p_deep_copy = copy.deepcopy(p_from_face)
-        for p in [p_from_face, p_from_named_face, plane_from_gp_pln, p_deep_copy]:
+        for p in [p_from_face, p_from_named_face, p_deep_copy]:
             self.assertAlmostEqual(p.origin, (1, 2, 3), 6)
             self.assertAlmostEqual(p.x_dir, (math.sqrt(2) / 2, 0.5, 0.5), 6)
             self.assertAlmostEqual(p.y_dir, (-math.sqrt(2) / 2, 0.5, 0.5), 6)
@@ -182,26 +208,6 @@ class TestPlane(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             Plane(Edge.make_line((0, 0), (0, 1)))
-
-        # from three points, with the first two points defining x_dir and all
-        # three points defining the normal
-        point_plane = Plane([(0, 1, 2), (-3, 4, 5), (6, 7, -8)])
-        self.assertAlmostEqual(point_plane.origin, (0, 1, 2), 6)
-        self.assertAlmostEqual(point_plane.x_dir, Vector((-3, 3, 3)).normalized(), 6)
-        self.assertAlmostEqual(
-            point_plane.z_dir,
-            Vector((-3, 3, 3)).cross(Vector((6, 6, -10))).normalized(),
-            6,
-        )
-
-        with self.assertRaises(ValueError):
-            Plane([(0, 0, 0), (1, 1, 1), (2, 2, 2)])
-
-        with self.assertRaises(TypeError):
-            Plane([(0, 0, 0), (1, 0, 0)])
-
-        with self.assertRaises(TypeError):
-            Plane([object(), object(), object()])
 
         # can be instantiated from planar faces of surface types other than Geom_Plane
         # this loft creates the trapezoid faces of type Geom_BSplineSurface
@@ -236,6 +242,15 @@ class TestPlane(unittest.TestCase):
             self.assertAlmostEqual(p.y_dir, expected[i][1], 6)
             self.assertAlmostEqual(p.z_dir, expected[i][2], 6)
 
+    @pytest.mark.occt_only
+    def test_plane_init_from_gp_pln(self):
+        f = Face.make_rect(1, 2).located(Location((1, 2, 3), (45, 0, 45)))
+        p = Plane(gp_pln=Plane(f).wrapped)
+        self.assertAlmostEqual(p.origin, (1, 2, 3), 6)
+        self.assertAlmostEqual(p.x_dir, (math.sqrt(2) / 2, 0.5, 0.5), 6)
+        self.assertAlmostEqual(p.z_dir, (0, -math.sqrt(2) / 2, math.sqrt(2) / 2), 6)
+
+    @pytest.mark.kernel_gap("topology")
     def test_plane_from_face_with_origin_warns(self):
         face = Face.make_rect(1, 1)
         for args, kwargs in [
@@ -298,6 +313,7 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(TypeError):
             Plane(axis, "front")
 
+    @pytest.mark.occt_only
     def test_not_left_handed(self):
         pln = Plane.XY.wrapped.Mirrored(gp_Ax2())
         self.assertFalse(pln.Direct())  # `pln` is left-handed
@@ -412,6 +428,7 @@ class TestPlane(unittest.TestCase):
         p1, p2 = Plane.XZ.offset(1), Plane.ZY.offset(-2)
         self.assertEqual((p1, p2) * p, [Location(p1) * p, Location(p2) * p])
 
+    @pytest.mark.kernel_gap("topology")
     def test_plane_mul_shape(self):
         p = Plane.XY.offset(2)
         self.assertEqual(
@@ -419,12 +436,14 @@ class TestPlane(unittest.TestCase):
             repr(Box(1, 2, 3).translate((0, 0, 2)).bounding_box()),
         )
 
-    def test_plane_methods(self):
-        # Test error checking
+    def test_plane_methods_errors(self):
         p = Plane(origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 1, 0))
         with self.assertRaises(ValueError):
             p.to_local_coords("box")
 
+    @pytest.mark.kernel_gap("topology")
+    def test_plane_methods(self):
+        p = Plane(origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 1, 0))
         # Test translation to local coordinates
         local_box = p.to_local_coords(Solid.make_box(1, 1, 1))
         local_box_vertices = [(v.X, v.Y, v.Z) for v in local_box.vertices()]
@@ -441,6 +460,7 @@ class TestPlane(unittest.TestCase):
         for i, target_point in enumerate(target_vertices):
             np.testing.assert_allclose(target_point, local_box_vertices[i], 1e-7)
 
+    @pytest.mark.kernel_gap("topology")
     def test_localize_vertex(self):
         v_x, v_y, v_z = (random.random(), random.random(), random.random())
         vertex = Vertex(v_x, v_y, v_z)
@@ -451,6 +471,7 @@ class TestPlane(unittest.TestCase):
             Vector(Plane.YZ.to_local_coords(vertex)), (v_y, v_z, v_x), 5
         )
 
+    @pytest.mark.kernel_gap("topology")
     def test_localize_bound_box(self):
         """A box is its own bounding box, so its bounding box moved to a plane
         is the bounding box of the box moved to that plane"""
@@ -488,6 +509,7 @@ class TestPlane(unittest.TestCase):
             "Plane: (origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 0, 1))",
         )
 
+    @pytest.mark.kernel_gap("topology")
     def test_shift_origin_axis(self):
         cyl = Cylinder(1, 2, align=Align.MIN)
         top = cyl.faces().sort_by(Axis.Z)[-1]
@@ -500,6 +522,7 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-2, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, math.pi * (1**2 - 0.5**2) * 2, 5)
 
+    @pytest.mark.kernel_gap("topology")
     def test_shift_origin_vertex(self):
         box = Box(1, 1, 1, align=Align.MIN)
         front = box.faces().sort_by(Axis.X)[-1]
@@ -514,6 +537,7 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-1, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, 1**3 - math.pi * (0.5**2) * 1, 5)
 
+    @pytest.mark.kernel_gap("topology")
     def test_shift_origin_vector(self):
         with BuildPart() as p:
             Box(4, 4, 2)
@@ -576,18 +600,20 @@ class TestPlane(unittest.TestCase):
             with self.subTest(point=point), self.assertRaises(ValueError):
                 plane.shift_origin(point)
 
-    def test_shift_origin_error(self):
+    @pytest.mark.kernel_gap("topology")
+    def test_shift_origin_shape_errors(self):
         with self.assertRaises(ValueError):
             Plane.XY.shift_origin(Vertex(1, 1, 1))
 
+        with self.assertRaises(TypeError):
+            Plane.XY.shift_origin(Edge.make_line((0, 0), (1, 1)))
+
+    def test_shift_origin_error(self):
         with self.assertRaises(ValueError):
             Plane.XY.shift_origin((1, 1, 1))
 
         with self.assertRaises(ValueError):
             Plane.XY.shift_origin(Axis((0, 0, 1), (0, 1, 0)))
-
-        with self.assertRaises(TypeError):
-            Plane.XY.shift_origin(Edge.make_line((0, 0), (1, 1)))
 
     def test_moved(self):
         original = Plane.XY
@@ -744,6 +770,7 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             Plane.XY.intersect(pln=Plane.XZ)
 
+    @pytest.mark.kernel_gap("topology")
     def test_from_non_planar_face(self):
         flat = Face.make_rect(1, 1)
         pln = Plane(flat)
@@ -754,7 +781,8 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             pln = Plane(cyl)
 
-    def test_plane_intersect(self):
+    @pytest.mark.kernel_gap("topology")
+    def test_plane_intersect_shape(self):
         section = Plane.XY.intersect(Solid.make_box(1, 2, 3, Plane.XY.offset(-1.5)))
         self.assertEqual(len(section.solids()), 0)
         self.assertEqual(len(section.faces()), 1)
@@ -765,6 +793,7 @@ class TestPlane(unittest.TestCase):
         self.assertEqual(len(section.faces()), 1)
         self.assertAlmostEqual(section.face().area, 2)
 
+    def test_plane_intersect(self):
         self.assertEqual(Plane.XY & Plane.XZ, Axis.X)
         # x_axis_as_edge = Plane.XY & Plane.XZ
         # common = (x_axis_as_edge.intersect(Edge.make_line((0, 0, 0), (1, 0, 0)))).edge()
@@ -785,6 +814,14 @@ class TestPlane(unittest.TestCase):
         self.assertAlmostEqual(i, Vector(1, 2, 0), 5)
 
     def test_plane_origin_setter(self):
+        pln = Plane.XY
+        pln.origin = (1, 2, 3)
+        self.assertAlmostEqual(pln.origin, (1, 2, 3), 5)
+        self.assertAlmostEqual(pln.location.position, (1, 2, 3), 5)
+        self.assertAlmostEqual(pln.to_local_coords(Vector(1, 2, 3)), (0, 0, 0), 5)
+
+    @pytest.mark.occt_only
+    def test_plane_origin_setter_occt(self):
         pln = Plane.XY
         pln.origin = (1, 2, 3)
         ocp_origin = Vector(pln.wrapped.Location())
@@ -842,9 +879,12 @@ class TestPlaneValidation(unittest.TestCase):
     def test_constructor_wraps_unexpected_errors(self):
         """A non-TypeError raised while interpreting the arguments is
         re-reported as a TypeError."""
-        with self.assertRaisesRegex(TypeError, "Expected gp_Pln"):
+        with self.assertRaisesRegex(
+            TypeError, "Face, Location, Axis, VectorLike, or three points"
+        ):
             Plane((0, 0, 0), (0, 0, 0))
 
+    @pytest.mark.occt_only
     def test_local_coords_of_an_unknown_shape_type(self):
         """TopoDS_CompSolid has no entry in the downcast table."""
         comp_solid = TopoDS_CompSolid()
