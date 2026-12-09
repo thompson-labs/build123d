@@ -1,0 +1,653 @@
+"""
+Faces and shells on solidcore
+
+name: _sheets.py
+
+desc:
+    The kernel side of build123d's faces, shells and sketches. A free face is
+    a one-face sheet body and a free shell a sheet body of connected faces
+    (see port/DESIGN.md). This module makes them: planar faces from wires,
+    with the surface parameterised as build123d expects, faces turned over,
+    sheets split into their faces or shells, faces sewn into shells, and the
+    2D booleans of sketches.
+
+    Parameterisation of planar faces: the kernel chooses a plane's frame and
+    a padded square domain of its own. build123d reads a face's normalized
+    parameters (``position_at(0, 0)`` is a corner of the face's bounds), so
+    planar faces made here are put on a frame given by the caller (a sketch's
+    plane, a rectangle's plane) or the conventional frame of their normal,
+    with the domain the face's own bounds in that frame.
+
+license:
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+import numpy as np
+
+from . import _kernel as kernel
+from ._kernel import Body, Chain, Curve, KernelError, KernelGapError, gap, sc
+
+# A frame on a plane: origin, x direction, y direction (unit, square)
+Frame = tuple[np.ndarray, np.ndarray, np.ndarray]
+
+
+# ---- wires as the kernel takes them ----
+
+
+def curves_of(value: Any) -> list[Curve]:
+    """The free curves of an edge, wire or compound of them, in order"""
+    if isinstance(value, sc.Wire):
+        return list(value.curves)
+    if isinstance(value, (sc.Edge, Curve)):
+        return [kernel.to_free(value)]
+    if isinstance(value, Chain):
+        return [kernel.to_free(e) if isinstance(e, sc.Edge) else e for e in value]
+    if isinstance(value, kernel.Group):
+        return [c for item in kernel.top_level(value) for c in curves_of(item)]
+    raise ValueError(f"{kernel.kind_of(value)} is not an edge or a wire")
+
+
+def binding_wire(value: Any, sequence: bool = False) -> sc.Wire:
+    """A wire value as the binding's Wire, its edges end to end
+
+    Raises:
+        ValueError: the edges do not join into one chain
+    """
+    if isinstance(value, sc.Wire) and not sequence:
+        return value
+    curves = curves_of(value)
+    if not curves:
+        raise ValueError("a wire needs at least one edge")
+    try:
+        return sc.Wire(curves, sequence=sequence)
+    except KernelError:
+        if sequence:
+            raise ValueError("the edges do not join into one wire") from None
+    try:
+        return sc.Wire(curves, sequence=True)
+    except KernelError as err:
+        raise ValueError("the edges do not join into one wire") from err
+
+
+# ---- frames ----
+
+
+def default_x_dir(normal: Sequence[float]) -> np.ndarray:
+    """The conventional x direction of a plane with this normal
+
+    The axis of least slope of the normal is dropped, so a plane square to a
+    world axis has a world axis for x: +X for +Z, -X for -Z, +Y for +X.
+    """
+    a, b, c = (float(x) for x in normal)
+    aa, ab, ac = abs(a), abs(b), abs(c)
+    if ab <= aa and ab <= ac:
+        found = (-c, 0.0, a) if aa > ac else (c, 0.0, -a)
+    elif aa <= ab and aa <= ac:
+        found = (0.0, -c, b) if ab > ac else (0.0, c, -b)
+    else:
+        found = (-b, a, 0.0) if aa > ab else (b, -a, 0.0)
+    result = np.asarray(found, dtype=float)
+    return result / np.linalg.norm(result)
+
+
+def frame_of(
+    origin: Sequence[float], normal: Sequence[float], x_dir: Sequence[float] | None
+) -> Frame:
+    """A right-handed frame on a plane, x from ``x_dir`` (or the conventional
+    one) made square to the normal"""
+    z = np.asarray(normal, dtype=float)
+    z = z / np.linalg.norm(z)
+    x = default_x_dir(z) if x_dir is None else np.asarray(x_dir, dtype=float)
+    x = x - np.dot(x, z) * z
+    norm = np.linalg.norm(x)
+    if norm < 1e-12:
+        x = default_x_dir(z)
+    else:
+        x = x / norm
+    return np.asarray(origin, dtype=float), x, np.cross(z, x)
+
+
+def frame_matrix(frame: Frame) -> list[list[float]]:
+    """The placement that takes the world frame to ``frame``"""
+    origin, x, y = frame
+    z = np.cross(x, y)
+    matrix = np.eye(4)
+    matrix[:3, 0], matrix[:3, 1], matrix[:3, 2], matrix[:3, 3] = x, y, z, origin
+    return matrix.tolist()
+
+
+# ---- planar faces on a chosen frame ----
+
+
+def _map_pcurve(pcurve: dict, a: np.ndarray, b: np.ndarray) -> dict:
+    """A pcurve with its points taken through ``uv -> a @ uv + b``"""
+    kind = pcurve.get("kind")
+    if kind == "spline":
+        points = np.asarray(pcurve["points"], dtype=float)
+        pcurve["points"] = (points @ a.T + b).tolist()
+    elif kind == "rational_spline":
+        homogeneous = np.asarray(pcurve["homogeneous"], dtype=float)
+        weights = homogeneous[:, 2:3]
+        homogeneous[:, :2] = homogeneous[:, :2] @ a.T + weights * b
+        pcurve["homogeneous"] = homogeneous.tolist()
+    elif kind == "line":
+        for key in ("start", "end", "origin", "point"):
+            if key in pcurve:
+                pcurve[key] = (a @ np.asarray(pcurve[key], dtype=float) + b).tolist()
+        for key in ("direction",):
+            if key in pcurve:
+                pcurve[key] = (a @ np.asarray(pcurve[key], dtype=float)).tolist()
+    else:
+        raise ValueError(f"unexpected pcurve kind {kind}")
+    return pcurve
+
+
+def _bounds_in(view: sc.Face, frame: Frame) -> tuple[list[float], list[float]]:
+    """The u and v ranges a face's boundary spans in a frame"""
+    to_local = kernel.inverse(frame_matrix(frame))
+    low = np.full(3, np.inf)
+    high = np.full(3, -np.inf)
+    for edge in view.edges():
+        (lo, hi) = edge.to_curve().moved(to_local).bounding_box()
+        low = np.minimum(low, lo)
+        high = np.maximum(high, hi)
+    return [float(low[0]), float(high[0])], [float(low[1]), float(high[1])]
+
+
+def reframe(body: Body, frames: Sequence[Frame | None] | Frame | None = None) -> Body:
+    """A sheet with its planar faces on the given frames, their domains the
+    faces' own bounds
+
+    Args:
+        body: a sheet body
+        frames: one frame for every face, a frame per face (None for the
+            conventional frame of that face's normal), or None for the
+            conventional frames throughout. A frame whose normal is against
+            the face's is turned over to match. Faces that are not planar are
+            left as they are.
+    """
+    if body.kind != "sheet":
+        return body
+    if body.placement is not None:
+        body = body.resolve()
+    views = body.faces()
+    if frames is None or (len(frames) == 3 and isinstance(frames[0], np.ndarray)):
+        per_face: list = [frames] * len(views)
+    else:
+        per_face = list(frames)
+    record = json.loads(body.to_record_json())
+    changed = False
+    for index, (face, view) in enumerate(zip(record["faces"], views)):
+        surface = face.get("surface", {})
+        if surface.get("kind") != "plane" or face.get("nurbs") is not None:
+            continue
+        old_origin = np.asarray(surface["origin"], dtype=float)
+        old_u = np.asarray(surface["u_axis"], dtype=float)
+        old_v = np.asarray(surface["v_axis"], dtype=float)
+        normal = np.cross(old_u, old_v)
+        wanted = per_face[index] if index < len(per_face) else None
+        if wanted is None:
+            centre = np.asarray(view.center(), dtype=float)
+            frame = frame_of(centre, normal, None)
+        else:
+            origin, x_dir, y_dir = (np.asarray(c, dtype=float) for c in wanted)
+            if np.dot(np.cross(x_dir, y_dir), normal) < 0:
+                # the face's side is in its surface: keep it, flip the frame
+                x_dir, y_dir = y_dir, x_dir
+            frame = frame_of(origin, np.cross(x_dir, y_dir), x_dir)
+        origin, x_dir, y_dir = frame
+        a = np.array(
+            [
+                [old_u @ x_dir, old_v @ x_dir],
+                [old_u @ y_dir, old_v @ y_dir],
+            ]
+        )
+        b = np.array([(old_origin - origin) @ x_dir, (old_origin - origin) @ y_dir])
+        for loop in face.get("loops", []):
+            for use in loop.get("edges", []):
+                if use.get("pcurve") is not None:
+                    _map_pcurve(use["pcurve"], a, b)
+        surface["origin"] = origin.tolist()
+        surface["u_axis"] = x_dir.tolist()
+        surface["v_axis"] = y_dir.tolist()
+        face["domain"] = list(_bounds_in(view, frame))
+        changed = True
+    if not changed:
+        return body
+    return Body.from_record_json(json.dumps(record), trusted=True)
+
+
+def planar_face(
+    outer: Any, holes: Iterable[Any] = (), frame: Frame | None = None
+) -> Body:
+    """A planar face bounded by wire values: a one-face sheet
+
+    Args:
+        outer: the boundary wire value
+        holes: hole wire values
+        frame: the frame the face's surface is parameterised in; None for the
+            conventional frame of its normal
+
+    Raises:
+        ValueError: a wire is not closed, the wires do not lie in one plane,
+            or the kernel could not make one face of them
+    """
+    outer_wire = binding_wire(outer)
+    hole_wires = [binding_wire(h) for h in holes]
+    for wire in [outer_wire, *hole_wires]:
+        if not wire.is_closed:
+            kind = "outer" if wire is outer_wire else "inner"
+            raise ValueError(f"Cannot build face(s): {kind} wire is not closed")
+    curves = [c for w in [outer_wire, *hole_wires] for c in w.curves]
+    try:
+        in_plane = sc.plane_of(curves)
+    except KernelError:
+        in_plane = None
+    if in_plane is None:
+        raise ValueError("Cannot build face(s): wires not planar")
+    try:
+        body = sc.make_face(outer_wire, hole_wires)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Cannot build face(s): {err}") from err
+    faces = body.faces()
+    if len(faces) != 1:
+        raise ValueError(
+            f"Cannot build face(s): the wires bound {len(faces)} faces, not one"
+        )
+    return reframe(body, frame)
+
+
+def face_on_surface(surface: Any, outer: Any, holes: Iterable[Any] = ()) -> Body:
+    """A face on the surface of the face value ``surface``, bounded by wires
+    lying on it
+
+    Raises:
+        ValueError: a wire is not closed
+        RuntimeError: the kernel could not trim the surface by the wires
+    """
+    outer_wire = binding_wire(outer)
+    hole_wires = [binding_wire(h) for h in holes]
+    for wire in [outer_wire, *hole_wires]:
+        if not wire.is_closed:
+            raise ValueError("Cannot build face(s): a wire is not closed")
+    view = kernel.face_view(kernel.to_free(surface) if isinstance(surface, sc.Face) else surface)
+    try:
+        body = sc.face_on_surface(view.body, view.index, outer_wire, hole_wires)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise RuntimeError(
+            f"Cannot build face(s): the wires do not bound a face on the surface: {err}"
+        ) from err
+    return reframe(body)
+
+
+# ---- sheets and their parts ----
+
+
+def reversed_sheet(value: Any) -> Body:
+    """A face or shell value turned over: its normals the other way"""
+    body = kernel.to_free(value)
+    if not isinstance(body, Body) or body.kind != "sheet":
+        raise gap("closed-sheet", "turning over a closed shell")
+    try:
+        turned, _edges = sc.reverse_sheet(body)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Unable to turn the face over: {err}") from err
+    return turned
+
+
+def sheet_faces(body: Body) -> list[Body]:
+    """The faces of a sheet, each a one-face sheet of its own"""
+    if body.kind != "sheet":
+        return [body]
+    views = body.faces()
+    if len(views) == 1:
+        return [body]
+    return [v.to_sheet() for v in views]
+
+
+def split_sheet(body: Body) -> list[Body]:
+    """A sheet's connected parts: one sheet per shell"""
+    if body.kind != "sheet":
+        return [body]
+    shells = body.shells()
+    if len(shells) <= 1:
+        return [body]
+    parts = []
+    for shell in shells:
+        faces = shell.faces()
+        if len(faces) == 1:
+            parts.append(faces[0].to_sheet())
+        else:
+            sewn, _closed, _open = sc.sew([f.to_sheet() for f in faces])
+            parts.append(sewn)
+    return parts
+
+
+def sew(faces: Sequence[Any], tolerance: float = 1e-6) -> Body:
+    """Face or shell values sewn where their edges meet: one body, a sheet or,
+    when the faces close, a solid"""
+    bodies = [b for f in faces for b in kernel.bodies(f, "sew")]
+    if not bodies:
+        raise ValueError("nothing to sew")
+    if len(bodies) == 1:
+        return bodies[0]
+    try:
+        sewn, _closed, _open = sc.sew(bodies, tolerance)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Unable to sew the faces: {err}") from err
+    return sewn
+
+
+def is_planar_value(value: Any) -> bool:
+    """Is every face of a face or shell value planar"""
+    return all(
+        f.surface_type(kernel.GEOM_TYPE_TOLERANCE).kind == "plane"
+        for f in kernel.entities(value, "Face")
+    )
+
+
+def plane_frame(plane: Any) -> Frame:
+    """The frame of a build123d Plane"""
+    return (
+        np.asarray(tuple(plane.origin), dtype=float),
+        np.asarray(tuple(plane.x_dir), dtype=float),
+        np.asarray(tuple(plane.y_dir), dtype=float),
+    )
+
+
+def face_frame(value: Any) -> Frame | None:
+    """The frame a planar face's surface is parameterised in, None for a
+    face that is not planar"""
+    view = kernel.face_view(kernel.to_free(value) if isinstance(value, sc.Face) else value)
+    found = view.surface_type(kernel.GEOM_TYPE_TOLERANCE)
+    if found.kind != "plane" or found.axis is None:
+        return None
+    origin = found.origin if found.origin is not None else view.point_at(0.0, 0.0)
+    return frame_of(origin, found.axis, found.x_axis)
+
+
+# ---- faces rebuilt from their loops ----
+
+
+def loop_wire(loop: Sequence[Any]) -> sc.Wire:
+    """A face's loop of edges as a binding Wire, in the loop's order"""
+    return binding_wire(Chain(loop))
+
+
+def corner_indices(wire: sc.Wire, points: Sequence[Any], tolerance: float = 1e-6) -> list[int]:
+    """The corners of a wire at the given points: corner ``i`` is where curve
+    ``i - 1`` meets curve ``i``"""
+    found = []
+    starts = [np.asarray(c.start_point, dtype=float) for c in wire.curves]
+    for point in points:
+        target = np.asarray(tuple(point), dtype=float)
+        for index, start in enumerate(starts):
+            if index == 0 and not wire.is_closed:
+                continue
+            if np.linalg.norm(start - target) <= tolerance * max(1.0, np.linalg.norm(target)):
+                if index not in found:
+                    found.append(index)
+                break
+    return sorted(found)
+
+
+def rebuilt_face(face: Any, loops: Sequence[sc.Wire]) -> Body:
+    """A face of new loops (outer first) on the surface of ``face``"""
+    frame = face_frame(face)
+    if frame is not None:
+        return planar_face(loops[0], loops[1:], frame)
+    return face_on_surface(face, loops[0], loops[1:])
+
+
+# ---- faces made from curves ----
+
+
+def extruded(value: Any, direction: Any) -> Body:
+    """An edge or wire value swept straight along ``direction``: a sheet"""
+    vector = np.asarray(tuple(direction), dtype=float)
+    distance = float(np.linalg.norm(vector))
+    if distance == 0.0:
+        raise ValueError("Can't extrude by a zero vector")
+    try:
+        return sc.extrude(curves_of(value), tuple(vector / distance), distance, cap=False)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise RuntimeError(f"Unable to extrude: {err}") from err
+
+
+def revolved(value: Any, angle: float, axis: Any) -> Body:
+    """An edge or wire value revolved ``angle`` radians about an Axis: a sheet"""
+    try:
+        return sc.revolve(
+            curves_of(value),
+            tuple(axis.position),
+            tuple(axis.direction),
+            angle,
+            cap=False,
+        )
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Unable to revolve: {err}") from err
+
+
+def swept(profile: Any, path: Any, transition: Any = None) -> Body:
+    """A profile edge or wire value swept along a path value: a sheet"""
+    try:
+        return sc.sweep(
+            curves_of(profile), binding_wire(path).curves, frame="follow", cap=False
+        )
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Unable to sweep: {err}") from err
+
+
+def lofted(sections: Sequence[Any], ruled: bool = False) -> Body:
+    """A sheet through wire values"""
+    try:
+        return sc.loft(
+            [binding_wire(s).curves for s in sections], ruled=ruled, cap=False
+        )
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Unable to loft: {err}") from err
+
+
+def ruled(first: Any, second: Any) -> Body:
+    """The ruled surface between two edges, or between two wires edge by edge"""
+    a, b = curves_of(first), curves_of(second)
+    if isinstance(first, (sc.Wire, Chain)) or isinstance(second, (sc.Wire, Chain)):
+        a, b = binding_wire(first).curves, binding_wire(second).curves
+    if len(a) != len(b):
+        raise ValueError("the wires must have the same number of edges")
+    try:
+        faces = [sc.ruled_surface(x, y) for x, y in zip(a, b)]
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise ValueError(f"Unable to make the ruled surface: {err}") from err
+    return faces[0] if len(faces) == 1 else sew(faces)
+
+
+def boundary_face(edges: Sequence[Any], message: str) -> Body:
+    """The surface bounded by edge values end to end round one loop
+
+    Raises:
+        RuntimeError: ``message``, when the kernel can't fill the loop
+    """
+    try:
+        loop = binding_wire(Chain(edges), sequence=True)
+        if not loop.is_closed:
+            raise ValueError("the edges do not close")
+        if len(loop.curves) == 1 or kernel_planar(loop.curves):
+            return planar_face(loop)
+        return sc.boundary_surface(loop.curves)
+    except KernelGapError:
+        raise
+    except (KernelError, ValueError) as err:
+        raise RuntimeError(message) from err
+
+
+def kernel_planar(curves: Sequence[Curve]) -> bool:
+    """Do curves lie in one plane"""
+    try:
+        return sc.plane_of(list(curves)) is not None
+    except KernelError:
+        return False
+
+
+def _curve_record(poles: Sequence[Any], weights: Sequence[float] | None) -> dict:
+    """The record of the Bézier curve through ``poles``"""
+    curve = sc.Curve.bezier([tuple(p) for p in poles], list(weights) if weights else None)
+    return json.loads(curve.to_record_json())["curve"]
+
+
+def bezier_face(
+    poles: Sequence[Sequence[Any]], weights: Sequence[Sequence[float]] | None = None
+) -> Body:
+    """The Bézier surface with a grid of poles (rows along u) and weights,
+    over its whole domain: a one-face sheet
+
+    The face is made as a ruled surface between the first and last rows, of
+    the same topology, and its surface and side edges are then put in the
+    record as the full patch.
+    """
+    rows = [[tuple(float(c) for c in p) for p in row] for row in poles]
+    u_count, v_count = len(rows), len(rows[0])
+    column = lambda j: [rows[i][j] for i in range(u_count)]  # noqa: E731
+    column_weights = (
+        (lambda j: [weights[i][j] for i in range(u_count)]) if weights else (lambda j: None)
+    )
+    side = lambda i: rows[i]  # noqa: E731
+    side_weights = (lambda i: list(weights[i])) if weights else (lambda i: None)
+    first = sc.Curve.bezier(column(0), column_weights(0))
+    last = sc.Curve.bezier(column(v_count - 1), column_weights(v_count - 1))
+    try:
+        template = sc.ruled_surface(first, last)
+    except KernelError as err:
+        raise ValueError(f"Unable to make the Bézier surface: {err}") from err
+    record = json.loads(template.to_record_json())
+    face = record["faces"][0]
+    u_degree, v_degree = u_count - 1, v_count - 1
+    u_knots = [0.0] * (u_degree + 1) + [1.0] * (u_degree + 1)
+    v_knots = [0.0] * (v_degree + 1) + [1.0] * (v_degree + 1)
+    if weights:
+        face["surface"] = {
+            "kind": "rational_spline",
+            "u_knots": u_knots,
+            "v_knots": v_knots,
+            "homogeneous": [
+                [
+                    [c * weights[i][j] for c in rows[i][j]] + [float(weights[i][j])]
+                    for j in range(v_count)
+                ]
+                for i in range(u_count)
+            ],
+        }
+    else:
+        face["surface"] = {
+            "kind": "spline",
+            "u_knots": u_knots,
+            "v_knots": v_knots,
+            "points": [[list(rows[i][j]) for j in range(v_count)] for i in range(u_count)],
+        }
+    # the template's edges along v (u = 0 and u = 1) are its rulings: make them
+    # the patch's first and last rows
+    for use in face["loops"][0]["edges"]:
+        edge = record["edges"][use["edge"]]
+        points = use["pcurve"].get("points") or []
+        if len(points) != 2 or abs(points[0][0] - points[1][0]) > 1e-12:
+            continue  # not a side at constant u
+        i = 0 if points[0][0] < 0.5 else u_count - 1
+        edge["curve"] = _curve_record(side(i), side_weights(i))
+        edge["interval"] = [0.0, 1.0]
+    try:
+        return Body.from_record_json(json.dumps(record))
+    except KernelError as err:
+        raise ValueError(f"Unable to make the Bézier surface: {err}") from err
+
+
+def surface_derivative(
+    view: sc.Face, u: float, v: float, u_order: int, v_order: int
+) -> np.ndarray:
+    """A partial derivative of a face's surface at kernel parameters (u, v),
+    by central differences of the kernel's evaluation"""
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    order = u_order + v_order
+    relative = 1e-5 if order == 1 else 1e-3
+    du = max(abs(u1 - u0), 1e-9) * relative
+    dv = max(abs(v1 - v0), 1e-9) * relative
+
+    def at(uu: float, vv: float, nu: int, nv: int) -> np.ndarray:
+        if nu > 0:
+            return (at(uu + du, vv, nu - 1, nv) - at(uu - du, vv, nu - 1, nv)) / (2 * du)
+        if nv > 0:
+            return (at(uu, vv + dv, nu, nv - 1) - at(uu, vv - dv, nu, nv - 1)) / (2 * dv)
+        return np.asarray(view.point_at(uu, vv), dtype=float)
+
+    return at(u, v, u_order, v_order)
+
+
+def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
+    """A planar face grown (``amount`` > 0) or shrunk within its plane: the
+    faces of the result, on the face's frame and with its normal
+
+    Args:
+        face: a planar face value
+        amount: how far the boundary moves, outwards for a positive amount
+        kind: the name of the corner ``Kind``: ARC or TANGENT rounds the
+            corners, INTERSECTION extends the sides to meet
+
+    Raises:
+        RuntimeError: the kernel could not offset the face
+    """
+    view = kernel.face_view(kernel.to_free(face) if isinstance(face, sc.Face) else face)
+    loops = [loop_wire(loop) for loop in view.loops()]
+    # the loops run with the face's material on their left
+    side = "right" if amount > 0 else "left"
+    try:
+        body = sc.offset_profile(loops, abs(amount), side, kind != "INTERSECTION")
+        body = sc.merge_faces(body)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise RuntimeError(f"Unable to offset the face by {amount}: {err}") from err
+    frame = face_frame(view)
+    normal = np.asarray(view.normal_at(*[sum(r) / 2 for r in view.uv_bounds()]))
+    found = []
+    for part in sheet_faces(body):
+        part = reframe(part, frame)
+        part_view = part.faces()[0]
+        part_normal = np.asarray(part_view.normal_at(*[sum(r) / 2 for r in part_view.uv_bounds()]))
+        if np.dot(part_normal, normal) < 0:
+            part = reversed_sheet(part)
+        found.append(part)
+    return found

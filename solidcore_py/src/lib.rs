@@ -36,6 +36,9 @@ mod hlr;
 mod meshing;
 mod persist;
 
+// Sheets turned over
+mod sheets;
+
 /// The solidcore commit this binding is built against.
 const SOLIDCORE_REVISION: &str = "a9c4f93bac9a09b7b94494b8a0db81f254e613d8";
 
@@ -65,5 +68,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     blends::register(m)?;
     history::register(m)?;
     repair::register(m)?;
+    // Sheets turned over
+    sheets::register(m)?;
     Ok(())
 }
