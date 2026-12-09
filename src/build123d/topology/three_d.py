@@ -121,6 +121,21 @@ if TYPE_CHECKING:  # pragma: no cover
     from .composite import Compound, Part  # pylint: disable=R0801
 
 
+def _is_smooth(edge: Any) -> bool:
+    """Do the two faces at an edge meet tangentially (no crease)"""
+    faces = list(dict.fromkeys(edge.faces()))
+    if len(faces) != 2:
+        return False
+    start, end = edge.interval
+    point = edge.point_at((start + end) / 2)
+    normals = []
+    for face in faces:
+        _, (u, v), _ = face.closest_point(point)
+        normals.append(face.normal_at(u, v))
+    cosine = sum(a * b for a, b in zip(*normals))
+    return cosine > 1 - 1e-6
+
+
 class Mixin3D(Shape[TOPODS]):
     """Additional methods to add to 3D Shape classes"""
 
@@ -218,9 +233,12 @@ class Mixin3D(Shape[TOPODS]):
             if not isinstance(view, kernel.EdgeView) or not any(
                 view.body is body for body in own
             ):
-                raise ValueError(f"Some edges given to {operation} are not part of this shape")
-            if len(set(view.faces())) < 2:
-                # a seam, where a face meets itself, has no crease to blend
+                raise ValueError(
+                    f"Some edges given to {operation} are not part of this shape"
+                )
+            if len(set(view.faces())) < 2 or _is_smooth(view):
+                # a seam, where a face meets itself, and an edge where two
+                # faces meet tangentially have no crease to blend
                 continue
             by_body.setdefault(id(view.body), []).append(view)
         function = sc.fillet if operation == "fillet" else sc.chamfer
@@ -404,7 +422,9 @@ class Mixin3D(Shape[TOPODS]):
         for face in openings:
             view = face.wrapped
             if not isinstance(view, kernel.FaceView) or view.body is not body:
-                raise ValueError(f"Some faces given to {operation} are not part of this shape")
+                raise ValueError(
+                    f"Some faces given to {operation} are not part of this shape"
+                )
             views.append(view)
         if kind == Kind.ARC and _has_edges_rounded_by_arcs(body, views, thickness):
             raise gap(
@@ -924,7 +944,6 @@ class Solid(Mixin3D[Body]):
             # Solid + Edge: find where edge endpoints touch solid boundary
             # Pre-calculate bounding boxes (optimal=False for speed, used for filtering)
             self_faces = [(f, f.bounding_box(optimal=False)) for f in self.faces()]
-
 
             for ov in other.vertices():
                 for sf, _ in self_faces:

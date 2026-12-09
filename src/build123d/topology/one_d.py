@@ -1667,9 +1667,7 @@ class Mixin1D(Shape[TOPODS]):
             Vector: position on the underlying curve
         """
         return Vector(
-            *_ev.position(
-                self.wrapped, position, position_mode == PositionMode.LENGTH
-            )
+            *_ev.position(self.wrapped, position, position_mode == PositionMode.LENGTH)
         )
 
     def positions(
@@ -3780,6 +3778,7 @@ class Wire(Mixin1D[Any]):
         Returns:
             Wire: assembled edges
         """
+
         def closest_to_end(current: Wire, unplaced_edges: list[Edge]) -> Edge:
             """Return the Edge closest to the end of last_edge"""
             target_point = current.position_at(1)
@@ -4709,7 +4708,8 @@ def _continuity_at(first: Any, second: Any, point: np.ndarray) -> ContinuityLeve
 
     first_t, second_t = parameter(first), parameter(second)
     tangents = [
-        _ev.edge_derivative(first, first_t), _ev.edge_derivative(second, second_t)
+        _ev.edge_derivative(first, first_t),
+        _ev.edge_derivative(second, second_t),
     ]
     norms = [float(np.linalg.norm(t)) for t in tangents]
     if min(norms) == 0.0:
@@ -4723,7 +4723,9 @@ def _continuity_at(first: Any, second: Any, point: np.ndarray) -> ContinuityLeve
         (first, second), (first_t, second_t), tangents, norms
     ):
         second_derivative = _ev.edge_derivative(edge, t, 2)
-        curvatures.append(np.linalg.norm(np.cross(tangent, second_derivative)) / norm**3)
+        curvatures.append(
+            np.linalg.norm(np.cross(tangent, second_derivative)) / norm**3
+        )
     if abs(curvatures[0] - curvatures[1]) > 1e-3 * max(1.0, max(curvatures)):
         return ContinuityLevel.C1
     return ContinuityLevel.C2
