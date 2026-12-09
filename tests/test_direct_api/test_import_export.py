@@ -30,6 +30,8 @@ import os
 import tempfile
 import unittest
 
+import pytest
+
 from anytree import PreOrderIter
 
 from build123d.exporters3d import export_brep, export_step
@@ -40,6 +42,7 @@ from build123d.topology import Compound, Shape, Solid
 
 
 class TestImportExport(unittest.TestCase):
+    @pytest.mark.occt_only(reason="writes and reads a BREP file")
     def test_import_export(self):
         original_box = Solid.make_box(1, 1, 1)
         export_step(original_box, self.tmp_path / "test_box.step")

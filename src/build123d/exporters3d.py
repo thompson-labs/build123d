@@ -26,9 +26,8 @@ license:
 
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
-
+import json
+import struct
 import tempfile
 import warnings
 import webbrowser
@@ -36,233 +35,166 @@ from datetime import datetime
 from io import BytesIO
 from os import PathLike, fsdecode
 from pathlib import Path
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 
-import OCP.TopAbs as ta
+import numpy as np
 import requests
 from anytree import PreOrderIter
-from OCP.APIHeaderSection import APIHeaderSection_MakeHeader
-from OCP.BinTools import BinTools, BinTools_FormatVersion
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepTools import BRepTools
-from OCP.IFSelect import IFSelect_ReturnStatus
-from OCP.IGESControl import IGESControl_Controller
-from OCP.Interface import Interface_Static
-from OCP.Message import Message, Message_Gravity, Message_ProgressRange
-from OCP.RWGltf import RWGltf_CafWriter
-from OCP.STEPCAFControl import STEPCAFControl_Controller, STEPCAFControl_Writer
-from OCP.STEPControl import STEPControl_Controller, STEPControl_StepModelType
-from OCP.StlAPI import StlAPI_Writer
-from OCP.TCollection import (
-    TCollection_AsciiString,
-    TCollection_ExtendedString,
-    TCollection_HAsciiString,
-)
-from OCP.collections import (
-    IndexedDataMap_TCollection_AsciiString_TCollection_AsciiString,
-)
-from OCP.TDataStd import TDataStd_Name
-from OCP.TDF import TDF_Label
-from OCP.TDocStd import TDocStd_Document
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopTools import TopTools_FormatVersion
-from OCP.XCAFApp import XCAFApp_Application
-from OCP.XCAFDoc import XCAFDoc_ColorType, XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
-from OCP.XSControl import XSControl_WorkSession
-
 from threejs_materials import PbrProperties, inject_materials
 
+from build123d._meshing import BodyMesh, mesh_bodies, relative_tolerance
 from build123d.build_constants import UNITS_PER_METER
 from build123d.build_enums import PrecisionMode, Unit
-from build123d.geometry import Location
-from build123d.topology import Compound, Curve, Part, Shape, Sketch
+from build123d.geometry import Color, Location
+from build123d.topology import (
+    Compound,
+    Edge,
+    Face,
+    Shape,
+    Shell,
+    Solid,
+    Vertex,
+    Wire,
+)
+from build123d.topology import _kernel as kernel
+from build123d.topology._kernel import gap, sc
+from build123d.topology.shape_core import _matrix_of
+
+# The kind a shape without a label is named after in a file, as OpenCASCADE
+# names it
+_KIND_NAMES = (
+    (Compound, "COMPOUND"),
+    (Solid, "SOLID"),
+    (Shell, "SHELL"),
+    (Face, "FACE"),
+    (Wire, "WIRE"),
+    (Edge, "EDGE"),
+    (Vertex, "VERTEX"),
+)
 
 
-def _create_xde(
-    to_export: Shape, unit: Unit = Unit.MM, auto_naming: bool = False
-) -> TDocStd_Document:
-    """create_xde
+def _kind_name(node: Shape) -> str:
+    """The name of a shape's kind: SOLID, COMPOUND, ..."""
+    if node.children:
+        return "COMPOUND"
+    for cls, name in _KIND_NAMES:
+        if isinstance(node, cls):
+            return name
+    return "SHAPE"
 
-    An OpenCASCADE Technology (OCCT) XDE (eXtended Data Exchange) document is a
-    sophisticated framework designed for comprehensive CAD data management,
-    facilitating not just the geometric modeling of shapes but also the handling
-    of associated metadata, such as material properties, color, layering, and
-    annotations. This integrated environment supports the organization and
-    manipulation of complex assemblies and parts, enabling users to navigate,
-    edit, and query both the structure and attributes of CAD models. XDE's
-    architecture is particularly beneficial for applications requiring detailed
-    interoperability between different CAD systems, offering robust tools for
-    data exchange, visualization, and modification while preserving the integrity
-    and attributes of the CAD data across various stages of product development.
 
-    Args:
-        to_export (Shape): object or assembly
-        unit (Unit, optional): shape units. Defaults to Unit.MM.
-        auto_naming (bool, optional): whether to use ShapeTool AutoNaming.
-            Defaults to False.
+def _node_names(to_export: Shape, auto_naming: bool) -> dict[int, str]:
+    """The name of every node of an object or assembly in a file, by id
 
-    Returns:
-        TDocStd_Document: XDE document
+    A node without a label inherits the name of its nearest labeled ancestor.
+    With ``auto_naming`` that label and every node inheriting it are numbered
+    from 0 - "box-0", "box-1" - so every product in the file has a name of
+    its own, and a node with no name to inherit is named after its kind.
+    Empty nodes, and the nodes below them, have no entry.
     """
-    # Create and initialize the XCAF document. It is built directly, as the
-    # importers build theirs, and never opened in the XCAF application:
-    # InitDocument is all the writers need, and a document that was never
-    # opened leaves nothing behind to close (#1522). NewDocument would open a
-    # document in the application and hand it back, which leaks one open
-    # document per export unless every exporter closes it afterwards.
-    doc = TDocStd_Document(TCollection_ExtendedString("XmlOcaf"))
-    XCAFApp_Application.GetApplication_s().InitDocument(doc)
-
-    XCAFDoc_DocumentTool.SetLengthUnit_s(doc, 1 / UNITS_PER_METER[unit])
-
-    # Get the tools for handling shapes & colors section of the XCAF document.
-    shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
-    color_tool = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
-
-    # Auto Naming names shapes and links. Enabling it for glTF's prevents user defined
-    # labels from ending up on nodes which is undesirable. Enabling it for STEP files
-    # does not seem to affect user labels.
-    shape_tool.SetAutoNaming_s(auto_naming)
-
-    # Create a label map to find the appropriate label for all shapes
-    label_map: dict[Shape, TDF_Label] = {}
-
-    # Effective display name of each node: an unlabeled node inherits the name
-    # of its nearest labeled ancestor so user defined names replace the
-    # auto-generated ones (e.g. "SOLID") at every level of the assembly. That
-    # label and every node inheriting it are numbered from 0, so every
-    # product in the file has a name of its own
-    name_map: dict[Shape | None, str] = {}
-    numbered: dict[str, int] = {}
-
     # the labeled nodes whose names unlabeled descendants will inherit
-    shared: set[Shape] = set()
+    shared: set[int] = set()
     if auto_naming:
-        source: dict[Shape | None, Shape | None] = {}
+        source: dict[int, Shape | None] = {}
         for node in PreOrderIter(to_export):
-            above = source.get(getattr(node, "parent", None))
-            source[node] = node if node.label else above
+            parent = None if node is to_export else node.parent
+            above = source.get(id(parent)) if parent is not None else None
+            source[id(node)] = node if node.label else above
             if not node.label and above is not None:
-                shared.add(above)
+                shared.add(id(above))
 
-    def resolve_component_parent_label(label: TDF_Label) -> TDF_Label:
-        """Return a label suitable for assembly operations.
-
-        If `label` is a reference/component label, this resolves and returns
-        the referred shape label. Otherwise returns `label` unchanged.
-        Null labels are returned as-is.
-        """
-        if label.IsNull():
-            return label
-        if XCAFDoc_ShapeTool.IsReference_s(label):
-            referred = TDF_Label()
-            if (
-                XCAFDoc_ShapeTool.GetReferredShape_s(label, referred)
-                and not referred.IsNull()
-            ):
-                return referred
-        return label
-
-    def set_name_and_color(node: Shape, node_label: TDF_Label, name: str) -> None:
-        """Assign label/color metadata for one XDE node label.
-
-        Behavior:
-        - Sets `TDataStd_Name` to `name` on the instance label and, when
-          applicable, also on the referred shape label so STEP PRODUCT names
-          persist.
-        - Sets generic color on the instance label and referred label.
-        - For leaf `Compound` wrappers (`Part`, `Sketch`, `Curve`), propagates
-          color to relevant sub-shapes (solid/face/edge) using appropriate
-          XCAF color channels.
-        """
-        if node_label.IsNull():
-            return
-
-        if name:
-            TDataStd_Name.Set_s(node_label, TCollection_ExtendedString(name, True))
-            if XCAFDoc_ShapeTool.IsReference_s(node_label):
-                referred = TDF_Label()
-                if (
-                    XCAFDoc_ShapeTool.GetReferredShape_s(node_label, referred)
-                    and not referred.IsNull()
-                ):
-                    TDataStd_Name.Set_s(
-                        referred, TCollection_ExtendedString(name, True)
-                    )
-
-        if node.color is not None:
-            node_color_type = XCAFDoc_ColorType.XCAFDoc_ColorGen
-            color_tool.SetColor(node_label, node.color.wrapped, node_color_type)
-
-            if XCAFDoc_ShapeTool.IsReference_s(node_label):
-                referred = TDF_Label()
-                if (
-                    XCAFDoc_ShapeTool.GetReferredShape_s(node_label, referred)
-                    and not referred.IsNull()
-                ):
-                    color_tool.SetColor(referred, node.color.wrapped, node_color_type)
-
-            # Sub-shape color handling for leaf Compound wrappers
-            if isinstance(node, Compound) and not node.children:
-                if isinstance(node, Part):
-                    explorer = TopExp_Explorer(node.wrapped, ta.TopAbs_SOLID)
-                    sub_color_type = XCAFDoc_ColorType.XCAFDoc_ColorSurf
-                elif isinstance(node, Sketch):
-                    explorer = TopExp_Explorer(node.wrapped, ta.TopAbs_FACE)
-                    sub_color_type = XCAFDoc_ColorType.XCAFDoc_ColorSurf
-                elif isinstance(node, Curve):
-                    explorer = TopExp_Explorer(node.wrapped, ta.TopAbs_EDGE)
-                    sub_color_type = XCAFDoc_ColorType.XCAFDoc_ColorCurv
-                else:
-                    explorer = TopExp_Explorer()
-                    sub_color_type = XCAFDoc_ColorType.XCAFDoc_ColorGen
-
-                shape_label_for_sub = resolve_component_parent_label(node_label)
-                while explorer.More():
-                    sub_node = explorer.Current()
-                    sub_label = shape_tool.AddSubShape(shape_label_for_sub, sub_node)
-                    if not sub_label.IsNull():
-                        color_tool.SetColor(
-                            sub_label, node.color.wrapped, sub_color_type
-                        )
-                    explorer.Next()
-
-    # Single preorder pass: parent labels are created before children, so we can
-    # build label_map and assign metadata without a second traversal.
+    names: dict[int, str] = {}
+    name_map: dict[int, str] = {}
+    numbered: dict[str, int] = {}
     for node in PreOrderIter(to_export):
         if node.is_empty:
             continue
-
-        # Don't set parent if node is the one getting exported.
-        parent = None if node is to_export else getattr(node, "parent", None)
-        if parent is None:
-            node_label = shape_tool.AddShape(node.wrapped, False)
-        else:
-            parent_label = label_map.get(parent, TDF_Label())
-            parent_label = resolve_component_parent_label(parent_label)
-            if parent_label.IsNull():
-                continue
-            node_label = shape_tool.AddComponent(parent_label, node.wrapped)
-
-        if node_label.IsNull():
+        parent = None if node is to_export else node.parent
+        if parent is not None and id(parent) not in names:
             continue
+        inherited = name_map.get(id(parent), "") if parent is not None else ""
+        name_map[id(node)] = node.label or inherited
+        name = node.label
+        if auto_naming and (id(node) in shared or (not name and inherited)):
+            index = numbered.get(name_map[id(node)], 0)
+            name = f"{name_map[id(node)]}-{index}"
+            numbered[name_map[id(node)]] = index + 1
+        if not name and auto_naming:
+            name = _kind_name(node)
+        names[id(node)] = name
+    return names
 
-        label_map[node] = node_label
-        inherited = name_map.get(parent, "")
-        name_map[node] = node.label or inherited
-        node_name = node.label
-        if auto_naming and (node in shared or (not node_name and inherited)):
-            index = numbered.get(name_map[node], 0)
-            node_name = f"{name_map[node]}-{index}"
-            numbered[name_map[node]] = index + 1
-        if node_name or node.color is not None:
-            set_name_and_color(node, node_label, node_name)
 
-    shape_tool.UpdateAssemblies()
+def _local_value(node: Shape) -> Any:
+    """A node's kernel value in its own frame, without its location"""
+    return kernel.located(node.wrapped, None)
 
-    # print(f"Is document valid: {XCAFDoc_DocumentTool.IsXCAFDocument_s(doc)}")
 
-    return doc
+def _leaf_bodies(node: Shape, operation: str) -> list[Any]:
+    """The bodies of a node without children, in its own frame
+
+    Raises:
+        KernelGapError: the node holds edges, wires or vertices
+    """
+    value = _local_value(node)
+    for item in kernel.top_level(value):
+        if kernel.kind_of(item) in ("Edge", "Wire", "Vertex"):
+            raise gap(
+                "step-curves" if operation == "STEP export" else "curves",
+                f"{operation} of edges, wires or vertices",
+            )
+    return kernel.bodies(value, operation)
+
+
+def _rgba(color: Color | None) -> tuple[float, float, float, float] | None:
+    """A color as sRGB red, green, blue and alpha"""
+    return None if color is None else cast(tuple, tuple(color))
+
+
+def _step_tree(to_export: Shape) -> Any:
+    """The STEP product tree of an object or assembly
+
+    Every node is a product named as :func:`_node_names` names it. An
+    assembly's children are its occurrences, placed at their locations; a
+    node without children holds its bodies. A node without a color takes the
+    color of its nearest ancestor that has one.
+    """
+    names = _node_names(to_export, auto_naming=True)
+
+    def product(node: Shape, inherited: Color | None, outer: Any = None) -> Any:
+        color = node.color if node.color is not None else inherited
+        name = names[id(node)]
+        if node.children:
+            occurrences = []
+            for child in node.children:
+                if id(child) not in names:
+                    continue
+                placement = np.asarray(_matrix_of(child.location))
+                if outer is not None:
+                    placement = outer @ placement
+                occurrences.append(
+                    (product(child, color), placement.tolist(), names[id(child)])
+                )
+            return sc.StepNode(name, children=occurrences)
+        bodies = [
+            sc.StepBody(body, name=name, color=_rgba(color))
+            for body in _leaf_bodies(node, "STEP export")
+        ]
+        return sc.StepNode(name, bodies=bodies)
+
+    location = to_export.location
+    placed = location != Location()
+    if to_export.children:
+        # the assembly's own location places each of its children
+        outer = np.asarray(_matrix_of(location)) if placed else None
+        return product(to_export, None, outer)
+    root = product(to_export, None)
+    if not placed:
+        return root
+    # a placed shape is written as an assembly of the same name holding one
+    # placed instance of it, as OpenCASCADE writes it
+    name = names[id(to_export)]
+    return sc.StepNode(name, children=[(root, _matrix_of(location), name)])
 
 
 def _nothing_to_export(shape: Shape) -> None:
@@ -271,6 +203,17 @@ def _nothing_to_export(shape: Shape) -> None:
         raise ValueError(
             f"There is nothing to export: the {type(shape).__name__} is empty"
         )
+
+
+def _write_bytes(
+    data: bytes, file_path: PathLike | str | bytes | BytesIO | BinaryIO
+) -> None:
+    """Write to a file path or a binary stream"""
+    if isinstance(file_path, (PathLike, str, bytes)):
+        with open(fsdecode(file_path), "wb") as file:
+            file.write(data)
+    else:
+        file_path.write(data)
 
 
 def export_brep(
@@ -282,8 +225,8 @@ def export_brep(
 ) -> bool:
     """Export this shape to a BREP file
 
-    Older OCCT versions can't read newer BREP format versions; ``version=1`` with
-    ``triangulation=False`` writes a file that any OCCT version can read.
+    BREP is OpenCASCADE's own file format, which this kernel does not write:
+    use :func:`export_step` to exchange exact geometry.
 
     Args:
         to_export (Shape): object or assembly
@@ -296,32 +239,144 @@ def export_brep(
             Defaults to True.
 
     Raises:
-        ValueError: unsupported format version
+        KernelGapError: BREP files are not written by this kernel
 
     Returns:
         bool: write status
     """
     _nothing_to_export(to_export)
-    if isinstance(file_path, (PathLike | str | bytes)):
-        file_path = fsdecode(file_path)
-    else:
-        file_path = cast(BytesIO, file_path)
+    del file_path, binary, version, triangulation
+    raise gap("brep", "BREP files, OpenCASCADE's own format")
 
-    writer, versions = (
-        (BinTools, BinTools_FormatVersion)
-        if binary
-        else (BRepTools, TopTools_FormatVersion)
-    )
-    suffix = "CURRENT" if version is None else f"VERSION_{version}"
-    format_version = versions.__members__.get(f"{versions.__name__}_{suffix}")
-    if format_version is None:
-        kind = "binary" if binary else "text"
-        raise ValueError(f"Unsupported {kind} BREP version {version}")
-    return_value = writer.Write_s(
-        to_export.wrapped, file_path, triangulation, False, format_version
-    )
 
-    return True if return_value is None else return_value
+# ---- glTF ----
+
+# glTF component types and buffer targets
+_FLOAT, _UNSIGNED_INT = 5126, 5125
+_ARRAY_BUFFER, _ELEMENT_ARRAY_BUFFER = 34962, 34963
+
+
+class _GltfBuilder:
+    """A glTF 2.0 document and its binary buffer, built node by node"""
+
+    def __init__(self):
+        self.nodes: list[dict] = []
+        self.meshes: list[dict] = []
+        self.materials: list[dict] = []
+        self.accessors: list[dict] = []
+        self.buffer_views: list[dict] = []
+        self.blob = bytearray()
+        self._material_index: dict[tuple, int] = {}
+
+    def _view(self, data: bytes, target: int, stride: int | None = None) -> int:
+        while len(self.blob) % 4:
+            self.blob.append(0)
+        view: dict[str, Any] = {
+            "buffer": 0,
+            "byteLength": len(data),
+            "byteOffset": len(self.blob),
+            "target": target,
+        }
+        if stride:
+            view["byteStride"] = stride
+        self.blob += data
+        self.buffer_views.append(view)
+        return len(self.buffer_views) - 1
+
+    def accessor(self, array: np.ndarray, kind: str) -> int:
+        """Add a float vector array (VEC2, VEC3) or a triangle index array"""
+        if kind == "SCALAR":
+            data = np.ascontiguousarray(array, dtype="<u4").reshape(-1)
+            view = self._view(data.tobytes(), _ELEMENT_ARRAY_BUFFER)
+            accessor = {
+                "bufferView": view,
+                "byteOffset": 0,
+                "componentType": _UNSIGNED_INT,
+                "count": int(data.size),
+                "type": "SCALAR",
+            }
+        else:
+            data = np.ascontiguousarray(array, dtype="<f4")
+            view = self._view(data.tobytes(), _ARRAY_BUFFER, data.shape[1] * 4)
+            accessor = {
+                "bufferView": view,
+                "byteOffset": 0,
+                "componentType": _FLOAT,
+                "count": int(data.shape[0]),
+                "type": kind,
+            }
+            if kind == "VEC3":
+                accessor["min"] = data.min(axis=0).astype(float).tolist()
+                accessor["max"] = data.max(axis=0).astype(float).tolist()
+        self.accessors.append(accessor)
+        return len(self.accessors) - 1
+
+    def material(self, color: Color) -> int:
+        """The index of the material of a color, added once"""
+        # pylint: disable=protected-access
+        rgba = (*color._linear_rgb, color._alpha)
+        if rgba not in self._material_index:
+            pbr: dict[str, Any] = {"baseColorFactor": [float(c) for c in rgba]}
+            material: dict[str, Any] = {
+                "name": f"mat_{len(self.materials)}",
+                "pbrMetallicRoughness": pbr,
+                "doubleSided": True,
+            }
+            if rgba[3] < 1.0:
+                pbr["metallicFactor"] = 0.0
+                material["alphaMode"] = "BLEND"
+            self._material_index[rgba] = len(self.materials)
+            self.materials.append(material)
+        return self._material_index[rgba]
+
+    def document(self, uri: str | None) -> dict:
+        """The glTF JSON, with the buffer at ``uri`` or in a GLB's chunk"""
+        buffer: dict[str, Any] = {"byteLength": len(self.blob)}
+        if uri is not None:
+            buffer["uri"] = uri
+        document: dict[str, Any] = {
+            "asset": {"generator": "build123d", "version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": self.nodes,
+        }
+        if self.meshes:
+            document["meshes"] = self.meshes
+        if self.materials:
+            document["materials"] = self.materials
+        if self.blob:
+            document["accessors"] = self.accessors
+            document["bufferViews"] = self.buffer_views
+            document["buffers"] = [buffer]
+        return document
+
+
+def _gltf_transform(matrix: np.ndarray, scale: float) -> dict[str, list[float]]:
+    """A rigid placement as glTF translation and rotation, lengths scaled"""
+    result: dict[str, list[float]] = {}
+    translation = matrix[:3, 3] * scale
+    if np.any(np.abs(translation) > 1e-15):
+        result["translation"] = [float(t) for t in translation]
+    rotation = matrix[:3, :3]
+    if not np.allclose(rotation, np.eye(3), atol=1e-15):
+        # the quaternion of a rotation matrix, as x, y, z, w
+        m = rotation
+        trace = m[0, 0] + m[1, 1] + m[2, 2]
+        if trace > 0:
+            s = 2.0 * np.sqrt(trace + 1.0)
+            q = [(m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s, s / 4]
+        elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+            s = 2.0 * np.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2])
+            q = [s / 4, (m[0, 1] + m[1, 0]) / s, (m[0, 2] + m[2, 0]) / s, (m[2, 1] - m[1, 2]) / s]
+        elif m[1, 1] > m[2, 2]:
+            s = 2.0 * np.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2])
+            q = [(m[0, 1] + m[1, 0]) / s, s / 4, (m[1, 2] + m[2, 1]) / s, (m[0, 2] - m[2, 0]) / s]
+        else:
+            s = 2.0 * np.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
+            q = [(m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s, s / 4, (m[1, 0] - m[0, 1]) / s]
+        norm = float(np.linalg.norm(q))
+        result["rotation"] = [float(c) / norm for c in q]
+    return result
 
 
 def export_gltf(
@@ -340,6 +395,11 @@ def export_gltf(
     detailed 3D model data, including meshes (vertices, normals, textures, etc.),
     animations, materials, and scene hierarchy, among other aspects.
 
+    Each node of an assembly is a glTF node, placed at its location, and each
+    node without children has a mesh. Lengths are written in metres, as glTF
+    requires, and the model is turned so that its +Z is glTF's +Y up. The
+    color of a node, or else of its nearest ancestor, is its material.
+
     UV texture coordinates from the underlying surface parameterization are
     included in the glTF output as ``TEXCOORD_0`` accessors. These UVs support
     texture mapping, UV baking, and displacement-map workflows such as
@@ -351,7 +411,8 @@ def export_gltf(
         unit (Unit, optional): shape units. Defaults to Unit.MM.
         binary (bool, optional): output format. Defaults to False.
         linear_deflection (float, optional): A linear deflection setting which limits
-            the distance between a curve and its tessellation. Setting this value too
+            the distance between a curve and its tessellation, as a fraction of
+            the size of the shape. Setting this value too
             low will result in large meshes that can consume computing resources. Setting
             the value too high can result in meshes with a level of detail that is too
             low. The default is a good starting point for a range of cases.
@@ -367,52 +428,110 @@ def export_gltf(
     """
     _nothing_to_export(to_export)
 
-    # Map from OCCT's right-handed +Z up coordinate system to glTF's right-handed +Y
-    # up coordinate system
+    scale = 1.0 / UNITS_PER_METER[unit]
+    names = _node_names(to_export, auto_naming=False)
+    builder = _GltfBuilder()
+    # Map from build123d's right-handed +Z up coordinate system to glTF's
+    # right-handed +Y up coordinate system, on the root's location as
+    # OpenCASCADE's writer does
     # https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#coordinate-system-and-units
-    original_location = to_export.location
-    to_export.location *= Location((0, 0, 0), (1, 0, 0), -90)
+    to_y_up = Location((0, 0, 0), (1, 0, 0), -90)
 
-    # Tessellate the object(s)
-    node: Shape
-    for node in PreOrderIter(to_export):
-        if not node.is_empty:
-            node.mesh(linear_deflection, angular_deflection)
+    def add_node(node: Shape, inherited: Color | None) -> int:
+        color = node.color if node.color is not None else inherited
+        index = len(builder.nodes)
+        gltf_node: dict[str, Any] = {}
+        builder.nodes.append(gltf_node)
+        location = node.location * to_y_up if node is to_export else node.location
+        gltf_node.update(_gltf_transform(np.asarray(_matrix_of(location)), scale))
+        name = names.get(id(node), "")
+        if name:
+            gltf_node["name"] = name
+        if node.children:
+            children = [
+                add_node(child, color)
+                for child in node.children
+                if id(child) in names
+            ]
+            if children:
+                gltf_node["children"] = children
+            return index
+        value = _local_value(node)
+        bodies = [
+            item
+            for item in kernel.top_level(value)
+            if kernel.kind_of(item) not in ("Edge", "Wire", "Vertex")
+        ]
+        if not bodies:
+            return index
+        bodies = kernel.bodies(kernel.Group(bodies), "glTF export")
+        primitives = []
+        for body in bodies:
+            mesh = mesh_bodies(
+                [body],
+                relative_tolerance(body, linear_deflection),
+                angular_deflection,
+                uvs=True,
+            )[0]
+            if not len(mesh.triangles):
+                continue
+            attributes = {
+                "POSITION": builder.accessor(mesh.positions * scale, "VEC3"),
+                "NORMAL": builder.accessor(mesh.normals, "VEC3"),
+            }
+            if mesh.uvs is not None:
+                attributes["TEXCOORD_0"] = builder.accessor(mesh.uvs, "VEC2")
+            primitive: dict[str, Any] = {
+                "attributes": attributes,
+                "indices": builder.accessor(mesh.triangles, "SCALAR"),
+                "mode": 4,
+            }
+            if color is not None:
+                primitive["material"] = builder.material(color)
+            primitives.append(primitive)
+        if primitives:
+            gltf_mesh: dict[str, Any] = {"primitives": primitives}
+            if name:
+                gltf_mesh["name"] = name
+            gltf_node["mesh"] = len(builder.meshes)
+            builder.meshes.append(gltf_mesh)
+        return index
 
-    # Create the XCAF document
-    doc: TDocStd_Document = _create_xde(to_export, unit, auto_naming=False)
+    add_node(to_export, None)
 
-    # Write the glTF file
-    writer = RWGltf_CafWriter(
-        theFile=TCollection_AsciiString(fsdecode(file_path)), theIsBinary=binary
-    )
-    writer.SetParallel(True)
-    # Textures need UVs in the gltf export
-    writer.SetForcedUVExport(True)
-    index_map = IndexedDataMap_TCollection_AsciiString_TCollection_AsciiString()
-    progress = Message_ProgressRange()
-
-    messenger = Message.DefaultMessenger_s()
-    for printer in messenger.Printers():
-        printer.SetTraceLevel(Message_Gravity.Message_Fail)
-
-    status = writer.Perform(doc, index_map, progress)
-
-    # Reset tessellation (removes all triangulations including any UV changes)
-    BRepTools.Clean_s(to_export.wrapped)
-
-    # Reset original orientation
-    to_export.location = original_location
-
-    if not status:
-        return status
+    path = Path(fsdecode(file_path))
+    try:
+        if binary:
+            document = builder.document(None)
+            json_chunk = json.dumps(document, ensure_ascii=False).encode("utf-8")
+            json_chunk += b" " * (-len(json_chunk) % 4)
+            bin_chunk = bytes(builder.blob) + b"\0" * (-len(builder.blob) % 4)
+            length = 12 + 8 + len(json_chunk) + (8 + len(bin_chunk) if bin_chunk else 0)
+            with open(path, "wb") as file:
+                file.write(struct.pack("<4sII", b"glTF", 2, length))
+                file.write(struct.pack("<I4s", len(json_chunk), b"JSON"))
+                file.write(json_chunk)
+                if bin_chunk:
+                    file.write(struct.pack("<I4s", len(bin_chunk), b"BIN\0"))
+                    file.write(bin_chunk)
+        else:
+            bin_name = path.stem + ".bin"
+            document = builder.document(bin_name if builder.blob else None)
+            if builder.blob:
+                with open(path.parent / bin_name, "wb") as file:
+                    file.write(bytes(builder.blob))
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump(document, file, ensure_ascii=False, indent=1)
+    except OSError as error:
+        raise RuntimeError(f"Failed to write glTF file: {error}") from error
 
     # Post-process: inject full PBR materials where nodes have a Material.pbr and
     # normalize the GLTF UVs if material's normalize_uvs is True to
     # ensure different parts of a shape get the same texture pattern size
-    # independent of the actual surface size
+    # independent of the actual surface size. The glTF nodes are written in
+    # the order PreOrderIter visits the shapes.
     node_pbrs: dict[int, PbrProperties] = {}
-    for i, node in enumerate(PreOrderIter(to_export)):
+    for i, node in enumerate(n for n in PreOrderIter(to_export) if id(n) in names):
         if (
             node.material is not None
             and hasattr(node.material, "pbr")
@@ -423,10 +542,18 @@ def export_gltf(
                 node_pbrs[i] = pbr
 
     if node_pbrs:
-        file_str = fsdecode(file_path)
-        inject_materials(file_str, node_pbrs)
+        inject_materials(str(path), node_pbrs)
 
-    return status
+    return True
+
+
+def _step_header_name(to_export: Shape, file_path: Any) -> str:
+    """The name in a STEP file's header: the shape's label, else the file's"""
+    if to_export.label:
+        return to_export.label
+    if isinstance(file_path, (PathLike, str, bytes)):
+        return Path(fsdecode(file_path)).name
+    return ""
 
 
 def export_step(
@@ -447,75 +574,81 @@ def export_step(
     that label and every node inheriting it are numbered from 0 - "box-0",
     "box-1" - so that every product in the file has a name of its own.
 
+    The file is AP242, in millimetres. Each node is a product; an assembly's
+    children are placed occurrences of their products, and a shape placed
+    more than once is written once.
+
     Args:
         to_export (Shape): object or assembly
         file_path (Union[PathLike, str, bytes, BytesIO]): step file path
-        unit (Unit, optional): shape units. Defaults to Unit.MM.
+        unit (Unit, optional): shape units. Defaults to Unit.MM, the only unit
+            this kernel writes.
         write_pcurves (bool, optional): write parametric curves to the STEP file.
-            Defaults to True.
+            Defaults to True. The kernel's writer decides this itself.
         precision_mode (PrecisionMode, optional): geometric data precision.
-            Defaults to PrecisionMode.AVERAGE.
+            Defaults to PrecisionMode.AVERAGE. The kernel's writer decides
+            this itself.
 
     Raises:
-        RuntimeError: Unknown Compound type
+        RuntimeError: Failed to write the file
+        KernelGapError: a unit other than millimetres, or edges, wires or
+            vertices to write
 
     Returns:
         bool: success
     """
     _nothing_to_export(to_export)
+    del write_pcurves, precision_mode  # the kernel's writer has no such options
+    if unit != Unit.MM:
+        raise gap("step-units", f"STEP files in {unit.name.lower()}")
 
-    # Create the XCAF document
-    doc = _create_xde(to_export, unit, auto_naming=True)
-
-    # Disable writing OCCT info to console
-    messenger = Message.DefaultMessenger_s()
-    for printer in messenger.Printers():
-        printer.SetTraceLevel(Message_Gravity.Message_Fail)
-
-    session = XSControl_WorkSession()
-    writer = STEPCAFControl_Writer(session, False)
-    writer.SetColorMode(True)
-    writer.SetLayerMode(True)
-    writer.SetNameMode(True)
-
-    header = APIHeaderSection_MakeHeader(writer.Writer().Model())
-
-    if not header.IsDone():  # As in OCCT 7.9.x
-        # Create an empty consistent header, i.e. IsDone() return True
-        header = APIHeaderSection_MakeHeader(0)
-        header.Apply(writer.Writer().Model())
-
-    if to_export.label:
-        header.SetName(TCollection_HAsciiString(to_export.label))
-    if timestamp is not None:
-        if isinstance(timestamp, datetime):
-            header.SetTimeStamp(TCollection_HAsciiString(timestamp.isoformat()))
-        else:
-            header.SetTimeStamp(TCollection_HAsciiString(timestamp))
-    # consider using e.g. the non *Value versions instead
-    # header.SetAuthorValue(1, TCollection_HAsciiString("Volker"));
-    # header.SetOrganizationValue(1, TCollection_HAsciiString("myCompanyName"));
-    header.SetOriginatingSystem(TCollection_HAsciiString("build123d"))
-    # header.SetDescriptionValue(1, TCollection_HAsciiString("myApplication Model"));
-
-    STEPCAFControl_Controller.Init_s()
-    STEPControl_Controller.Init_s()
-    IGESControl_Controller.Init_s()
-    Interface_Static.SetIVal_s("write.surfacecurve.mode", int(write_pcurves))
-    Interface_Static.SetIVal_s("write.precision.mode", precision_mode.value)
-    writer.Transfer(doc, STEPControl_StepModelType.STEPControl_AsIs)
-
-    if isinstance(file_path, (PathLike, str, bytes)):
-        status = writer.Write(fsdecode(file_path))
+    root = _step_tree(to_export)
+    if timestamp is None:
+        time_stamp = datetime.now().isoformat(timespec="seconds")
+    elif isinstance(timestamp, datetime):
+        time_stamp = timestamp.isoformat()
     else:
-        # need to cast for type checker because BinaryIO is OK but OCP doesn't know
-        status = writer.WriteStream(cast(BytesIO, file_path))
+        time_stamp = timestamp
+    text = sc.export_step_assembly(
+        root,
+        file_name=_step_header_name(to_export, file_path),
+        time_stamp=time_stamp,
+        system="build123d",
+    )
+    try:
+        _write_bytes(text.encode("utf-8"), file_path)
+    except OSError as error:
+        raise RuntimeError("Failed to write STEP file") from error
+    return True
 
-    success = status == IFSelect_ReturnStatus.IFSelect_RetDone
-    if not success:
-        raise RuntimeError("Failed to write STEP file")
 
-    return success
+def _stl_bytes(
+    positions: np.ndarray, triangles: np.ndarray, ascii_format: bool, name: str
+) -> bytes:
+    """An STL file of a triangle mesh"""
+    corners = positions[np.asarray(triangles, dtype=np.int64)]  # (m, 3, 3)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    lengths = np.linalg.norm(normals, axis=1)
+    lengths[lengths == 0] = 1.0
+    normals = normals / lengths[:, None]
+    if ascii_format:
+        lines = [f"solid {name}"]
+        for normal, (a, b, c) in zip(normals, corners):
+            lines.append(f" facet normal {normal[0]:e} {normal[1]:e} {normal[2]:e}")
+            lines.append("  outer loop")
+            for p in (a, b, c):
+                lines.append(f"   vertex {p[0]:e} {p[1]:e} {p[2]:e}")
+            lines.append("  endloop")
+            lines.append(" endfacet")
+        lines.append(f"endsolid {name}")
+        return ("\n".join(lines) + "\n").encode("ascii")
+    records = np.zeros(
+        len(corners), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]
+    )
+    records["n"] = normals
+    records["v"] = corners
+    header = b"STL exported by build123d".ljust(80, b" ")
+    return header + struct.pack("<I", len(corners)) + records.tobytes()
 
 
 def export_stl(
@@ -533,7 +666,8 @@ def export_stl(
         to_export (Shape): object or assembly
         file_path (Union[PathLike, str, bytes]): The path and file name to write the STL output to.
         tolerance (float, optional): A linear deflection setting which limits the distance
-            between a curve and its tessellation. Setting this value too low will result in
+            between a curve and its tessellation, as a fraction of the size of
+            each solid. Setting this value too low will result in
             large meshes that can consume computing resources. Setting the value too high can
             result in meshes with a level of detail that is too low. The default is a good
             starting point for a range of cases. Defaults to 1e-3.
@@ -553,15 +687,25 @@ def export_stl(
     if not output_path.parent.is_dir():
         raise FileNotFoundError(output_path.parent)
 
-    mesh = BRepMesh_IncrementalMesh(
-        to_export.wrapped, tolerance, True, angular_tolerance, True
+    bodies = kernel.bodies(to_export.wrapped, "STL export")
+    positions, triangles = [], []
+    offset = 0
+    for body in bodies:
+        mesh = mesh_bodies(
+            [body], relative_tolerance(body, tolerance), angular_tolerance
+        )[0]
+        positions.append(mesh.positions)
+        triangles.append(mesh.triangles.astype(np.int64) + offset)
+        offset += len(mesh.positions)
+    data = _stl_bytes(
+        np.concatenate(positions) if positions else np.zeros((0, 3)),
+        np.concatenate(triangles) if triangles else np.zeros((0, 3), np.int64),
+        ascii_format,
+        to_export.label or "shape",
     )
-    mesh.Perform()
-
-    writer = StlAPI_Writer()
-
-    writer.ASCIIMode = ascii_format
-    return writer.Write(to_export.wrapped, str(output_path))
+    with open(output_path, "wb") as file:
+        file.write(data)
+    return True
 
 
 def export_obj(
@@ -577,7 +721,7 @@ def export_obj(
 
     Exports a shape to Wavefront OBJ format.  When *include_uvs* is True
     (default), per-vertex UV texture coordinates are extracted from
-    OpenCASCADE's surface parameterization and written as ``vt`` records.
+    the surface parameterization and written as ``vt`` records.
     These UVs enable texture mapping, UV baking, and displacement-map
     workflows such as `BumpMesh <https://bumpmesh.com/>`_ which can add
     displacement heightmap tessellations to 3D-printable meshes.

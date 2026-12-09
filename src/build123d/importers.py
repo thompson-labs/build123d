@@ -26,55 +26,19 @@ license:
 
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
-
 import os
 import re
 import unicodedata
 from io import BytesIO
 from os import PathLike, fsdecode
 from pathlib import Path
-from typing import BinaryIO, Literal, TextIO, cast
+from typing import Any, BinaryIO, Literal, TextIO
 
+import numpy as np
 import svgpathtools
-from OCP.BinTools import BinTools
-from OCP.Bnd import Bnd_Box
-from OCP.BRep import BRep_Builder
-from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepTools import BRepTools
-from OCP.gp import gp_Trsf
-from OCP.Quantity import Quantity_ColorRGBA
-from OCP.RWStl import RWStl
-from OCP.Standard import Standard_Failure
-from OCP.STEPCAFControl import STEPCAFControl_Reader
-from OCP.Storage import Storage_StreamReadError
-from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
-from OCP.TDataStd import TDataStd_Name
-from OCP.collections import Sequence_TDF_Label
-from OCP.TDF import TDF_Label
-from OCP.TDocStd import TDocStd_Document
-from OCP.TopAbs import TopAbs_FACE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import (
-    TopoDS_Compound,
-    TopoDS_Edge,
-    TopoDS_Face,
-    TopoDS_Shape,
-    TopoDS_Shell,
-    TopoDS_Solid,
-    TopoDS_Vertex,
-    TopoDS_Wire,
-)
-from OCP.XCAFDoc import (
-    XCAFDoc_ColorCurv,
-    XCAFDoc_ColorGen,
-    XCAFDoc_ColorSurf,
-    XCAFDoc_ColorTool,
-    XCAFDoc_DocumentTool,
-)
-from ocpsvg import ColorAndLabel, import_svg_document
 
+from build123d._meshing import body_from_triangles, weld
+from build123d._svg import ColorAndLabel, import_svg_document
 from build123d.build_constants import CM, FT, IN, MC, MM, M
 from build123d.build_enums import Align, Unit
 from build123d.geometry import (
@@ -87,32 +51,22 @@ from build123d.geometry import (
 )
 from build123d.topology import (
     Compound,
-    Edge,
     Face,
     Shape,
     ShapeList,
-    Shell,
-    Solid,
-    Vertex,
     Wire,
 )
-from build123d.topology._occt import downcast
-
-topods_lut = {
-    TopoDS_Compound: Compound,
-    TopoDS_Edge: Edge,
-    TopoDS_Face: Face,
-    TopoDS_Shell: Shell,
-    TopoDS_Solid: Solid,
-    TopoDS_Vertex: Vertex,
-    TopoDS_Wire: Wire,
-}
+from build123d.topology import _kernel as kernel
+from build123d.topology._kernel import gap, sc
 
 
 def import_brep(
     file_name: PathLike | str | bytes | BytesIO | BinaryIO, binary: bool = False
 ) -> Shape:
     """Import shape from a BREP file
+
+    BREP is OpenCASCADE's own file format, which this kernel does not read:
+    use :func:`import_step` to exchange exact geometry.
 
     Args:
         file_name (Union[PathLike, str, bytes, BytesIO]): brep file path or memory
@@ -121,32 +75,40 @@ def import_brep(
             Defaults to False.
 
     Raises:
-        ValueError: file not found
+        KernelGapError: BREP files are not read by this kernel
 
     Returns:
         Shape: build123d object
     """
-    shape = TopoDS_Shape()
+    del file_name, binary
+    raise gap("brep", "BREP files, OpenCASCADE's own format")
 
-    source: str | BytesIO
-    if isinstance(file_name, (PathLike | str | bytes)):
-        source = fsdecode(file_name)
-    else:
-        source = cast(BytesIO, file_name)
-    if binary:
-        try:
-            BinTools.Read_s(shape, source)
-        except (Storage_StreamReadError, Standard_Failure):
-            # macOS builds of OCP raise the base class instead
-            pass  # leaves shape null, reported below
-    else:
-        BRepTools.Read_s(shape, source, BRep_Builder())
 
-    if shape.IsNull():
-        name = source if isinstance(source, str) else "BREP stream"
-        raise ValueError(f"Could not import {name}")
+def _clean_label(name: str) -> str:
+    """A name from a file as a label
 
-    return Compound.cast(shape)
+    Control characters are dropped. A "/" separates the levels of a label
+    path, in the viewer's object tree as in an assembly, so a label cannot
+    hold one; other punctuation is kept so that labels survive a STEP round
+    trip unchanged.
+    """
+    clean_name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
+    return clean_name.replace("/", "_")
+
+
+def _body_color(step_body: Any) -> tuple | None:
+    """The color of a STEP body: its own, else that of its largest colored face"""
+    if step_body.color is not None:
+        return step_body.color
+    face_colors = step_body.face_colors
+    if not face_colors:
+        return None
+    faces = {face.index: face for face in step_body.body.faces()}
+    largest = max(
+        face_colors,
+        key=lambda index: faces[index].area() if index in faces else -1.0,
+    )
+    return face_colors[largest]
 
 
 def import_step(filename: PathLike | str | bytes) -> Compound:
@@ -154,134 +116,73 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
 
     Extract shapes from a STEP file and return them as a Compound object.
 
+    Each product of the file's assembly tree is a node: an assembly is a
+    Compound whose children are its placed occurrences, and a part is the
+    shape it holds (a Solid, a Face or Shell, or a Compound of several). Nodes
+    carry the products' names as labels and their colors. A file with a
+    single part returns that part.
+
+    Lengths are read in millimetres, whatever unit the file is in.
+
     Args:
         filename (Union[PathLike, str, bytes]): file path of STEP file to import
 
     Raises:
-        ValueError: can't open file
+        FileNotFoundError: no such file
 
     Returns:
         Compound: contents of STEP file
     """
-
-    def get_name(label: TDF_Label) -> str:
-        """Extract name and format"""
-        name = ""
-        std_name = TDataStd_Name()
-        if label.IsAttribute(TDataStd_Name.GetID_s()) and label.FindAttribute(
-            TDataStd_Name.GetID_s(), std_name
-        ):
-            name = TCollection_AsciiString(std_name.Get()).ToCString()
-        # Control characters are dropped. A "/" separates the levels of a
-        # label path, in the viewer's object tree as in an assembly, so a
-        # label cannot hold one; other punctuation is kept so that labels
-        # survive a STEP round trip unchanged (#1548)
-        clean_name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
-        return clean_name.replace("/", "_")
-
-    def get_shape_color_from_cache(obj: TopoDS_Shape) -> Quantity_ColorRGBA | None:
-        """Get the color of a shape from a cache"""
-        key = hash(obj.TShape())
-        if key in _color_cache:
-            return _color_cache[key]
-
-        col = Quantity_ColorRGBA()
-        has_color = (
-            color_tool.GetColor(obj, XCAFDoc_ColorCurv, col)
-            or color_tool.GetColor(obj, XCAFDoc_ColorGen, col)
-            or color_tool.GetColor(obj, XCAFDoc_ColorSurf, col)
-        )
-        _color_cache[key] = col if has_color else None
-        return _color_cache[key]
-
-    def get_color(shape: TopoDS_Shape) -> Quantity_ColorRGBA | None:
-        """Get the color - take that of the largest Face if multiple"""
-        shape_color = get_shape_color_from_cache(shape)
-        if shape_color is not None:
-            return shape_color
-
-        max_extent = -1.0
-        winner = None
-        exp = TopExp_Explorer(shape, TopAbs_FACE)
-        while exp.More():
-            face = exp.Current()
-            col = get_shape_color_from_cache(face)
-            if col is not None:
-                box = Bnd_Box()
-                BRepBndLib.Add_s(face, box)
-                extent = box.SquareExtent()
-                if extent > max_extent:
-                    max_extent = extent
-                    winner = col
-            exp.Next()
-        return winner
-
-    def get_label_color(label: TDF_Label) -> Quantity_ColorRGBA | None:
-        """Get color directly from an XDE label."""
-        col = Quantity_ColorRGBA()
-        if (
-            XCAFDoc_ColorTool.GetColor_s(label, XCAFDoc_ColorCurv, col)
-            or XCAFDoc_ColorTool.GetColor_s(label, XCAFDoc_ColorGen, col)
-            or XCAFDoc_ColorTool.GetColor_s(label, XCAFDoc_ColorSurf, col)
-        ):
-            return col
-        return None
-
-    def build_assembly(parent_tdf_label: TDF_Label | None = None) -> list[Shape]:
-        """Recursively extract object into an assembly"""
-        sub_tdf_labels = Sequence_TDF_Label()
-        if parent_tdf_label is None:
-            shape_tool.GetFreeShapes(sub_tdf_labels)
-        else:
-            shape_tool.GetComponents_s(parent_tdf_label, sub_tdf_labels)
-
-        sub_shapes: list[Shape] = []
-        for i in range(sub_tdf_labels.Length()):
-            sub_tdf_label = sub_tdf_labels.Value(i + 1)
-            if shape_tool.IsReference_s(sub_tdf_label):
-                ref_tdf_label = TDF_Label()
-                shape_tool.GetReferredShape_s(sub_tdf_label, ref_tdf_label)
-            else:
-                ref_tdf_label = sub_tdf_label
-
-            sub_topo_shape = downcast(shape_tool.GetShape_s(ref_tdf_label))
-            if shape_tool.IsAssembly_s(ref_tdf_label):
-                sub_shape = Compound()
-                sub_shape.children = build_assembly(ref_tdf_label)
-            else:
-                sub_shape = topods_lut[type(sub_topo_shape)](sub_topo_shape)
-
-            # Priority: instance/component label -> referred shape label -> geometric fallback
-            instance_color = get_label_color(sub_tdf_label)
-            referred_color = get_label_color(ref_tdf_label)
-            shape_fallback_color = get_color(sub_topo_shape)
-            sub_shape.color = instance_color or referred_color or shape_fallback_color
-
-            sub_shape.label = get_name(ref_tdf_label)
-            sub_shape.move(Location(shape_tool.GetLocation_s(sub_tdf_label)))
-
-            sub_shapes.append(sub_shape)
-        return sub_shapes
-
     if not os.path.exists(filename):
         raise FileNotFoundError(filename)
+    with open(fsdecode(filename), "rb") as file:
+        text = file.read().decode("utf-8", errors="replace")
 
-    # Retrieving color info is expensive so cache the lookups
-    _color_cache: dict[int, Quantity_ColorRGBA | None] = {}
+    try:
+        roots = sc.import_step_assembly(text)
+    except sc.KernelError as error:
+        if "not supported yet" in str(error):
+            # geometry the kernel's reader cannot convert yet
+            raise gap("step-import", f"reading this STEP file: {error}") from error
+        raise
 
-    fmt = TCollection_ExtendedString("XCAF")
-    doc = TDocStd_Document(fmt)
-    shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
-    color_tool = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
-    reader = STEPCAFControl_Reader()
-    reader.SetNameMode(True)
-    reader.SetColorMode(True)
-    reader.SetLayerMode(True)
-    reader.ReadFile(fsdecode(filename))
-    reader.Transfer(doc)
+    def build(node: Any) -> Shape:
+        """The shape of a product, its occurrences below it"""
+        parts: list[Shape] = []
+        for step_body in node.bodies:
+            part = Shape.cast(step_body.body)
+            color = _body_color(step_body)
+            if color is not None:
+                part.color = Color(*color)
+            parts.append(part)
+
+        children: list[Shape] = []
+        for child_node, placement, _instance in node.children:
+            child = build(child_node)
+            if placement is not None:
+                child.move(Location._from_matrix(placement))
+            children.append(child)
+
+        shape: Shape
+        if not children and len(parts) == 1:
+            shape = parts[0]
+        elif not children:
+            shape = Compound(parts)
+            colors = {
+                tuple(p.color) for p in parts if p.color is not None  # type: ignore
+            }
+            if len(colors) == 1:
+                shape.color = parts[0].color
+        else:
+            shape = Compound()
+            shape.children = parts + children
+        if node.color is not None:
+            shape.color = Color(*node.color)
+        shape.label = _clean_label(node.name)
+        return shape
 
     root = Compound()
-    root.children = build_assembly()
+    root.children = [build(node) for node in roots]
     # Remove empty Compound wrapper if single free object. Detach it from
     # the wrapper too — a shape returned with a stale anytree parent makes
     # export_step build an empty document (its label lookup walks .parent).
@@ -290,14 +191,13 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
         root.parent = None
 
     # A shape exported with a location is written as an assembly holding one
-    # instance of it. Both carry the shape's name, or if it had none the
-    # assembly has the name OCCT generates for an instance, "=>[...]". Return
-    # the shape itself, as one exported without a location is returned.
+    # instance of it, both of the shape's name. Return the shape itself, as
+    # one exported without a location is returned.
     if isinstance(root, Compound) and len(root.children) == 1:
         placed = root.children[0]
         if (
             not placed.children
-            and (placed.label == root.label or root.label.startswith("=>["))
+            and placed.label == root.label
             and root.location == Location()
         ):
             placed.parent = None
@@ -308,14 +208,41 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
     return root
 
 
+def _read_stl(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """The corners of an STL file's triangles: (m, 3, 3) positions"""
+    with open(path, "rb") as file:
+        data = file.read()
+    if len(data) >= 84:
+        (count,) = np.frombuffer(data[80:84], dtype="<u4")
+        if 84 + 50 * int(count) == len(data):
+            records = np.frombuffer(
+                data,
+                dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")],
+                count=int(count),
+                offset=84,
+            )
+            return records["v"].astype(np.float64), records["n"].astype(np.float64)
+    text = data.decode("ascii", errors="replace")
+    if not text.lstrip().lower().startswith("solid"):
+        raise ValueError(f"Could not import {path}: not an STL file")
+    numbers = re.findall(
+        r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", text, flags=re.IGNORECASE
+    )
+    if len(numbers) % 3:
+        raise ValueError(f"Could not import {path}: a facet without three vertices")
+    corners = np.array(numbers, dtype=np.float64).reshape(-1, 3, 3)
+    return corners, np.zeros((len(corners), 3))
+
+
 def import_stl(file_name: PathLike | str | bytes, model_unit: Unit = Unit.MM) -> Face:
     """import_stl
 
-    Extract shape from an STL file and return it as a Face reference object.
+    Extract shape from an STL file.
 
-    Note that importing with this method and creating a reference is very fast while
-    creating an editable model (with Mesher) may take minutes depending on the size
-    of the STL file.
+    The kernel fits a solid to a closed mesh, with planes, cylinders and other
+    analytic faces where it recognises them and flat triangles elsewhere; a
+    mesh that is not closed is returned as a shell of its triangles. Use
+    :class:`~build123d.mesher.Mesher` to read 3MF files as well.
 
     Args:
         file_name (Union[PathLike, str, bytes]): file path of STL file to import
@@ -327,40 +254,33 @@ def import_stl(file_name: PathLike | str | bytes, model_unit: Unit = Unit.MM) ->
         ValueError: Invalid model_unit
 
     Returns:
-        Face: STL model
+        Shape: STL model, a Solid for a closed mesh
     """
-    # Read STL file
-    reader = RWStl.ReadFile_s(fsdecode(file_name))
+    conversion_factor = {
+        Unit.MC: MC,  # MICRO
+        Unit.MM: MM,  # MILLIMETER
+        Unit.CM: CM,  # CENTIMETER
+        Unit.M: M,  # METER
+        Unit.IN: IN,  # INCH
+        Unit.FT: FT,  # FOOT
+    }
+    try:
+        scale_factor = conversion_factor[model_unit]
+    except KeyError as exc:
+        raise ValueError(
+            f"model_scale must be one of: {[unit.name for unit in Unit]}"
+        ) from exc
 
-    # Check for any required scaling
-    if model_unit == Unit.MM:
-        pass
-    else:
-        conversion_factor = {
-            Unit.MC: MC,  # MICRO
-            Unit.MM: MM,  # MILLIMETER
-            Unit.CM: CM,  # CENTIMETER
-            Unit.M: M,  # METER
-            Unit.IN: IN,  # INCH
-            Unit.FT: FT,  # FOOT
-        }
-        try:
-            scale_factor = conversion_factor[model_unit]
-        except KeyError as exc:
-            raise ValueError(
-                f"model_scale must be one of: {[unit.name for unit in Unit]}"
-            ) from exc
-        transformation = gp_Trsf()
-        transformation.SetScaleFactor(scale_factor)
-
-        for i in range(1, reader.NbNodes() + 1):
-            p = reader.Node(i)
-            p.Transform(transformation)
-            reader.SetNode(i, p)
-
-    face = TopoDS_Face()
-    BRep_Builder().MakeFace(face, reader)
-    return Face.cast(face)
+    corners, _normals = _read_stl(fsdecode(file_name))
+    if not len(corners):
+        raise ValueError(f"Could not import {fsdecode(file_name)}: no triangles")
+    positions, triangles = weld(
+        corners.reshape(-1, 3), np.arange(len(corners) * 3).reshape(-1, 3)
+    )
+    body, _how = body_from_triangles(
+        positions * scale_factor, triangles, 1e-3 * scale_factor
+    )
+    return Shape.cast(body)
 
 
 def import_svg_as_buildline_code(
@@ -474,7 +394,7 @@ def import_svg(
         svg_file,
         flip_y=flip_y,
         ignore_visibility=ignore_visibility,
-        metadata=ColorAndLabel.Label_by(label_by),
+        metadata=ColorAndLabel.label_by(label_by),
     )
 
     doc_xy = Vector(imported.viewbox.x, imported.viewbox.y)
@@ -482,18 +402,20 @@ def import_svg(
     offset = to_align_offset(doc_xy, doc_xy + doc_wh, align)
 
     for face_or_wire, color_and_label in imported:
-        if isinstance(face_or_wire, TopoDS_Wire):
+        if isinstance(face_or_wire, kernel.WIRES):
             shape = Wire(face_or_wire)
-        elif isinstance(face_or_wire, TopoDS_Face):
+            filled = False
+        elif isinstance(face_or_wire, sc.Body) and face_or_wire.kind == "sheet":
             shape = Face(face_or_wire)
+            filled = True
         else:  # should not happen
             raise ValueError(f"unexpected shape type: {type(face_or_wire).__name__}")
 
         if offset.X != 0 or offset.Y != 0:  # avoid copying if we don't need to
             shape = shape.translate(offset)
 
-        if shape.wrapped:
-            shape.color = Color(*color_and_label.color_for(shape.wrapped))
+        if not shape.is_empty:
+            shape.color = Color(*color_and_label.color_for(filled))
         shape.label = color_and_label.label
         shapes.append(shape)
 
