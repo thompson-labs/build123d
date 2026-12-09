@@ -1294,12 +1294,15 @@ class Mixin1D(Shape[TOPODS]):
         kappas = []
         tangents, curvatures = [], []
         for u in u_values:
-            tangent = self.derivative_at(u, 1)
-            curvature = self.derivative_at(u, 2)
+            tangent = self.tangent_at(u)
+            # the kernel's own curvature, exact across the knots of a spline
+            edge, parameter, _forward = _ev.locate(self.wrapped, float(u), False)
+            curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
+            curvature = Vector(*curve.curvature_at(parameter))
             tangents.append(tangent)
             curvatures.append(curvature)
             cross = tangent.cross(curvature)
-            kappa = cross.length / (tangent.length**3 + TOLERANCE)
+            kappa = curvature.length
             # signed for XY:
             sign = 1.0 if cross.Z >= 0 else -1.0
             kappas.append(sign * kappa)
@@ -1356,7 +1359,7 @@ class Mixin1D(Shape[TOPODS]):
                 point_on_curve = Vector(position)
             except Exception as exc:
                 raise ValueError("position must be a float or a point") from exc
-            where = _ev.fraction_at_point(self.wrapped, tuple(point_on_curve))
+            where = self.param_at_point(point_on_curve)
             by_length = False
         found = _ev.derivative(self.wrapped, where, by_length, order)
         if not np.any(found):
@@ -1559,6 +1562,8 @@ class Mixin1D(Shape[TOPODS]):
                     f"x_dir must be perpendicular to shape's tangent "
                     f"{tuple(Vector(*tangent))}."
                 )
+        elif frame_method == FrameMethod.CORRECTED:
+            x_axis = self._corrected_normal(distance, by_length, tangent)
         else:
             x_axis = _frame_normal(self.wrapped, distance, by_length, tangent)
         return Plane(
@@ -1566,6 +1571,59 @@ class Mixin1D(Shape[TOPODS]):
             x_dir=None if x_axis is None else Vector(*x_axis),
             z_dir=Vector(*tangent),
         ).location
+
+    def _corrected_normal(
+        self, distance: float, by_length: bool, tangent: np.ndarray
+    ) -> np.ndarray:
+        """The x direction of the corrected (rotation minimizing) frame
+
+        The frame starts as the Frenet frame where the shape starts curved,
+        else with its x direction square to the plane the shape lies in, and
+        is carried along by double reflection, so it neither twists about
+        the tangent nor flips where the curvature vanishes or a wire turns a
+        corner.
+        """
+        total = self.length
+        target = distance if by_length else distance * total
+        target = min(max(target, 0.0), total)
+
+        def frame_at(at: float) -> tuple[np.ndarray, np.ndarray]:
+            point = np.asarray(_ev.position(self.wrapped, at, True), dtype=float)
+            direction = np.asarray(_ev.derivative(self.wrapped, at, True, 1), dtype=float)
+            return point, direction / np.linalg.norm(direction)
+
+        point, along = frame_at(0.0)
+        normal = _frame_normal(self.wrapped, 0.0, True, along)
+        if normal is None:
+            plane = self.common_plane()
+            if plane is not None and abs(plane.z_dir.dot(Vector(*along))) < 1e-9:
+                axis = plane.z_dir
+                for reference in (Vector(0, 0, 1), Vector(0, -1, 0), Vector(1, 0, 0)):
+                    if abs(axis.dot(reference)) > TOLERANCE:
+                        axis = axis if axis.dot(reference) > 0 else -axis
+                        break
+                normal = np.asarray(tuple(axis), dtype=float)
+            else:
+                normal = np.asarray(
+                    tuple(Plane((0, 0, 0), z_dir=Vector(*along)).x_dir), dtype=float
+                )
+        steps = max(1, int(np.ceil(256 * target / total))) if total > 0 else 1
+        for i in range(1, steps + 1):
+            next_point, next_along = frame_at(target * i / steps)
+            v1 = next_point - point
+            c1 = float(v1 @ v1)
+            if c1 > 1e-24:
+                normal = normal - (2 / c1) * (v1 @ normal) * v1
+                reflected = along - (2 / c1) * (v1 @ along) * v1
+            else:
+                reflected = along
+            v2 = next_along - reflected
+            c2 = float(v2 @ v2)
+            if c2 > 1e-24:
+                normal = normal - (2 / c2) * (v2 @ normal) * v2
+            point, along = next_point, next_along
+        normal = normal - float(normal @ tangent) * tangent
+        return normal / np.linalg.norm(normal)
 
     def locations(
         self,
