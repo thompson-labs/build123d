@@ -245,3 +245,8 @@ __all__ += [
     "thicken",
     "transformed",
 ]
+
+# Sheets turned over
+from solidcore_py._core import reverse_sheet  # noqa: E402
+
+__all__ += ["reverse_sheet"]

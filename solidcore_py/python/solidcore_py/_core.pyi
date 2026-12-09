@@ -880,16 +880,10 @@ def boundary_distance(
     body: Body, other: Body, width: float = 1e-6
 ) -> tuple[float, float, tuple[Point, Point] | None]: ...
 def meets(body: Body, other: Body, tolerance: float = 1e-6) -> bool: ...
-# Offsets of bodies and faces; each returns a new body.
-def offset_solid(body: Body, distance: float, round: bool = False) -> Body: ...
-def offset_sheet(body: Body, distance: float) -> Body: ...
-def thicken(body: Body, thickness: float, symmetric: bool = False) -> Body: ...
-def offset_faces(body: Body, faces: Sequence[int], distance: float) -> Body: ...
-def draft(
-    body: Body,
-    faces: Sequence[int],
-    neutral_origin: Vec3,
-    neutral_normal: Vec3,
-    pull: Vec3,
-    angle: float,
-) -> Body: ...
+
+# ---- Sheets turned over ---------------------------------------------------------------------
+
+def reverse_sheet(body: Body) -> tuple[Body, list[int]]:
+    """`body`, a sheet, turned over: each face's normal the other way (its surface's u and v
+    swapped), the same edges, the placement kept. Also returns, for each record edge of `body`,
+    its index in the turned sheet. A body with a closed shell is refused."""
