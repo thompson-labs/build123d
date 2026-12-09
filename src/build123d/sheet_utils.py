@@ -65,7 +65,7 @@ from OCP.TopoDS import (
 from build123d.build_enums import GeomType, SheetSurface
 from build123d.geometry import TOLERANCE, Axis, Location, Matrix, Plane, Vector
 from build123d.topology.one_d import Edge
-from build123d.topology.shape_core import (
+from build123d.topology._occt import (
     _topods_area,
     _topods_bool_op,
     _topods_entities,

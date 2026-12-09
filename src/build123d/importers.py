@@ -95,8 +95,8 @@ from build123d.topology import (
     Solid,
     Vertex,
     Wire,
-    downcast,
 )
+from build123d.topology._occt import downcast
 
 topods_lut = {
     TopoDS_Compound: Compound,

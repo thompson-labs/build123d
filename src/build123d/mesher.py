@@ -114,7 +114,8 @@ from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shell
 from build123d.build_enums import MeshType, Unit
 from build123d.geometry import TOLERANCE, Color, Location
 from build123d.topology.composite import Compound
-from build123d.topology.shape_core import Shape, downcast
+from build123d.topology._occt import downcast
+from build123d.topology.shape_core import Shape
 from build123d.topology.three_d import Solid
 from build123d.topology.two_d import Shell
 

@@ -55,24 +55,11 @@ from __future__ import annotations
 
 import itertools
 
-from typing import ClassVar, overload, TYPE_CHECKING
+from typing import Any, ClassVar, overload, TYPE_CHECKING
 
 from collections.abc import Iterable
 
-import OCP.TopAbs as ta
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve2d
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-from OCP.BRepTools import BRepTools
-from OCP.IntTools import IntTools_FClass2d
-from OCP.TopExp import TopExp, TopExp_Explorer
-from OCP.collections import (
-    IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher,
-)
-from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Vertex, TopoDS_Edge
-from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec2d
 from build123d.geometry import (
-    TOLERANCE,
     Matrix,
     Vector,
     VectorLike,
@@ -81,15 +68,16 @@ from build123d.geometry import (
     Plane,
 )
 from build123d.build_enums import Convexity, Keep, Select, Unit
-from .kernel import list_shapes
-from .shape_core import Shape, ShapeList, downcast, find_same_topods
+from . import _kernel as kernel
+from ._kernel import Point, gap
+from .shape_core import Shape, ShapeList
 
 if TYPE_CHECKING:  # pragma: no cover
     from .one_d import Edge, Wire  # pylint: disable=R0801
     from .two_d import Face, Shell  # pylint: disable=R0801
 
 
-class Vertex(Shape[TopoDS_Vertex]):
+class Vertex(Shape):
     """A Vertex in build123d represents a zero-dimensional point in the topological
     data structure. It marks the endpoints of edges within a 3D model, defining precise
     locations in space. Vertices play a crucial role in defining the geometry of objects
@@ -106,8 +94,8 @@ class Vertex(Shape[TopoDS_Vertex]):
         """The empty Vertex; Vertex(0, 0, 0) is the origin"""
 
     @overload
-    def __init__(self, ocp_vx: TopoDS_Vertex):  # pragma: no cover
-        """Vertex from OCCT TopoDS_Vertex object"""
+    def __init__(self, ocp_vx: Point | kernel.VertexView):  # pragma: no cover
+        """Vertex from a kernel point or vertex view"""
 
     @overload
     def __init__(self, X: float, Y: float, Z: float):  # pragma: no cover
@@ -132,7 +120,9 @@ class Vertex(Shape[TopoDS_Vertex]):
             raise ValueError(f"Unexpected argument(s): {', '.join(kwargs.keys())}")
 
         if args:
-            if isinstance(args[0], TopoDS_Vertex):
+            if isinstance(args[0], (Point, kernel.VertexView)) or type(
+                args[0]
+            ).__module__.startswith("OCP"):
                 ocp_vx = args[0]
             elif isinstance(args[0], Iterable):
                 v = args[0]
@@ -142,12 +132,7 @@ class Vertex(Shape[TopoDS_Vertex]):
         if v is not None:
             x, y, z = itertools.islice(itertools.chain(v, [0, 0, 0]), 3)
 
-        ocp_vx = (
-            downcast(BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, z)).Vertex())
-            if ocp_vx is None
-            else ocp_vx
-        )
-
+        ocp_vx = Point(x, y, z) if ocp_vx is None else ocp_vx
         super().__init__(ocp_vx)
 
     # ---- Properties ----
@@ -194,137 +179,25 @@ class Vertex(Shape[TopoDS_Vertex]):
                 cannot be classified - a seam vertex has no single corner in
                 its face's parameters, for instance
         """
-        face = self._owning_face()
-        if face is None:
-            face = self._only_face()
-        if face is not None:
-            return self._corner_convexity(face)
-        return self._crease_convexity()
-
-    def _owning_face(self) -> TopoDS_Face | None:
-        """The innermost face this vertex was selected through, if any."""
         for step in reversed(self.topo_path):
-            if not step.is_empty and step.wrapped.ShapeType() == ta.TopAbs_FACE:
-                return TopoDS.Face(step.wrapped)
-        return None
-
-    def _only_face(self) -> TopoDS_Face | None:
-        """The one face of a sketch-like parent that holds this vertex.
-
-        A shape with no solid or shell in it, a sketch or a lone face, has no
-        creases to classify by, so its vertices are corners of its faces. None
-        where the parent has solids or shells, or no face holds the vertex.
-
-        Raises:
-            ValueError: the vertex is a corner of more than one face
-        """
-        parent = self.topo_parent
-        if parent is None or parent.is_empty or parent.solids() or parent.shells():
-            return None
-        holding = []
-        explorer = TopExp_Explorer(parent.wrapped, ta.TopAbs_FACE)
-        while explorer.More():
-            face = TopoDS.Face(explorer.Current())
-            vertices = TopExp_Explorer(face, ta.TopAbs_VERTEX)
-            while vertices.More():
-                if vertices.Current().IsSame(self.wrapped):
-                    holding.append(face)
-                    break
-                vertices.Next()
-            explorer.Next()
-        if len(holding) > 1:
-            raise ValueError(
-                f"this vertex is a corner of {len(holding)} faces of the "
-                f"{type(parent).__name__} it was selected from, and classifies "
-                "differently in each - select it through the face meant"
-            )
-        return holding[0] if holding else None
-
-    def _face_tangents(self, face: TopoDS_Face) -> list[tuple[float, float]]:
-        """Unit directions leading away from this vertex in the face's uv.
-
-        The boundary is followed in parameter space rather than in three
-        dimensions so that a corner on a curved face reads the same as one on
-        a flat face.
-        """
-        here = BRep_Tool.Parameters_s(self.wrapped, face)
-        seen: list[TopoDS_Edge] = []
-        directions: list[tuple[float, float]] = []
-        explorer = TopExp_Explorer(face, ta.TopAbs_EDGE)
-        while explorer.More():
-            edge = TopoDS.Edge(explorer.Current())
-            explorer.Next()
-            if any(edge.IsSame(other) for other in seen):
-                continue  # a seam edge is met once per side
-            seen.append(edge)
-            curve = BRepAdaptor_Curve2d(edge, face)
-            for param, sign in (
-                (curve.FirstParameter(), 1.0),
-                (curve.LastParameter(), -1.0),
-            ):
-                end = curve.Value(param)
-                if (end.X() - here.X()) ** 2 + (end.Y() - here.Y()) ** 2 > TOLERANCE:
-                    continue
-                point, tangent = gp_Pnt2d(), gp_Vec2d()
-                curve.D1(param, point, tangent)
-                length = (tangent.X() ** 2 + tangent.Y() ** 2) ** 0.5
-                if length > 0:
-                    directions.append(
-                        (sign * tangent.X() / length, sign * tangent.Y() / length)
-                    )
-        return directions
-
-    def _corner_convexity(self, face: TopoDS_Face) -> Convexity:
-        """Which way the face's boundary turns at this corner.
-
-        The two edges leaving the vertex bound a wedge of less than half a
-        turn, and their bisector points into it. Material there and the corner
-        is convex; material on the other side and it is concave.
-        """
-        directions = self._face_tangents(face)
-        if len(directions) != 2:
-            raise ValueError(
-                f"{len(directions)} edge end(s) meet this vertex on the face, "
-                "expected 2 - a corner is where exactly two of them do"
-            )
-        (first_u, first_v), (second_u, second_v) = directions
-        bisector = (first_u + second_u, first_v + second_v)
-        span = (bisector[0] ** 2 + bisector[1] ** 2) ** 0.5
-        if span < TOLERANCE:
-            return Convexity.SMOOTH  # the boundary runs straight through
-
-        u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(face)
-        step = 1e-4 * ((u_max - u_min) ** 2 + (v_max - v_min) ** 2) ** 0.5 / span
-        here = BRep_Tool.Parameters_s(self.wrapped, face)
-        probe = gp_Pnt2d(here.X() + bisector[0] * step, here.Y() + bisector[1] * step)
-        inside = IntTools_FClass2d(face, TOLERANCE).Perform(probe) == ta.TopAbs_IN
-        return Convexity.CONVEX if inside else Convexity.CONCAVE
-
-    def _crease_convexity(self) -> Convexity:
-        """Classify by the creases meeting at this vertex of a solid or shell."""
+            if not step.is_empty and step.shape_type == "Face":
+                raise gap(
+                    "convexity", "the convexity of a vertex at a corner of a face"
+                )
         parent = self.topo_parent
         if parent is None or parent.is_empty:
             raise ValueError(
                 "this vertex was not selected from a shape, so there is nothing "
                 "to classify it against - take it from a face or solid"
             )
-        vertex_edge_map = (
-            IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-        )
-        TopExp.MapShapesAndAncestors_s(
-            parent.wrapped, ta.TopAbs_VERTEX, ta.TopAbs_EDGE, vertex_edge_map
-        )
-        own = find_same_topods(
-            self.wrapped,
-            (vertex_edge_map.FindKey(i + 1) for i in range(vertex_edge_map.Extent())),
-        )
-        if own is None:
+        if not (parent.solids() or parent.shells()):
+            raise gap("convexity", "the convexity of a vertex at a corner of a face")
+        if not isinstance(self.wrapped, kernel.VertexView):
             raise ValueError("this vertex is not part of its topo_parent")
-
         kinds: set[Convexity] = set()
-        for topods_edge in list_shapes(vertex_edge_map.FindFromKey(own)):
-            edge = Shape.cast(topods_edge)
-            edge.topo_path = self.topo_path
+        for value in self.wrapped.edges():
+            edge = Shape.cast(value)
+            edge.topo_parent = parent
             kinds.add(edge.convexity)
         turning = kinds - {Convexity.SMOOTH}
         if not turning:
@@ -334,25 +207,25 @@ class Vertex(Shape[TopoDS_Vertex]):
         return Convexity.SADDLE
 
     @property
-    def _point(self) -> gp_Pnt:
-        """The kernel point, including the current Location"""
+    def _point(self) -> tuple[float, float, float]:
+        """The point, including the current Location"""
         self._needs_geometry("position")
-        return BRep_Tool.Pnt_s(self.wrapped)
+        return self.wrapped.point
 
     @property
     def X(self) -> float:
         """The X coordinate of this Vertex, including its current Location."""
-        return self._point.X()
+        return self._point[0]
 
     @property
     def Y(self) -> float:
         """The Y coordinate of this Vertex, including its current Location."""
-        return self._point.Y()
+        return self._point[1]
 
     @property
     def Z(self) -> float:
         """The Z coordinate of this Vertex, including its current Location."""
-        return self._point.Z()
+        return self._point[2]
 
     # ---- Class Methods ----
 
@@ -523,34 +396,18 @@ class Vertex(Shape[TopoDS_Vertex]):
         return self._select(found, select)  # Vertex is an iterable
 
 
-def topo_explore_common_vertex(
-    edge1: Edge | TopoDS_Edge, edge2: Edge | TopoDS_Edge
-) -> Vertex:
+def topo_explore_common_vertex(edge1: Edge | Any, edge2: Edge | Any) -> Vertex:
     """Given two edges, find the common vertex; the empty Vertex if there is none"""
-    topods_edge1 = edge1 if isinstance(edge1, TopoDS_Edge) else edge1.wrapped
-    topods_edge2 = edge2 if isinstance(edge2, TopoDS_Edge) else edge2.wrapped
-
-    # Explore vertices of the first edge
-    vert_exp = TopExp_Explorer(topods_edge1, ta.TopAbs_VERTEX)
-    while vert_exp.More():
-        vertex1 = vert_exp.Current()
-
-        # Explore vertices of the second edge
-        explorer2 = TopExp_Explorer(topods_edge2, ta.TopAbs_VERTEX)
-        while explorer2.More():
-            vertex2 = explorer2.Current()
-
-            # Check if the vertices are the same
-            if vertex1.IsSame(vertex2):
-                return Vertex(TopoDS.Vertex(vertex1))  # Common vertex found
-
-            explorer2.Next()
-        vert_exp.Next()
-
+    value1 = edge1.wrapped if isinstance(edge1, Shape) else edge1
+    value2 = edge2.wrapped if isinstance(edge2, Shape) else edge2
+    for vertex1 in kernel.entities(value1, "Vertex"):
+        for vertex2 in kernel.entities(value2, "Vertex"):
+            if kernel.same(vertex1, vertex2):
+                return Vertex(vertex1)  # Common vertex found
     return Vertex()  # No common vertex found
 
 
-Shape.register_shape_constructor(ta.TopAbs_VERTEX, Vertex)
+Shape.register_shape_constructor("Vertex", Vertex)
 Shape.register_geometry_constructor(Vector, Vertex)
 Shape.register_geometry_constructor(
     Location, lambda location: Vertex(location.position)

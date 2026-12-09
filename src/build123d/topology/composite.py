@@ -58,34 +58,11 @@ import copy
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import combinations
 from os import PathLike, fspath
-from typing import ClassVar
+from typing import Any, ClassVar
 from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial
 
-import OCP.TopAbs as ta
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
-from OCP.Font import Font_SystemFont
-from OCP.gp import gp_Ax3
-from OCP.Graphic3d import (
-    Graphic3d_HTA_LEFT,
-    Graphic3d_HTA_CENTER,
-    Graphic3d_HTA_RIGHT,
-    Graphic3d_VTA_BOTTOM,
-    Graphic3d_VTA_CENTER,
-    Graphic3d_VTA_TOP,
-    Graphic3d_VTA_TOPFIRSTLINE,
-)
-from OCP.GProp import GProp_GProps
-from OCP.NCollection import NCollection_String
-from OCP.StdPrs import StdPrs_BRepTextBuilder as Font_BRepTextBuilder, StdPrs_BRepFont
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopoDS import (
-    TopoDS,
-    TopoDS_Builder,
-    TopoDS_Compound,
-    TopoDS_Iterator,
-)
 from anytree import PreOrderIter
 from build123d.build_enums import Align, CenterOf, FontStyle, Select, TextAlign, Unit
 from build123d.geometry import (
@@ -101,27 +78,24 @@ from build123d.geometry import (
 from build123d.text import FONT_ASPECT, FontManager
 
 from .one_d import Edge, Wire, Mixin1D, DrawingViewOutput
-from .history import ShapeHistory
+from . import _kernel as kernel
+from ._kernel import Group, gap
 from .shape_core import (
     Shape,
     ShapeList,
     Joint,
     JointDict,
-    downcast,
-    topods_dim,
-    _make_topods_compound_from_shapes,
+    _children_of,
+    _mass_properties,
+    _matrix_of,
 )
 from .three_d import Mixin3D, Solid
 from .two_d import Face, Shell
-from .utils import (
-    _extrude_topods_shape,
-    tuplify,
-    unwrapped_shapetype,
-)
+from .utils import tuplify
 from .zero_d import Vertex
 
 
-class Compound(Mixin3D[TopoDS_Compound]):
+class Compound(Mixin3D[Group]):
     """A Compound in build123d is a topological entity representing a collection of
     geometric shapes grouped together within a single structure. It serves as a
     container for organizing diverse shapes like edges, faces, or solids. This
@@ -138,7 +112,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
 
     def __init__(
         self,
-        obj: TopoDS_Compound | Iterable[Shape] | None = None,
+        obj: Group | Iterable[Shape] | None = None,
         label: str = "",
         color: Color | None = None,
         material: FinishedMaterial | None = None,
@@ -149,7 +123,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         """Build a Compound from Shapes
 
         Args:
-            obj (TopoDS_Compound | Iterable[Shape], optional): OCCT Compound or shapes
+            obj (Group | Iterable[Shape], optional): a compound value or shapes
             label (str, optional): Defaults to ''.
             color (Color, optional): Defaults to None.
             material (str, optional): tag for external tools. Defaults to ''.
@@ -157,13 +131,16 @@ class Compound(Mixin3D[TopoDS_Compound]):
             parent (Compound, optional): assembly parent. Defaults to None.
             children (Sequence[Shape], optional): assembly children. Defaults to None.
         """
-        topods_compound: TopoDS_Compound | None
-        if isinstance(obj, Iterable):
+        topods_compound: Group | None
+        if isinstance(obj, Iterable) and not isinstance(obj, kernel.Chain):
             # empty shapes add nothing, so a compound of only those is empty
-            topods_compound = _make_topods_compound_from_shapes(
-                [s.wrapped for s in obj if not s.is_empty]
-            )
+            topods_compound = Group(s.wrapped for s in obj if not s.is_empty)
+        elif obj is None or isinstance(obj, Group):
+            topods_compound = obj
+        elif isinstance(obj, kernel.Body) and obj.kind == "empty":
+            topods_compound = None
         else:
+            # a single value is wrapped as it is, as a Part may hold one Solid
             topods_compound = obj
 
         super().__init__(
@@ -181,7 +158,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
     @property
     def _dim(self) -> int | None:
         """The dimension of the shapes within the Compound - None if inconsistent"""
-        return topods_dim(self.wrapped)
+        return kernel.dimension(self.wrapped)
 
     @property
     def volume(self) -> float:
@@ -227,14 +204,14 @@ class Compound(Mixin3D[TopoDS_Compound]):
         Returns:
             Edge: extruded shape
         """
-        return Compound(TopoDS.Compound(_extrude_topods_shape(obj.wrapped, direction)))
+        raise gap("extrude", "extruding a shell")
 
     @staticmethod
     def resolve_font(
         font: str = "Arial",
         font_path: PathLike[str] | str | None = None,
         font_style: FontStyle = FontStyle.REGULAR,
-    ) -> tuple[str, str, Font_SystemFont]:
+    ) -> tuple[str, str, Any]:
         """Resolve a requested font to its name, path, and system font.
 
         Args:
@@ -248,22 +225,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
             tuple[str, str, Font_SystemFont]: resolved font name, resolved font
                 path, and OpenCascade system font
         """
-        requested_path = fspath(font_path) if font_path is not None else None
-        manager = FontManager()
-
-        if requested_path and manager.check_font(requested_path):  # pragma: no cover
-            face_names = manager.register_font(requested_path, True, False)
-            selected_name = font if font in face_names else face_names[0]
-        else:
-            selected_name = font
-
-        system_font = manager.find_font(selected_name, font_style)
-        aspect = FONT_ASPECT[font_style]
-        return (
-            system_font.FontName().ToCString(),
-            system_font.FontPath(aspect).ToCString(),
-            system_font,
-        )
+        raise gap("text", "resolving a font")
 
     @classmethod
     def make_text(
@@ -315,133 +277,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
             )
 
         """
-        # text placement genuinely has this many independent knobs, and users
-        # keep asking for more rather than fewer
-        # pylint: disable=too-many-arguments, too-many-positional-arguments
-
-        def position_glyph(glyph: Shape, path: Edge | Wire, position: float) -> Shape:
-            """Reposition a glyph shape on provided path
-
-            Local coordinates are used to calculate the position of the shape
-            relative to the path. Global coordinates to position the shape.
-            """
-
-            bbox = glyph.bounding_box()
-            face_bottom_center = Vector((bbox.min.X + bbox.max.X) / 2, 0, 0)
-            relative_position_on_wire = position + face_bottom_center.X / path.length
-            wire_tangent = path.tangent_at(relative_position_on_wire)
-            wire_angle = Vector(1, 0, 0).get_signed_angle(wire_tangent)
-            wire_position = path.position_at(relative_position_on_wire)
-
-            return glyph.translate(wire_position - face_bottom_center).rotate(
-                Axis(wire_position, (0, 0, 1)),
-                -wire_angle,
-            )
-
-        resolved_font, resolved_font_path, system_font = cls.resolve_font(
-            font, font_path, font_style
-        )
-
-        # Validate TextAlign parameters
-        if text_align[0] not in [TextAlign.LEFT, TextAlign.CENTER, TextAlign.RIGHT]:
-            raise ValueError(
-                "Horizontal TextAlign must be LEFT, CENTER, or RIGHT. "
-                f"Got {text_align[0]}"
-            )
-
-        if text_align[1] not in [
-            TextAlign.BOTTOM,
-            TextAlign.CENTER,
-            TextAlign.TOP,
-            TextAlign.TOPFIRSTLINE,
-        ]:
-            raise ValueError(
-                "Vertical TextAlign must be BOTTOM, CENTER, TOP, or TOPFIRSTLINE. "
-                f"Got {text_align[1]}"
-            )
-
-        horiz_align = {
-            TextAlign.LEFT: Graphic3d_HTA_LEFT,
-            TextAlign.CENTER: Graphic3d_HTA_CENTER,
-            TextAlign.RIGHT: Graphic3d_HTA_RIGHT,
-        }[text_align[0]]
-
-        vert_align = {
-            TextAlign.BOTTOM: Graphic3d_VTA_BOTTOM,
-            TextAlign.CENTER: Graphic3d_VTA_CENTER,
-            TextAlign.TOP: Graphic3d_VTA_TOP,
-            TextAlign.TOPFIRSTLINE: Graphic3d_VTA_TOPFIRSTLINE,
-        }[text_align[1]]
-
-        logger.info(
-            "Creating text with font %s located at %s",
-            resolved_font,
-            resolved_font_path,
-        )
-
-        # Write text to shape
-        builder = Font_BRepTextBuilder()
-        brep_font = StdPrs_BRepFont(
-            NCollection_String(system_font.FontName().ToCString()),
-            FONT_ASPECT[font_style],
-            float(font_size),
-        )
-
-        if system_font.IsSingleStrokeFont():
-            brep_font.SetCompositeCurveMode(False)
-
-        text_flat = Compound(
-            TopoDS.Compound(
-                builder.Perform(
-                    brep_font,
-                    NCollection_String(txt),
-                    gp_Ax3(),
-                    horiz_align,
-                    vert_align,
-                )
-            )
-        )
-
-        # Align the text from the bounding box
-        align_text = tuplify(align, 2)
-        text_flat = text_flat.translate(
-            Vector(*text_flat.bounding_box().to_align_offset(align_text))
-        )
-
-        # Place text on path
-        if text_path:
-            glyphs = text_flat.get_top_level_shapes()
-            text_flat = Compound(
-                [position_glyph(g, text_path, position_on_path) for g in glyphs]
-            )
-
-        def _make_face(edges: Iterable[Edge]) -> Face:
-            face = Face(Wire.combine(edges)[0])
-            if face.normal_at().Z < 0:  # flip up-side-down faces
-                face = -face  # pylint: disable=E1130
-            return face
-
-        # Outline single line text
-        # offset_2d distance is radius, treat single_line_width as diameter/overall height
-        if system_font.IsSingleStrokeFont() and single_line_width > 0:
-            outline = [e.offset_2d(single_line_width / 2) for e in text_flat.edges()]
-            outline = [_make_face(o.edges()) for o in outline]
-            # The outlines of neighbouring strokes overlap. They are fused without
-            # the fuzzy tolerance that Compound's + applies, as with it the kernel
-            # leaves some of them overlapping instead of merging them.
-            if len(outline) > 1:
-                merged = outline[0].fuse(*outline[1:])
-                text_flat = Compound(merged.get_top_level_shapes())
-            else:
-                text_flat = Compound(outline)
-            if any([not f.is_valid for f in text_flat.get_top_level_shapes()]):
-                raise ValueError(
-                    "single_line_width "
-                    f"({single_line_width}) is too large for the text and "
-                    "produces invalid faces. Try a smaller width"
-                )
-
-        return text_flat
+        raise gap("text", "text")
 
     @classmethod
     def make_triad(cls, axes_scale: float) -> Compound:
@@ -510,7 +346,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
             curve = Curve() if self.is_empty else Curve(self.wrapped)
             sum1d = curve + other
             if isinstance(sum1d, Edge):
-                result1d = Curve([sum1d])._made_by(ShapeHistory.of(sum1d))
+                result1d = Curve([sum1d])
             else:
                 result1d = sum1d
             self.copy_attributes_to(result1d, ["wrapped", "_NodeMixin__children"])
@@ -523,7 +359,6 @@ class Compound(Mixin3D[TopoDS_Compound]):
         if not summands:
             return self._with_joints(joints) if joints else self
 
-        brought = summands
         summands = ShapeList(
             s for s in self.get_top_level_shapes() + summands if s is not None
         )
@@ -531,17 +366,8 @@ class Compound(Mixin3D[TopoDS_Compound]):
         if len(summands) <= 1:
             result: Shape = Shape.make_composite(summands[0:1], self._dim)
         else:
-            fuse_op = BRepAlgoAPI_Fuse()
-            fuse_op.SetFuzzyValue(TOLERANCE)
             self.copy_attributes_to(summands[0], ["wrapped", "_NodeMixin__children"])
-            result = self._bool_op(summands[:1], summands[1:], fuse_op)
-            # the fuse ran self's first piece against all the rest; for the
-            # record, everything of self was there before and `other` was brought in
-            if result._history is not None:
-                result._history.with_inputs(
-                    (s.wrapped for s in self.get_top_level_shapes()),
-                    (s.wrapped for s in brought),
-                )
+            result = self._bool_op(summands[:1], summands[1:], "fuse")
             if not isinstance(result, Compound):
                 result = Shape.make_composite([result], self._dim)
 
@@ -563,7 +389,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         Check if empty.
         """
 
-        return not self.is_empty and TopoDS_Iterator(self.wrapped).More()
+        return not self.is_empty
 
     def __iter__(self) -> Iterator[Shape]:
         """
@@ -571,11 +397,15 @@ class Compound(Mixin3D[TopoDS_Compound]):
 
         """
 
-        iterator = TopoDS_Iterator(self.wrapped)
-
-        while iterator.More():
-            yield Compound.cast(iterator.Value())
-            iterator.Next()
+        if self.is_empty:
+            return
+        if isinstance(self.wrapped, Group):
+            for value in self.wrapped.placed_items():
+                yield Compound.cast(value)
+        else:
+            # a bare value: its direct sub-shapes
+            for value in _children_of(self.wrapped):
+                yield Compound.cast(value)
 
     def __len__(self) -> int:
         """Return the number of subshapes"""
@@ -624,13 +454,20 @@ class Compound(Mixin3D[TopoDS_Compound]):
         if center_of == CenterOf.GEOMETRY:
             raise ValueError("Center of GEOMETRY is not supported for this object")
         if center_of == CenterOf.MASS:
-            properties = GProp_GProps()
-            calc_function = Shape.shape_properties_LUT[unwrapped_shapetype(self)]
-            if calc_function:
-                calc_function(self.wrapped, properties)
-                middle = Vector(properties.CentreOfMass())
+            # by the dimension of what the compound holds, as for one shape
+            single = kernel.unwrap(self.wrapped)
+            if isinstance(single, Group):
+                values = kernel.top_level(single)
+                dims = {kernel.dimension(v) for v in values}
+                top = max(d for d in dims if d is not None)
+                if top == 3:
+                    middle = Vector(*_mass_properties(single)["center"])
+                else:
+                    middle = Shape.combined_center(
+                        Shape.cast(v) for v in values if kernel.dimension(v) == top
+                    )
             else:
-                raise NotImplementedError
+                middle = Vector(*_mass_properties(single)["center"])
         else:  # center_of == CenterOf.BOUNDING_BOX:
             middle = self.bounding_box().center()
         return middle
@@ -649,10 +486,10 @@ class Compound(Mixin3D[TopoDS_Compound]):
         if self.is_empty:
             return ShapeList()
         sub_compounds: list[Compound] = []
-        if isinstance(self.wrapped, TopoDS_Compound):
+        if isinstance(self.wrapped, Group):
             # pylint: disable=not-an-iterable
             for member in self:
-                if isinstance(member.wrapped, TopoDS_Compound):
+                if isinstance(member.wrapped, Group):
                     sub_compounds.extend(member.compounds())
             sub_compounds.append(self)
         return ShapeList(sub_compounds)
@@ -681,7 +518,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         # moved() would deep-copy the whole assembly for every part.
         children: list[Shape] = self._parts()
         placed: list[Shape] = [
-            Shape.cast(part.wrapped.Located(part.global_location.wrapped))
+            Shape.cast(kernel.located(part.wrapped, _matrix_of(part.global_location)))
             for part in children
         ]
         if include_parent:
@@ -742,24 +579,19 @@ class Compound(Mixin3D[TopoDS_Compound]):
         """
 
         type_map = {
-            Vertex: TopAbs_ShapeEnum.TopAbs_VERTEX,
-            Edge: TopAbs_ShapeEnum.TopAbs_EDGE,
-            Face: TopAbs_ShapeEnum.TopAbs_FACE,
-            Shell: TopAbs_ShapeEnum.TopAbs_SHELL,
-            Solid: TopAbs_ShapeEnum.TopAbs_SOLID,
-            Wire: TopAbs_ShapeEnum.TopAbs_WIRE,
-            Compound: TopAbs_ShapeEnum.TopAbs_COMPOUND,
+            Vertex: "Vertex",
+            Edge: "Edge",
+            Face: "Face",
+            Shell: "Shell",
+            Solid: "Solid",
+            Wire: "Wire",
+            Compound: "Compound",
         }
         results = []
         for comp in self.compounds():
-            iterator = TopoDS_Iterator()
-            iterator.Initialize(comp.wrapped)
-            while iterator.More():
-                child = iterator.Value()
-                if child.ShapeType() == type_map[obj_type]:
-                    results.append(obj_type(downcast(child)))  # type: ignore
-                iterator.Next()
-
+            for child in comp.wrapped.placed_items():
+                if kernel.kind_of(child) == type_map[obj_type]:
+                    results.append(obj_type(child))  # type: ignore
         return results
 
     def _global_elements(self) -> list[Shape]:
@@ -802,7 +634,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         elements: list[Shape] = []
         for child in self.children:
             placed = copy.deepcopy(child, dict(outside))
-            placed.wrapped = downcast(child.wrapped.Moved(base.wrapped))
+            placed.wrapped = kernel.moved(child.wrapped, _matrix_of(base))
             elements.append(placed)
         return elements
 
@@ -990,9 +822,10 @@ class Compound(Mixin3D[TopoDS_Compound]):
         # through this hierarchy, though it does for a direct Shape subclass
         # pylint: disable=attribute-defined-outside-init
         # pylint: disable=access-member-before-definition
-        compound = _make_topods_compound_from_shapes([c.wrapped for c in self.children])
-        compound.Location(self._wrapped.Location())
-        self._wrapped = compound
+        self._wrapped = Group(
+            (c.wrapped for c in self.children if not c.is_empty),
+            kernel.placement_of(self._wrapped),
+        )
 
     def _post_attach(self, parent: Compound):
         """Method call after attaching to `parent`."""
@@ -1041,8 +874,10 @@ class Compound(Mixin3D[TopoDS_Compound]):
         Args:
           shape: Shape:
         """
-        comp_builder = TopoDS_Builder()
-        comp_builder.Remove(self.wrapped, shape.wrapped)
+        self._wrapped = Group(
+            (v for v in self.wrapped.items if not kernel.same(v, shape.wrapped)),
+            self.wrapped.placement,
+        )
         return self
 
 
@@ -1121,5 +956,4 @@ Shape.register_composite_factory(2, Sketch)
 Shape.register_composite_factory(3, Part)
 
 
-Shape.register_shape_constructor(ta.TopAbs_COMPOUND, Compound)
-Shape.register_shape_constructor(ta.TopAbs_COMPSOLID, Compound)
+Shape.register_shape_constructor("Compound", Compound)

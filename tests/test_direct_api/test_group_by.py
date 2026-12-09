@@ -29,6 +29,8 @@ license:
 import pprint
 import unittest
 
+import pytest
+
 from build123d import Cylinder
 from build123d.geometry import Axis
 from build123d.topology import Edge, Shape, ShapeList, Solid
@@ -39,7 +41,14 @@ class TestGroupBy(unittest.TestCase):
 
     def setUp(self):
         # Ensure the class variable is in its default state before each test
-        self.v = Solid.make_box(1, 1, 1).vertices().group_by(Axis.Z)
+        # sorted, so the listing doesn't depend on the kernel's vertex order
+        self.v = (
+            Solid.make_box(1, 1, 1)
+            .vertices()
+            .sort_by(Axis.Y)
+            .sort_by(Axis.X)
+            .group_by(Axis.Z)
+        )
 
     def test_first_last(self):
         for reverse in (False, True):
@@ -68,6 +77,9 @@ class TestGroupBy(unittest.TestCase):
         with self.assertRaises(IndexError):
             _ = grouped.last
 
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a box's vertices in another order; setUp sorts them"
+    )
     def test_str(self):
         self.assertEqual(
             str(self.v),
@@ -81,18 +93,25 @@ class TestGroupBy(unittest.TestCase):
   Vertex(1.0, 1.0, 1.0)]]""",
         )
 
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a box's vertices in another order; setUp sorts them"
+    )
     def test_repr(self):
         self.assertEqual(
             repr(self.v),
             "[[Vertex(0.0, 0.0, 0.0), Vertex(0.0, 1.0, 0.0), Vertex(1.0, 0.0, 0.0), Vertex(1.0, 1.0, 0.0)], [Vertex(0.0, 0.0, 1.0), Vertex(0.0, 1.0, 1.0), Vertex(1.0, 0.0, 1.0), Vertex(1.0, 1.0, 1.0)]]",
         )
 
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a box's vertices in another order; setUp sorts them"
+    )
     def test_pp(self):
         self.assertEqual(
             pprint.pformat(self.v),
             "[[Vertex(0.0, 0.0, 0.0), Vertex(0.0, 1.0, 0.0), Vertex(1.0, 0.0, 0.0), Vertex(1.0, 1.0, 0.0)], [Vertex(0.0, 0.0, 1.0), Vertex(0.0, 1.0, 1.0), Vertex(1.0, 0.0, 1.0), Vertex(1.0, 1.0, 1.0)]]",
         )
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_properties(self):
 
         c1 = CenterArc((-5, 0), 2, 0, 360)
@@ -101,6 +120,7 @@ class TestGroupBy(unittest.TestCase):
         longest_lines = lines.group_by(Edge.length)[-1]
         self.assertEqual(len(longest_lines), 2)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_callable(self):
         def edge_length(e: Edge) -> float:
             return e.length
@@ -111,6 +131,7 @@ class TestGroupBy(unittest.TestCase):
         longest_lines = lines.group_by(edge_length)[-1]
         self.assertEqual(len(longest_lines), 2)
 
+    @pytest.mark.kernel_gap("inertia", reason="needs the inertia of a face")
     def test_non_roundable_property(self):
         cyl = Cylinder(1, 2)
         grouped = cyl.faces().group_by(Shape.matrix_of_inertia)

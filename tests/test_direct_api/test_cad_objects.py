@@ -26,6 +26,7 @@ license:
 
 """
 
+import pytest
 import math
 import unittest
 
@@ -45,16 +46,19 @@ class TestCadObjects(unittest.TestCase):
         ellipse = gp_Elips(gp_Ax2(gp_Pnt(1, 2, 3), gp.DZ_s()), 4.0, 2.0)
         return Edge.cast(BRepBuilderAPI_MakeEdge(ellipse).Edge())
 
+    @pytest.mark.occt_only(reason="casts an edge made by OCP")
     def test_edge_wrapper_center(self):
         e = self._make_circle()
 
         self.assertAlmostEqual(e.center(CenterOf.MASS), (1.0, 2.0, 3.0), 3)
 
+    @pytest.mark.occt_only(reason="casts an edge made by OCP")
     def test_edge_wrapper_ellipse_center(self):
         e = self._make_ellipse()
         w = Wire([e])
         self.assertAlmostEqual(Face(w).center(), (1.0, 2.0, 3.0), 3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_edge_wrapper_make_circle(self):
         halfCircleEdge = Edge.make_circle(radius=10, start_angle=0, end_angle=180)
 
@@ -62,6 +66,7 @@ class TestCadObjects(unittest.TestCase):
         self.assertAlmostEqual(halfCircleEdge.start_point(), (10.0, 0.0, 0.0), 3)
         self.assertAlmostEqual(halfCircleEdge.end_point(), (-10.0, 0.0, 0.0), 3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_tangent_arc")
     def test_edge_wrapper_make_tangent_arc(self):
         tangent_arc = Edge.make_tangent_arc(
             Vector(1, 1),  # starts at 1, 1
@@ -74,6 +79,7 @@ class TestCadObjects(unittest.TestCase):
         self.assertAlmostEqual(tangent_arc.tangent_at(0.5), (1, 0, 0), 3)
         self.assertAlmostEqual(tangent_arc.tangent_at(1), (0, -1, 0), 3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_ellipse")
     def test_edge_wrapper_make_ellipse1(self):
         # Check x_radius > y_radius
         x_radius, y_radius = 20, 10
@@ -99,6 +105,7 @@ class TestCadObjects(unittest.TestCase):
         self.assertAlmostEqual(arcEllipseEdge.start_point(), start, 3)
         self.assertAlmostEqual(arcEllipseEdge.end_point(), end, 3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_ellipse")
     def test_edge_wrapper_make_ellipse2(self):
         # Check x_radius < y_radius
         x_radius, y_radius = 10, 20
@@ -124,6 +131,7 @@ class TestCadObjects(unittest.TestCase):
         self.assertAlmostEqual(arcEllipseEdge.start_point(), start, 3)
         self.assertAlmostEqual(arcEllipseEdge.end_point(), end, 3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_ellipse")
     def test_edge_wrapper_make_circle_with_ellipse(self):
         # Check x_radius == y_radius
         x_radius, y_radius = 20, 20
@@ -149,6 +157,7 @@ class TestCadObjects(unittest.TestCase):
         self.assertAlmostEqual(arcEllipseEdge.start_point(), start, 3)
         self.assertAlmostEqual(arcEllipseEdge.end_point(), end, 3)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face_wrapper_make_rect(self):
         mplane = Face.make_rect(10, 10)
 
@@ -181,16 +190,19 @@ class TestCadObjects(unittest.TestCase):
     #     self.assertEqual(4, len(s.val().solids()))
     #     np.testing.assert_allclose((0.0, 0.0, 0.25), s.val().center, 1e-3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_translate(self):
         e = Edge.make_circle(2, Plane((1, 2, 3)))
         e2 = e.translate(Vector(0, 0, 1))
 
         self.assertAlmostEqual(e2.center(CenterOf.MASS), (1.0, 2.0, 4.0), 3)
 
+    @pytest.mark.occt_only(reason="casts an edge made by OCP")
     def test_vertices(self):
         e = Edge.cast(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(1, 1, 0)).Edge())
         self.assertEqual(2, len(e.vertices()))
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_edge_wrapper_radius(self):
         # get a radius from a simple circle
         e0 = Edge.make_circle(2.4)

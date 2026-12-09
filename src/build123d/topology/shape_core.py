@@ -70,73 +70,8 @@ from typing import cast as tcast
 from typing import overload
 
 import numpy as np
-import OCP.GeomAbs as ga
-import OCP.TopAbs as ta
 from anytree import NodeMixin, RenderTree
 from IPython.lib.pretty import RepresentationPrinter, pretty
-from OCP.Bnd import Bnd_OBB
-from OCP.BOPAlgo import BOPAlgo_GlueEnum
-from OCP.BRep import BRep_TEdge, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.GCPnts import GCPnts_AbscissaPoint
-from OCP.GeomAdaptor import GeomAdaptor_Curve
-from OCP.BRepAlgoAPI import (
-    BRepAlgoAPI_BooleanOperation,
-    BRepAlgoAPI_Common,
-    BRepAlgoAPI_Cut,
-    BRepAlgoAPI_Fuse,
-    BRepAlgoAPI_Section,
-    BRepAlgoAPI_Splitter,
-)
-from OCP.BRepBuilderAPI import (
-    BRepBuilderAPI_Copy,
-    BRepBuilderAPI_GTransform,
-    BRepBuilderAPI_MakeFace,
-    BRepBuilderAPI_MakeVertex,
-    BRepBuilderAPI_RightCorner,
-    BRepBuilderAPI_RoundCorner,
-    BRepBuilderAPI_Sewing,
-    BRepBuilderAPI_Transform,
-    BRepBuilderAPI_Transformed,
-)
-from OCP.BRepCheck import BRepCheck_Analyzer
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.BRepGProp import BRepGProp, BRepGProp_Face
-from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeHalfSpace
-from OCP.BRepTools import BRepTools
-from OCP.gce import gce_MakeLin
-from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-from OCP.GeomLib import GeomLib_IsPlanarSurface
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_TrsfForm, gp_Vec, gp_XYZ
-from OCP.GProp import GProp_GProps
-from OCP.ShapeAnalysis import ShapeAnalysis_Curve, ShapeAnalysis_Shell
-from OCP.ShapeCustom import ShapeCustom, ShapeCustom_RestrictionParameters
-from OCP.ShapeFix import ShapeFix_Shape
-from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-from OCP.Standard import Standard_Failure
-from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
-from OCP.TopExp import TopExp, TopExp_Explorer
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import (
-    TopoDS,
-    TopoDS_Builder,
-    TopoDS_Compound,
-    TopoDS_Edge,
-    TopoDS_Face,
-    TopoDS_Iterator,
-    TopoDS_Shape,
-    TopoDS_Shell,
-    TopoDS_Solid,
-    TopoDS_Vertex,
-    TopoDS_Wire,
-)
-from OCP.collections import (
-    IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher,
-)
-from OCP.collections import List_TopoDS_Shape
-from OCP.TopTools import TopTools_ShapeMapHasher
 from typing_extensions import Self, TypeVar, deprecated
 
 from bd_materials import FinishedMaterial, resolve as resolve_material
@@ -149,7 +84,6 @@ from build123d.build_enums import (
     Keep,
     Select,
     SortBy,
-    Transition,
     Unit,
 )
 from build123d.geometry import (
@@ -163,15 +97,17 @@ from build123d.geometry import (
     Matrix,
     OrientedBoundBox,
     Plane,
+    TopologyHooks,
     Vector,
     VectorLike,
     apply_location_like,
     logger,
+    set_topology_hooks,
 )
 from build123d.pack_utils import _pack2d
 
-from .history import ShapeHistory
-from .kernel import list_shapes
+from . import _kernel as kernel
+from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
 
 if TYPE_CHECKING:  # pragma: no cover
     from build123d.build_part import BuildPart  # pylint: disable=R0801
@@ -185,8 +121,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 Shapes = Literal["Vertex", "Edge", "Wire", "Face", "Shell", "Solid", "Compound"]
 TrimmingTool = Union[Plane, "Shell", "Face"]
-TOPODS = TypeVar("TOPODS", bound=TopoDS_Shape, default=Any)
-CalcFn = Callable[[TopoDS_Shape, GProp_GProps], None]
+TOPODS = TypeVar("TOPODS", default=Any)
 CompositeFactory = Callable[[Iterable["Shape"]], "Shape"]
 ShapeConstructor = Callable[[Any], "Shape"]
 GeometryConstructor = Callable[[Any], "Shape"]
@@ -218,73 +153,22 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
     build123d_type: ClassVar[str] = "Shape"
     composite_factories: ClassVar[dict[int | None, CompositeFactory]] = {}
-    shape_constructors: ClassVar[dict[TopAbs_ShapeEnum, ShapeConstructor]] = {}
+    shape_constructors: ClassVar[dict[str, ShapeConstructor]] = {}
     geometry_constructors: ClassVar[dict[type, GeometryConstructor]] = {}
 
+    # The class names of the shape types, from the most to the least
+    # composite: what Shape.cast builds for each kind of kernel value
     shape_LUT = {
-        ta.TopAbs_VERTEX: "Vertex",
-        ta.TopAbs_EDGE: "Edge",
-        ta.TopAbs_WIRE: "Wire",
-        ta.TopAbs_FACE: "Face",
-        ta.TopAbs_SHELL: "Shell",
-        ta.TopAbs_SOLID: "Solid",
-        ta.TopAbs_COMPOUND: "Compound",
-        ta.TopAbs_COMPSOLID: "CompSolid",
-    }
-
-    shape_properties_LUT: dict[TopAbs_ShapeEnum, CalcFn | None] = {
-        ta.TopAbs_VERTEX: None,
-        ta.TopAbs_EDGE: BRepGProp.LinearProperties_s,
-        ta.TopAbs_WIRE: BRepGProp.LinearProperties_s,
-        ta.TopAbs_FACE: BRepGProp.SurfaceProperties_s,
-        ta.TopAbs_SHELL: BRepGProp.SurfaceProperties_s,
-        ta.TopAbs_SOLID: BRepGProp.VolumeProperties_s,
-        ta.TopAbs_COMPOUND: BRepGProp.VolumeProperties_s,
-        ta.TopAbs_COMPSOLID: BRepGProp.VolumeProperties_s,
+        "Vertex": "Vertex",
+        "Edge": "Edge",
+        "Wire": "Wire",
+        "Face": "Face",
+        "Shell": "Shell",
+        "Solid": "Solid",
+        "Compound": "Compound",
     }
 
     inverse_shape_LUT = {v: k for k, v in shape_LUT.items()}
-
-    downcast_LUT = {
-        ta.TopAbs_VERTEX: TopoDS.Vertex,
-        ta.TopAbs_EDGE: TopoDS.Edge,
-        ta.TopAbs_WIRE: TopoDS.Wire,
-        ta.TopAbs_FACE: TopoDS.Face,
-        ta.TopAbs_SHELL: TopoDS.Shell,
-        ta.TopAbs_SOLID: TopoDS.Solid,
-        ta.TopAbs_COMPOUND: TopoDS.Compound,
-        ta.TopAbs_COMPSOLID: TopoDS.CompSolid,
-    }
-
-    geom_LUT_EDGE: dict[ga.GeomAbs_CurveType, GeomType] = {
-        ga.GeomAbs_Line: GeomType.LINE,
-        ga.GeomAbs_Circle: GeomType.CIRCLE,
-        ga.GeomAbs_Ellipse: GeomType.ELLIPSE,
-        ga.GeomAbs_Hyperbola: GeomType.HYPERBOLA,
-        ga.GeomAbs_Parabola: GeomType.PARABOLA,
-        ga.GeomAbs_BezierCurve: GeomType.BEZIER,
-        ga.GeomAbs_BSplineCurve: GeomType.BSPLINE,
-        ga.GeomAbs_OffsetCurve: GeomType.OFFSET,
-        ga.GeomAbs_OtherCurve: GeomType.OTHER,
-    }
-    geom_LUT_FACE: dict[ga.GeomAbs_SurfaceType, GeomType] = {
-        ga.GeomAbs_Plane: GeomType.PLANE,
-        ga.GeomAbs_Cylinder: GeomType.CYLINDER,
-        ga.GeomAbs_Cone: GeomType.CONE,
-        ga.GeomAbs_Sphere: GeomType.SPHERE,
-        ga.GeomAbs_Torus: GeomType.TORUS,
-        ga.GeomAbs_BezierSurface: GeomType.BEZIER,
-        ga.GeomAbs_BSplineSurface: GeomType.BSPLINE,
-        ga.GeomAbs_SurfaceOfRevolution: GeomType.REVOLUTION,
-        ga.GeomAbs_SurfaceOfExtrusion: GeomType.EXTRUSION,
-        ga.GeomAbs_OffsetSurface: GeomType.OFFSET,
-        ga.GeomAbs_OtherSurface: GeomType.OTHER,
-    }
-    _transModeDict = {
-        Transition.TRANSFORMED: BRepBuilderAPI_Transformed,
-        Transition.ROUND: BRepBuilderAPI_RoundCorner,
-        Transition.RIGHT: BRepBuilderAPI_RightCorner,
-    }
 
     _color: Color | None
     _material: FinishedMaterial | None
@@ -306,34 +190,27 @@ class Shape(NodeMixin, Generic[TOPODS]):
             self.children: list[Shape] = []
 
     _ordered_shapes = [
-        TopAbs_ShapeEnum.TopAbs_COMPOUND,
-        TopAbs_ShapeEnum.TopAbs_COMPSOLID,
-        TopAbs_ShapeEnum.TopAbs_SOLID,
-        TopAbs_ShapeEnum.TopAbs_SHELL,
-        TopAbs_ShapeEnum.TopAbs_FACE,
-        TopAbs_ShapeEnum.TopAbs_WIRE,
-        TopAbs_ShapeEnum.TopAbs_EDGE,
-        TopAbs_ShapeEnum.TopAbs_VERTEX,
+        "Compound",
+        "Solid",
+        "Shell",
+        "Face",
+        "Wire",
+        "Edge",
+        "Vertex",
     ]
     # ---- Constructor ----
 
     def __init__(
         self,
-        obj: TopoDS_Shape | None = None,
+        obj: Any = None,
         label: str = "",
         color: ColorLike | None = None,
         parent: Compound | None = None,
     ):
         # A shape made from nothing is the zero of its class. It holds the
-        # kernel's own empty, a compound with nothing in it, which every kernel
-        # algorithm accepts, so wrapped is always a kernel object
+        # empty compound, so wrapped is always a kernel value
         self._wrapped: TOPODS = tcast(
-            TOPODS,
-            (
-                downcast(obj)
-                if obj is not None
-                else _make_topods_compound_from_shapes([])
-            ),
+            TOPODS, _checked_value(obj) if obj is not None else kernel.empty()
         )
         self.for_construction = False
         self.label = label
@@ -347,12 +224,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         # came from, and through what
         self.topo_path: tuple[Shape, ...] = ()
         # What the operation that made this shape did to its inputs' sub-shapes,
-        # when the kernel reported it (booleans, clean, fillets and chamfers)
-        self._history: ShapeHistory | None = None
-        # The root Location the record describes: the shape's Location when it
-        # was recorded. A relocated copy shares the record, so selection maps
-        # its sub-shapes back by the difference between this and its own.
-        self._history_at: TopLoc_Location | None = None
+        # when the kernel reports it. Not reported by this kernel yet: always
+        # None, and Select.LAST/NEW raise KernelGapError
+        self._history: Any = None
+        self._history_at: Any = None
 
     # ---- Properties ----
 
@@ -386,16 +261,15 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
     @property
     def wrapped(self):
-        """OCP TopoDS object"""
+        """The kernel value this shape holds (see ``topology._kernel``)"""
         return self._wrapped
 
     @wrapped.setter
     def wrapped(self, shape: TOPODS | None):
         # Setting None makes the shape empty, as it did before shapes always
-        # held a kernel object
+        # held a kernel value
         self._wrapped = tcast(
-            TOPODS,
-            shape if shape is not None else _make_topods_compound_from_shapes([]),
+            TOPODS, _checked_value(shape) if shape is not None else kernel.empty()
         )
 
     @property
@@ -406,10 +280,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         shape is cut away entirely. It is falsy, has no sub-shapes, and adding
         it to another shape leaves that shape unchanged.
         """
-        return (
-            isinstance(self._wrapped, TopoDS_Compound)
-            and not TopoDS_Iterator(self._wrapped).More()
-        )
+        return kernel.is_empty(self._wrapped)
 
     def __bool__(self):
         return not self.is_empty
@@ -460,7 +331,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """area -the surface area of all faces in this Shape"""
         if self.is_empty:
             return 0.0
-        return _topods_area(self.wrapped)
+        return _area(self.wrapped)
 
     @property
     def color(self) -> None | Color:
@@ -525,35 +396,18 @@ class Shape(NodeMixin, Generic[TOPODS]):
             if color:
                 self.color = color
 
-    def _made_by(self, history: ShapeHistory | None) -> Self:
-        """Note the record of how this shape was made, for ``Select.LAST``/``NEW``."""
+    def _made_by(self, history: Any) -> Self:
+        """Note the record of how this shape was made, for ``Select.LAST``/``NEW``.
+
+        The kernel does not report one yet, so this keeps None.
+        """
         self._history = history
-        self._history_at = None if self.wrapped is None else self.wrapped.Location()
+        self._history_at = None
         return self
 
-    def _history_here(self) -> ShapeHistory | None:
-        """The record, brought to where the shape is now.
-
-        A relocated shape shares the record of the shape it was placed from,
-        which names the sub-shapes where that shape was. Selection maps its
-        queries back there; an operation that extends the record (``clean``)
-        needs a copy of the record chained forward to here instead.
-        """
-        if self._history is None or self.wrapped is None:
-            return self._history
-        recorded_at = self._history_at
-        here = self.wrapped.Location()
-        if recorded_at is None or recorded_at.IsEqual(here):
-            return self._history
-        return (
-            ShapeHistory(before=self._history.before, brought=self._history.brought)
-            .merge(self._history)
-            .merge(
-                ShapeHistory.from_relocation(
-                    self.wrapped.Located(recorded_at), self.wrapped
-                )
-            )
-        )
+    def _history_here(self) -> Any:
+        """The record of how this shape was made: none on this kernel yet"""
+        return self._history
 
     @property
     def convexity(self) -> Convexity:
@@ -583,20 +437,14 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             raise ValueError("Cannot determine geometry type of an empty shape")
 
-        shape: TopAbs_ShapeEnum = shapetype(self.wrapped)
-
-        if shape == ta.TopAbs_EDGE:
-            geom = Shape.geom_LUT_EDGE[
-                BRepAdaptor_Curve(tcast(TopoDS_Edge, self.wrapped)).GetType()
+        shape = kernel.kind_of(self.wrapped)
+        if shape == "Edge":
+            return GeomType[kernel.CURVE_TYPES[kernel.curve_type(self.wrapped).kind]]
+        if shape == "Face":
+            return GeomType[
+                kernel.SURFACE_TYPES[kernel.surface_type(self.wrapped).kind]
             ]
-        elif shape == ta.TopAbs_FACE:
-            geom = Shape.geom_LUT_FACE[
-                BRepAdaptor_Surface(tcast(TopoDS_Face, self.wrapped)).GetType()
-            ]
-        else:
-            geom = GeomType.OTHER
-
-        return geom
+        return GeomType.OTHER
 
     @property
     def is_manifold(self) -> bool:
@@ -615,51 +463,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         # Extract one or more (if a Compound) shape from self
         if self.is_empty:
             return False
-        shape_stack = get_top_level_topods_shapes(self.wrapped)
-
-        while shape_stack:
-            shape = shape_stack.pop(0)
-
-            # Create an empty indexed data map to store the edges and their corresponding faces.
-            shape_map = (
-                IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-            )
-
-            # Fill the map with edges and their associated faces in the given shape. Each edge in
-            # the map is associated with a list of faces that share that edge.
-            TopExp.MapShapesAndAncestors_s(
-                # shape.wrapped, ta.TopAbs_EDGE, ta.TopAbs_FACE, shape_map
-                shape,
-                ta.TopAbs_EDGE,
-                ta.TopAbs_FACE,
-                shape_map,
-            )
-
-            # Iterate over the edges in the map and checks if each edge is non-degenerate and has
-            # exactly two faces associated with it.
-            for i in range(shape_map.Extent()):
-                # Access each edge in the map sequentially
-                edge = TopoDS.Edge(shape_map.FindKey(i + 1))
-
-                # A degenerate edge, such as the pole of a sphere or the apex of a
-                # cone, has no length and belongs to one face only, so it is skipped.
-                if BRep_Tool.Degenerated_s(edge):
-                    continue
-
-                # Check if the current edge has exactly two faces associated with it. If not,
-                # it means the edge is not shared by exactly two faces, indicating that the
-                # shape is not manifold.
-                if shape_map.FindFromIndex(i + 1).Extent() != 2:
-                    return False
-
-            # In a closed shell each edge is used once in each direction; faces
-            # joined with the same direction on both sides are not manifold.
-            orientation = ShapeAnalysis_Shell()
-            orientation.LoadShells(shape)
-            orientation.CheckOrientedShells(shape, True, True)
-            if orientation.HasBadEdges():
+        for value in kernel.top_level(self.wrapped):
+            if not _is_manifold(value):
                 return False
-
         return True
 
     @property
@@ -671,7 +477,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         .. deprecated::
             Use :attr:`is_empty` instead.
         """
-        return self.is_empty or self.wrapped.IsNull()
+        return self.is_empty
 
     @property
     def is_valid(self) -> bool:
@@ -681,9 +487,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return True
-        chk = BRepCheck_Analyzer(self.wrapped)
-        chk.SetParallel(True)
-        return chk.IsValid()
+        return all(_is_valid(value) for value in kernel.top_level(self.wrapped))
 
     @property
     def global_location(self) -> Location:
@@ -706,13 +510,13 @@ class Shape(NodeMixin, Generic[TOPODS]):
     def location(self) -> Location:
         """Get this Shape's Location"""
         self._needs_geometry("location")
-        return Location(self.wrapped.Location())
+        return _location_of(self.wrapped)
 
     @location.setter
     def location(self, value: Location):
         """Set Shape's Location to value"""
         if not self.is_empty:
-            self.wrapped.Location(value.wrapped)
+            self._wrapped = kernel.located(self.wrapped, _matrix_of(value))
 
     @property
     def matrix_of_inertia(self) -> list[list[float]]:
@@ -750,13 +554,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return [[0.0, 0.0, 0.0] for _ in range(3)]
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        inertia_matrix = properties.MatrixOfInertia()
-        matrix = []
-        for i in range(3):
-            matrix.append([inertia_matrix.Value(i + 1, j + 1) for j in range(3)])
-        return matrix
+        tensor = _mass_properties(self.wrapped)["tensor"]
+        if tensor is None:
+            raise gap("inertia", "the inertia of a face or an edge")
+        return [list(row) for row in tensor]
 
     @property
     def orientation(self) -> Vector:
@@ -804,16 +605,15 @@ class Shape(NodeMixin, Generic[TOPODS]):
             (Vector(0, 0, 1), 300.0)]
         """
         self._needs_geometry("principal axes")
-
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        principal_props = properties.PrincipalProperties()
-        principal_moments = principal_props.Moments()
-        return [
-            (Vector(principal_props.FirstAxisOfInertia()), principal_moments[0]),
-            (Vector(principal_props.SecondAxisOfInertia()), principal_moments[1]),
-            (Vector(principal_props.ThirdAxisOfInertia()), principal_moments[2]),
-        ]
+        tensor = np.array(self.matrix_of_inertia)
+        moments, axes = np.linalg.eigh(tensor)
+        # list the axes in the order of the coordinate axes each lies closest
+        # to, so a shape aligned with X, Y and Z reports its moments in that order
+        order: list[int] = []
+        for coordinate in range(3):
+            remaining = [i for i in range(3) if i not in order]
+            order.append(max(remaining, key=lambda i: abs(axes[coordinate, i])))
+        return [(Vector(*axes[:, i]), float(moments[i])) for i in order]
 
     @property
     def shape_type(self) -> Shapes:
@@ -823,7 +623,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             for base in type(self).__mro__:
                 if base.__name__ in Shape.inverse_shape_LUT:
                     return tcast(Shapes, base.__name__)
-        return tcast(Shapes, Shape.shape_LUT[shapetype(self.wrapped)])
+        return tcast(Shapes, kernel.kind_of(self.wrapped))
 
     @property
     def static_moments(self) -> tuple[float, float, float]:
@@ -849,18 +649,18 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return (0.0, 0.0, 0.0)
-
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        return properties.StaticMoments()
+        properties = _mass_properties(self.wrapped)
+        mass = properties["volume"]
+        return tuple(mass * c for c in properties["center"])
 
     # ---- Class Methods ----
 
     @classmethod
     def register_shape_constructor(
-        cls, shape_type: TopAbs_ShapeEnum, constructor: ShapeConstructor
+        cls, shape_type: str, constructor: ShapeConstructor
     ) -> None:
-        """Register a wrapper class for a TopAbs type without importing it here.
+        """Register a wrapper class for a shape type ("Edge", "Solid", ...)
+        without importing it here.
 
         Each topology module registers the classes it defines as it is imported,
         so that :meth:`cast` can build any shape without shape_core needing to
@@ -898,25 +698,19 @@ class Shape(NodeMixin, Generic[TOPODS]):
         return tcast("Shape", obj)
 
     @classmethod
-    def cast(cls, obj: TopoDS_Shape) -> Shape:
-        """Returns the right type of wrapper, given a OCCT object
+    def cast(cls, obj: Any) -> Shape:
+        """Returns the right type of wrapper, given a kernel value
 
-        The kernel's empty compound has no type of its own, so a class asked
-        to cast one returns the zero of that class.
+        The empty compound has no type of its own, so a class asked to cast
+        one returns the zero of that class.
         """
-        if (
-            cls is not Shape
-            and isinstance(obj, TopoDS_Compound)
-            and not TopoDS_Iterator(obj).More()
-        ):
+        if cls is not Shape and kernel.is_empty(obj):
             return cls._zero_class()()
-
         try:
-            constructor = cls.shape_constructors[shapetype(obj)]
+            constructor = cls.shape_constructors[kernel.kind_of(obj)]
         except KeyError as exc:
-            raise ValueError(f"Unable to cast {obj.ShapeType()}") from exc
-        # NB downcast is needed to handle TopoDS_Shape types
-        return constructor(downcast(obj))
+            raise ValueError(f"Unable to cast {type(obj).__name__}") from exc
+        return constructor(obj)
 
     @classmethod
     @abstractmethod
@@ -947,31 +741,27 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
     @staticmethod
     def _build_tree(
-        shape: TopoDS_Shape,
+        shape: Any,
         tree: list[_DisplayNode],
         parent: _DisplayNode | None = None,
-        limit: TopAbs_ShapeEnum = TopAbs_ShapeEnum.TopAbs_VERTEX,
+        limit: str = "Vertex",
         show_center: bool = True,
     ) -> list[_DisplayNode]:
-        """Create an anytree copy of the TopoDS_Shape structure"""
+        """Create an anytree copy of the structure of a kernel value"""
 
-        obj_type = Shape.shape_LUT[shape.ShapeType()]
+        obj_type = kernel.kind_of(shape)
         loc: Vector | Location
         if show_center:
-            loc = Shape(shape).bounding_box().center()
+            loc = Shape.cast(shape).bounding_box().center()
         else:
-            loc = Location(shape.Location())
+            loc = _location_of(shape)
         tree.append(Shape._DisplayNode(obj_type, id(shape), loc, parent))
-        iterator = TopoDS_Iterator()
-        iterator.Initialize(shape)
         parent_node = tree[-1]
-        while iterator.More():
-            child = iterator.Value()
+        for child in _children_of(shape):
             if Shape._ordered_shapes.index(
-                child.ShapeType()
+                kernel.kind_of(child)
             ) <= Shape._ordered_shapes.index(limit):
                 Shape._build_tree(child, tree, parent_node, limit)
-            iterator.Next()
         return tree
 
     @staticmethod
@@ -1284,10 +1074,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         any assembly, and copies an assembly's children the same way.
         """
         if self.is_empty:
-            return self._placed(tcast(TOPODS, _make_topods_compound_from_shapes([])))
-        return self._placed(
-            tcast(TOPODS, downcast(self.wrapped.Located(self.wrapped.Location())))
-        )
+            return self._placed(tcast(TOPODS, kernel.empty()))
+        # kernel values never change, so the copy holds the same one
+        return self._placed(tcast(TOPODS, self.wrapped))
 
     def __deepcopy__(self, memo) -> Self:
         """A deep copy: the geometry copied in the kernel, the attributes deep
@@ -1302,22 +1091,14 @@ class Shape(NodeMixin, Generic[TOPODS]):
         edges and faces as the original. The record of how the shape was
         made names the original's kernel sub-shapes and is left behind.
         """
-        # One kernel copy of every leaf at once, so that a sub-shape two
-        # leaves share is copied once and stays shared between their copies
-        copier = BRepBuilderAPI_Copy(
-            _make_topods_compound_from_shapes(leaf.wrapped for leaf in self.leaves)
-        )
+        # Kernel values never change, so a deep copy only needs values that
+        # are not the original's: the same geometry under a new identity. A
+        # view of a body is taken out of it, as the copy shares nothing.
 
-        def kernel_copy(node: Shape) -> TopoDS_Shape:
+        def kernel_copy(node: Shape) -> Any:
             if node.children:  # rebuilt from the copied children
-                return _empty_compound_at(node.wrapped.Location())
-            if isinstance(node.wrapped, TopoDS_Vertex):
-                # BRepBuilderAPI_Copy folds a Vertex's location into its point,
-                # so copy it without the location and put the location back
-                unplaced = node.wrapped.Located(TopLoc_Location())
-                copied = BRepBuilderAPI_Copy(unplaced).Shape()
-                return copied.Located(node.wrapped.Location())
-            return copier.ModifiedShape(node.wrapped)
+                return kernel.Group((), kernel.placement_of(node.wrapped))
+            return _distinct_copy(node.wrapped)
 
         return self._copied(kernel_copy, memo, deep=True, keep_history=False)
 
@@ -1338,15 +1119,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         connected to another joint of the assembly is connected to that
         joint's copy.
         """
-        return self._copied(
-            lambda node: (
-                wrapped
-                if node is self
-                else node.wrapped.Located(node.wrapped.Location())
-            )
-        )
+        return self._copied(lambda node: wrapped if node is self else node.wrapped)
 
-    def _transformed(self, transform: Callable[[TopoDS_Shape], TopoDS_Shape]) -> Self:
+    def _transformed(self, transform: Callable[[Any], Any]) -> Self:
         """A copy of self with its geometry transformed in the kernel
 
         The children of an assembly are placed relative to it, so each is
@@ -1356,22 +1131,25 @@ class Shape(NodeMixin, Generic[TOPODS]):
         transformed sub-shapes are new.
         """
 
-        def kernel_copy(node: Shape) -> TopoDS_Shape:
+        def kernel_copy(node: Shape) -> Any:
             if node.children:  # rebuilt from the transformed children
-                return _empty_compound_at(TopLoc_Location())
+                return kernel.empty()
             # where the assembly, self, places the node
-            within = TopLoc_Location()
+            within = None
             ancestor = node
             while ancestor is not self:
                 ancestor = tcast(Shape, ancestor.parent)
-                within = ancestor.wrapped.Location().Multiplied(within)
-            return transform(node.wrapped.Moved(within))
+                within = kernel.compose(within, kernel.placement_of(ancestor.wrapped))
+            placed = (
+                node.wrapped if within is None else kernel.moved(node.wrapped, within)
+            )
+            return transform(placed)
 
         return self._copied(kernel_copy, keep_history=False)
 
     def _copied(
         self,
-        kernel_copy: Callable[[Shape], TopoDS_Shape],
+        kernel_copy: Callable[[Shape], Any],
         copies: dict[int, Any] | None = None,
         *,
         deep: bool = False,
@@ -1391,8 +1169,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         connected to another node's joint is connected to that node's copy.
 
         Args:
-            kernel_copy (Callable[[Shape], TopoDS_Shape]): the copy's kernel
-                shape for each node of self
+            kernel_copy (Callable[[Shape], Any]): the copy's kernel value for
+                each node of self
             copies (dict[int, Any], optional): the copies made so far by id of
                 the original, as ``copy.deepcopy`` keeps its memo; grown here
             deep (bool, optional): deep copy the attributes rather than share
@@ -1420,7 +1198,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
     def _copied_node(
         self,
-        kernel_copy: Callable[[Shape], TopoDS_Shape],
+        kernel_copy: Callable[[Shape], Any],
         copies: dict[int, Any],
         deep: bool,
         keep_history: bool,
@@ -1445,7 +1223,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 # carried by reference rather than duplicated with it
                 value = copy.deepcopy(value, copies)
             result.__dict__[key] = value
-        result._wrapped = tcast(TOPODS, downcast(kernel_copy(self)))
+        result._wrapped = tcast(TOPODS, kernel_copy(self))
         if self.children:
             result.children = [
                 child._copied_node(kernel_copy, copies, deep, keep_history)
@@ -1468,13 +1246,14 @@ class Shape(NodeMixin, Generic[TOPODS]):
         state = self.__dict__.copy()
         state["_history"] = None
         state["_history_at"] = None
+        state["_wrapped"] = _picklable(self._wrapped)
         # A shape pickled on its own stands outside its assembly, as a copy
         # does; the children of a pickled assembly are reattached on loading
         state.pop("_NodeMixin__parent", None)
         if self.children:
             # the compound is rebuilt from the children on loading, so their
             # geometry is written once rather than again inside the compound
-            state["_wrapped"] = _empty_compound_at(self.wrapped.Location())
+            state["_wrapped"] = kernel.Group((), kernel.placement_of(self.wrapped))
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
@@ -1513,7 +1292,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """Return hash code"""
         if self.is_empty:
             return hash(type(self))
-        return hash(self.wrapped)
+        return hash(kernel.same_key(self.wrapped))
 
     @overload
     def __rmul__(self, other: Plane | Location) -> Self: ...
@@ -1563,17 +1342,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
             float: the volume of the shape
 
         """
-        if not self or shapetype(self.wrapped) == TopAbs_ShapeEnum.TopAbs_VERTEX:
+        if not self or kernel.kind_of(self.wrapped) == "Vertex":
             return 0.0
-
-        properties = GProp_GProps()
-        calc_function = Shape.shape_properties_LUT[shapetype(self.wrapped)]
-
-        if calc_function is None:
-            raise NotImplementedError
-
-        calc_function(self.wrapped, properties)
-        return properties.Mass()
+        return _mass_properties(self.wrapped)["volume"]
 
     def compute_mass(
         self, mass_unit: Unit = Unit.G, length_unit: Unit = Unit.MM
@@ -1643,21 +1414,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return self
-        upgrader = ShapeUpgrade_UnifySameDomain(self.wrapped, True, True, True)
-        upgrader.AllowInternalEdges(False)
-        # upgrader.SetAngularTolerance(1e-5)
-        # OCP binds each OCCT failure straight to Exception, so
-        # Standard_ConstructionError is not a Standard_Failure and there is no
-        # base class to name here. Cleaning is best effort anyway: on failure
-        # the uncleaned shape is still usable.
-        try:
-            upgrader.Build()
-            record = self._history_here()
-            self.wrapped = tcast(TOPODS, downcast(upgrader.Shape()))
-            unified = ShapeHistory.from_unify(upgrader)
-            self._made_by(unified if record is None else record.merge(unified))
-        except Exception:  # pylint: disable=broad-exception-caught
-            warnings.warn(f"Unable to clean {self}", stacklevel=2)
+        # The kernel's booleans and blends merge faces on one surface as they
+        # go, so their results are clean already
         return self
 
     def closest_points(self, other: Shape | VectorLike) -> tuple[Vector, Vector]:
@@ -1718,9 +1476,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             Self | Compound: Resulting object may be of a different class than self
         """
 
-        cut_op = BRepAlgoAPI_Cut()
-
-        return self._bool_op((self,), to_cut, cut_op)
+        return self._bool_op((self,), to_cut, "cut")
 
     def distance(self, other: Shape) -> float:
         """Minimal distance between two shapes
@@ -1733,8 +1489,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty or not other:
             raise ValueError("Cannot calculate distance to or from an empty shape")
-
-        return BRepExtrema_DistShapeShape(self.wrapped, other.wrapped).Value()
+        return _distance(self.wrapped, other.wrapped)[0]
 
     def distance_to(self, other: Shape | VectorLike) -> float:
         """Minimal distance between two shapes"""
@@ -1748,22 +1503,11 @@ class Shape(NodeMixin, Generic[TOPODS]):
             raise ValueError("Cannot calculate distance to or from an empty shape")
 
         if isinstance(other, Shape):
-            topods_shape = tcast(TopoDS_Shape, other.wrapped)
+            other_value = other.wrapped
         else:
-            vec = Vector(other)
-            topods_shape = BRepBuilderAPI_MakeVertex(
-                gp_Pnt(vec.X, vec.Y, vec.Z)
-            ).Vertex()
-
-        dist_calc = BRepExtrema_DistShapeShape()
-        dist_calc.LoadS1(self.wrapped)
-        dist_calc.LoadS2(topods_shape)
-        dist_calc.Perform()
-        return (
-            dist_calc.Value(),
-            Vector(dist_calc.PointOnShape1(1)),
-            Vector(dist_calc.PointOnShape2(1)),
-        )
+            other_value = Point(*Vector(other))
+        distance, here, there = _distance(self.wrapped, other_value)
+        return distance, Vector(*here), Vector(*there)
 
     def distances(self, *others: Shape) -> Iterator[float]:
         """Minimal distances to between self and other shapes
@@ -1777,16 +1521,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             raise ValueError("Cannot calculate distance to or from an empty shape")
 
-        dist_calc = BRepExtrema_DistShapeShape()
-        dist_calc.LoadS1(self.wrapped)
-
         for other_shape in others:
             if not other_shape:
                 raise ValueError("Cannot calculate distance to or from an empty shape")
-            dist_calc.LoadS2(other_shape.wrapped)
-            dist_calc.Perform()
-
-            yield dist_calc.Value()
+            yield _distance(self.wrapped, other_shape.wrapped)[0]
 
     def edge(self) -> Edge:
         """Return the Edge"""
@@ -1800,45 +1538,28 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 made this shape brought in or created (``LAST``) or created
                 outright (``NEW``). Defaults to Select.ALL.
         """
-        edge_list = Shape.get_shape_list(self, "Edge")
-        return self._select(
-            edge_list.filter_by(
-                lambda e: BRep_Tool.Degenerated_s(e.wrapped), reverse=True
-            ),
-            select,
-        )
+        # the kernel has no degenerate edges (a sphere's poles are vertices)
+        return self._select(Shape.get_shape_list(self, "Edge"), select)
 
     def _select(self, shapes: ShapeList[T], select: Select) -> ShapeList[T]:
         """Narrow a list of this shape's sub-shapes by what the last operation did."""
         if select == Select.ALL:
             return shapes
-        if self._history is None:
+        if select not in (Select.LAST, Select.NEW):
             raise ValueError(
-                f"Select.{select.name} needs a record of how this shape was made, "
-                "and this one has none - it is the result of no recorded operation"
+                f"Invalid input, must be one of {[s.name for s in Select]}"
             )
-        record = self._history
-        # The record names the sub-shapes where the shape was when it was
-        # recorded. If the shape has been relocated since, by a copy sharing
-        # the record or in place, map each sub-shape back there to look it up.
-        recorded_at = getattr(self, "_history_at", None)
-        here = self.wrapped.Location()
-        if recorded_at is None or recorded_at.IsEqual(here):
-            keys = [tcast(TopoDS_Shape, s.wrapped) for s in shapes]
-        else:
-            back = recorded_at.Multiplied(here.Inverted())
-            keys = [tcast(TopoDS_Shape, s.wrapped).Moved(back) for s in shapes]
-        if select == Select.LAST:
-            return ShapeList(s for s, key in zip(shapes, keys) if record.is_last(key))
-        if select == Select.NEW:
-            return ShapeList(s for s, key in zip(shapes, keys) if record.is_new(key))
-        raise ValueError(f"Invalid input, must be one of {[s.name for s in Select]}")
+        raise gap(
+            "history",
+            f"Select.{select.name}, which needs the kernel's record of what an "
+            "operation made",
+        )
 
-    def entities(self, topo_type: Shapes) -> list[TopoDS_Shape]:
-        """Return all of the TopoDS sub entities of the given type"""
+    def entities(self, topo_type: Shapes) -> list[Any]:
+        """Return all of the kernel sub-shapes of the given type"""
         if self.is_empty:
             return []
-        return _topods_entities(self.wrapped, topo_type)
+        return kernel.entities(self.wrapped, topo_type)
 
     def face(self) -> Face:
         """Return the Face"""
@@ -1866,42 +1587,14 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return ShapeList()
-
-        line = gce_MakeLin(axis.wrapped).Value()
-
-        intersect_maker = BRepIntCurveSurface_Inter()
-        intersect_maker.Init(self.wrapped, line, tol)
-
-        faces_dist = []  # using a list instead of a dictionary to be able to sort it
-        while intersect_maker.More():
-            inter_pt = intersect_maker.Pnt()
-
-            distance = axis.position.to_pnt().SquareDistance(inter_pt)
-
-            faces_dist.append(
-                (
-                    intersect_maker.Face(),
-                    abs(distance),
-                )
-            )  # will sort all intersected faces by distance whatever the direction is
-
-            intersect_maker.Next()
-
-        faces_dist.sort(key=lambda x: x[1])
-        faces = [face[0] for face in faces_dist]
-
-        return ShapeList([self.__class__.cast(face) for face in faces])
+        raise gap("ray-intersection", "the faces an axis passes through")
 
     def fix(self) -> Self:
         """fix - try to fix shape if not valid"""
         if self.is_empty:
             return self
         if not self.is_valid:
-            return self._copied(
-                lambda node: node.wrapped if node.children else fix(node.wrapped),
-                keep_history=False,
-            )
-
+            raise gap("heal", "fixing an invalid shape")
         return self
 
     def fuse(
@@ -1921,15 +1614,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         """
 
-        fuse_op = BRepAlgoAPI_Fuse()
-        if glue:
-            fuse_op.SetGlue(BOPAlgo_GlueEnum.BOPAlgo_GlueShift)
-        if tol:
-            fuse_op.SetFuzzyValue(tol)
-
-        return_value = self._bool_op((self,), to_fuse, fuse_op)
-
-        return return_value
+        # glue is a speed hint, which the kernel's union does not need; a
+        # fuzzy tolerance has no counterpart in the kernel and is ignored
+        del glue, tol
+        return self._bool_op((self,), to_fuse, "fuse")
 
     # def _entities_from(
     #     self, child_type: Shapes, parent_type: Shapes
@@ -1975,9 +1663,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return ShapeList()
-        return ShapeList(
-            self.__class__.cast(s) for s in get_top_level_topods_shapes(self.wrapped)
-        )
+        return ShapeList(self.__class__.cast(s) for s in kernel.top_level(self.wrapped))
 
     def intersect(
         self,
@@ -2081,7 +1767,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty or not other:
             return False
-        return self.wrapped.IsEqual(other.wrapped)
+        # a kernel value has no orientation flag of its own, so equal is same
+        return kernel.same(self.wrapped, other.wrapped)
 
     def is_same(self, other: Shape) -> bool:
         """Returns True if other and this shape are same, i.e. if they share the
@@ -2096,7 +1783,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty or not other:
             return False
-        return self.wrapped.IsSame(other.wrapped)
+        return kernel.same(self.wrapped, other.wrapped)
 
     def locate(self, loc: Location) -> Self:
         """Apply a location in absolute sense to self
@@ -2108,8 +1795,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         """
         if not self.is_empty:  # nothing is nothing wherever it is put
-            self.wrapped.Location(loc.wrapped)
-
+            self._wrapped = kernel.located(self.wrapped, _matrix_of(loc))
         return self
 
     def located(self, loc: Location) -> Self:
@@ -2127,8 +1813,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
             Shape: copy of Shape at location
         """
         if self.is_empty:  # nothing is nothing wherever it is put
-            return self._placed(tcast(TOPODS, _make_topods_compound_from_shapes([])))
-        return self._placed(tcast(TOPODS, downcast(self.wrapped.Located(loc.wrapped))))
+            return self._placed(tcast(TOPODS, kernel.empty()))
+        return self._placed(
+            tcast(TOPODS, kernel.located(self.wrapped, _matrix_of(loc)))
+        )
 
     def mesh(self, tolerance: float, angular_tolerance: float = 0.1):
         """Generate triangulation if none exists.
@@ -2142,11 +1830,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             raise ValueError("Cannot mesh an empty shape")
-
-        if not BRepTools.Triangulation_s(self.wrapped, tolerance):
-            BRepMesh_IncrementalMesh(
-                self.wrapped, tolerance, True, angular_tolerance, True
-            )
+        # meshes are made on demand by tessellate; nothing is stored on a shape
+        del tolerance, angular_tolerance
 
     def mirror(self, mirror_plane: Plane | None = None) -> Self:
         """
@@ -2163,12 +1848,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         if self.is_empty:
             return self
-        transformation = gp_Trsf()
-        transformation.SetMirror(
-            gp_Ax2(mirror_plane.origin.to_pnt(), mirror_plane.z_dir.to_dir())
-        )
-
-        return self._apply_transform(transformation)
+        normal = np.asarray(tuple(mirror_plane.z_dir.normalized()), dtype=float)
+        origin = np.asarray(tuple(mirror_plane.origin), dtype=float)
+        reflection = np.eye(4)
+        reflection[:3, :3] -= 2.0 * np.outer(normal, normal)
+        reflection[:3, 3] = 2.0 * np.dot(origin, normal) * normal
+        return self._apply_transform(reflection.tolist())
 
     def move(self, loc: Location) -> Self:
         """Apply a location in relative sense (i.e. update current location) to self
@@ -2180,8 +1865,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         """
         if not self.is_empty:  # nothing is nothing wherever it is put
-            self.wrapped.Move(loc.wrapped)
-
+            self._wrapped = kernel.moved(self.wrapped, _matrix_of(loc))
         return self
 
     def moved(self, loc: Location | Plane) -> Self:
@@ -2198,8 +1882,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if isinstance(loc, Plane):
             loc = loc.location
         if self.is_empty:  # nothing is nothing wherever it is put
-            return self._placed(tcast(TOPODS, _make_topods_compound_from_shapes([])))
-        return self._placed(tcast(TOPODS, downcast(self.wrapped.Moved(loc.wrapped))))
+            return self._placed(tcast(TOPODS, kernel.empty()))
+        return self._placed(tcast(TOPODS, kernel.moved(self.wrapped, _matrix_of(loc))))
 
     def oriented_bounding_box(self) -> OrientedBoundBox:
         """Create an oriented bounding box for this Shape.
@@ -2208,7 +1892,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             OrientedBoundBox: A box oriented and sized to contain this Shape
         """
         if self.is_empty:
-            return OrientedBoundBox(Bnd_OBB())
+            raise gap("oriented-bounding-box", "the oriented bounding box of nothing")
         return OrientedBoundBox(self)
 
     def project_faces(
@@ -2266,7 +1950,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if (
             not isinstance(faces, (list, tuple))
             and not faces.is_empty
-            and isinstance(faces.wrapped, TopoDS_Compound)
+            and isinstance(faces.wrapped, Group)
         ):
             faces = faces.faces()
 
@@ -2358,10 +2042,15 @@ class Shape(NodeMixin, Generic[TOPODS]):
             - It is useful for evaluating structural stability and rotational behavior.
         """
         self._needs_geometry("radius of gyration")
-
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        return properties.RadiusOfGyration(axis.wrapped)
+        properties = _mass_properties(self.wrapped)
+        mass = properties["volume"]
+        direction = np.asarray(tuple(axis.direction.normalized()), dtype=float)
+        center = np.asarray(properties["center"], dtype=float)
+        offset = center - np.asarray(tuple(axis.position), dtype=float)
+        offset -= np.dot(offset, direction) * direction
+        moment = float(direction @ np.asarray(properties["tensor"]) @ direction)
+        moment += mass * float(np.dot(offset, offset))
+        return (moment / mass) ** 0.5
 
     def rotate(self, axis: Axis, angle: float, transform: bool = False) -> Self:
         """rotate a copy
@@ -2380,14 +2069,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:  # For backwards compatibility
             return self
 
-        transformation = gp_Trsf()
-        transformation.SetRotation(axis.wrapped, angle * DEG2RAD)
-
+        rotation = Location._from_matrix(
+            _rotation_matrix(axis.position, axis.direction, angle * DEG2RAD)
+        )
         if transform:
-            rotated_self = self._apply_transform(transformation)
-        else:
-            rotated_self = self.moved(Location(TopLoc_Location(transformation)))
-        return rotated_self
+            return self._apply_transform(_matrix_of(rotation))
+        return self.moved(rotation)
 
     def scale(
         self,
@@ -2415,9 +2102,11 @@ class Shape(NodeMixin, Generic[TOPODS]):
         about_point = current_location.position if about is None else Vector(about)
 
         if isinstance(factor, (int, float)):
-            transformation = gp_Trsf()
-            transformation.SetScale(about_point.to_pnt(), float(factor))
-            return self._apply_transform(transformation)
+            factor = float(factor)
+            scaling = np.eye(4) * factor
+            scaling[3, 3] = 1.0
+            scaling[:3, 3] = np.asarray(tuple(about_point)) * (1.0 - factor)
+            return self._apply_transform(scaling.tolist())
         if (
             isinstance(factor, tuple)
             and len(factor) == 3
@@ -2491,19 +2180,11 @@ class Shape(NodeMixin, Generic[TOPODS]):
         Returns:
             str: tree representation of internal structure
         """
-        if (
-            not self.is_empty
-            and isinstance(self.wrapped, TopoDS_Compound)
-            and self.children
-        ):
+        if not self.is_empty and isinstance(self.wrapped, Group) and self.children:
             show_center = False if show_center is None else show_center
             result = Shape._show_tree(self, show_center)
         else:
-            tree = Shape._build_tree(
-                tcast(TopoDS_Shape, self.wrapped),
-                tree=[],
-                limit=Shape.inverse_shape_LUT[limit_class],
-            )
+            tree = Shape._build_tree(self.wrapped, tree=[], limit=limit_class)
             show_center = True if show_center is None else show_center
             result = Shape._show_tree(tree[0], show_center)
         return result
@@ -2611,115 +2292,48 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 "Several tools leave the pieces with no top or bottom; use keep=Keep.ALL"
             )
 
-        shape_list = List_TopoDS_Shape()
-        shape_list.Append(self.wrapped)
-
-        # Define the splitting tool(s). A lone plane becomes an unbounded face,
-        # but the kernel can't intersect two unbounded faces with each other, so
-        # with several tools each plane becomes a face that spans this shape.
-        def planar_face(plane: Plane) -> TopoDS_Face:
-            if len(tools) == 1:
-                return BRepBuilderAPI_MakeFace(plane.wrapped).Face()
-            bbox = self.bounding_box()
-            half_span = bbox.diagonal + 1.0
-            center = plane.to_local_coords(bbox.center())
-            return BRepBuilderAPI_MakeFace(
-                plane.wrapped,
-                center.X - half_span,
-                center.X + half_span,
-                center.Y - half_span,
-                center.Y + half_span,
-            ).Face()
-
-        tool = tools[0]
-        trim_tool = planar_face(tool) if isinstance(tool, Plane) else tool.wrapped
-        tool_list = List_TopoDS_Shape()
-        for a_tool in tools:
-            tool_list.Append(
-                planar_face(a_tool) if isinstance(a_tool, Plane) else a_tool.wrapped
-            )
-
-        # Create the splitter algorithm
-        splitter = BRepAlgoAPI_Splitter()
-
-        # Set the shape to be split and the splitting tool (plane face)
-        splitter.SetArguments(shape_list)
-        splitter.SetTools(tool_list)
-
-        # Perform the splitting operation
-        splitter.Build()
-        history = ShapeHistory.from_boolean(
-            splitter, before=[self.wrapped], brought=list(tool_list)
+        if any(not isinstance(t, Plane) for t in tools) or len(tools) > 1:
+            raise gap("split", "splitting by a face, a shell or several tools")
+        if self._dim != 3:
+            raise gap("split", f"splitting a {type(self).__name__}")
+        plane = tools[0]
+        # half spaces big enough to hold the shape wherever the plane is
+        bounds = self.bounding_box()
+        size = 2.0 * (bounds.diagonal + (bounds.center() - plane.origin).length) + 1.0
+        to_plane = plane.location
+        values = kernel.bodies(self.wrapped, "split")
+        top_tool = sc.make_box(
+            size,
+            size,
+            size,
+            placement=kernel.compose(
+                _translation(-size / 2, -size / 2, 0.0), _matrix_of(to_plane)
+            ),
+        )
+        bottom_tool = sc.make_box(
+            size,
+            size,
+            size,
+            placement=kernel.compose(
+                _translation(-size / 2, -size / 2, -size), _matrix_of(to_plane)
+            ),
         )
 
-        split_result = downcast(splitter.Shape())
-        # Remove unnecessary TopoDS_Compound around single shape
-        if isinstance(split_result, TopoDS_Compound):
-            split_result = unwrap_topods_compound(split_result, True)
-
-        # For speed the user may just want all the objects which they
-        # can sort more efficiently then the generic algorithm below
-        if keep == Keep.ALL:
-            return ShapeList(
-                self._pieces(get_top_level_topods_shapes(split_result), history)
-            )
-
-        if not isinstance(tool, Plane):
-            # Get a TopoDS_Face to work with from the tool
-            if isinstance(trim_tool, TopoDS_Shell):
-                face_explorer = TopExp_Explorer(trim_tool, ta.TopAbs_FACE)
-                tool_face = TopoDS.Face(face_explorer.Current())
-            else:
-                tool_face = trim_tool
-
-            # Create a reference point off the +ve side of the tool
-            surface_gppnt = gp_Pnt()
-            surface_normal = gp_Vec()
-            u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(tool_face)
-            BRepGProp_Face(tool_face).Normal(
-                (u_min + u_max) / 2, (v_min + v_max) / 2, surface_gppnt, surface_normal
-            )
-            normalized_surface_normal = Vector(
-                surface_normal.X(), surface_normal.Y(), surface_normal.Z()
-            ).normalized()
-            surface_point = Vector(surface_gppnt)
-            ref_point = surface_point + normalized_surface_normal
-
-            # Create a HalfSpace - Solidish object to determine top/bottom
-            # Note: BRepPrimAPI_MakeHalfSpace takes either a TopoDS_Shell or TopoDS_Face but the
-            # mypy expects only a TopoDS_Shell here
-            half_space_maker = BRepPrimAPI_MakeHalfSpace(trim_tool, ref_point.to_pnt())
-            # type: ignore
-            tool_solid = half_space_maker.Solid()
-
-        tops: list[TopoDS_Shape] = []
-        bottoms: list[TopoDS_Shape] = []
-        properties = GProp_GProps()
-        for part in self._split_parts(split_result):
-            if isinstance(tool, Plane):
-                # A piece lies wholly on one side of the plane and so does its
-                # centre of mass. The geometric centre need not: that of a curved
-                # face is the middle of its surface, whether trimmed away or not.
-                calc_function = Shape.shape_properties_LUT[shapetype(part)]
-                assert calc_function is not None  # a split never yields a vertex
-                piece_properties = GProp_GProps()
-                calc_function(part, piece_properties)
-                piece_center = Vector(piece_properties.CentreOfMass())
-                is_up = tool.to_local_coords(piece_center).Z >= 0
-            else:
-                # Intersect self and the thickened tool
-                is_up_obj = _topods_bool_op(
-                    (part,), (tool_solid,), BRepAlgoAPI_Common()
+        def side(tool: Body) -> list[Body]:
+            return [
+                piece
+                for value in values
+                for piece in kernel.result_values(
+                    _kernel_call(sc.intersect, value, tool)
                 )
-                # Check for valid intersections
-                BRepGProp.LinearProperties_s(is_up_obj, properties)
-                # Mass represents the total length for linear properties
-                is_up = properties.Mass() >= TOLERANCE
-            (tops if is_up else bottoms).append(part)
+            ]
 
-        top = self._one_or_list(self._pieces(self._split_side(tops), history))
-        bottom = self._one_or_list(self._pieces(self._split_side(bottoms), history))
-
+        tops = side(top_tool) if keep != Keep.BOTTOM else []
+        bottoms = side(bottom_tool) if keep != Keep.TOP else []
+        if keep == Keep.ALL:
+            return ShapeList(self._pieces(tops + bottoms, None))
+        top = self._one_or_list(self._pieces(tops, None))
+        bottom = self._one_or_list(self._pieces(bottoms, None))
         if keep == Keep.BOTH:
             return (top, bottom)
         if keep == Keep.TOP:
@@ -2730,20 +2344,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         # this is unreachable until a Keep value is added
         raise ValueError(f"Unsupported Keep value {keep}")  # pragma: no cover
 
-    def _split_parts(self, split_result: TopoDS_Shape) -> list[TopoDS_Shape]:
-        """The pieces of a split to classify by side: the kernel's top-level
-        shapes. A shape whose halves the kernel leaves joined, a shell or a
-        wire, overrides this to classify its faces or edges instead."""
-        return get_top_level_topods_shapes(split_result)
-
-    def _split_side(self, parts: list[TopoDS_Shape]) -> list[TopoDS_Shape]:
-        """The pieces on one side of a split, reassembled where ``_split_parts``
-        took them apart; as they are by default."""
-        return parts
-
-    def _pieces(
-        self, parts: Iterable[TopoDS_Shape], history: ShapeHistory
-    ) -> list[Shape]:
+    def _pieces(self, parts: Iterable[Any], history: Any) -> list[Shape]:
         """Kernel shapes an operation on this shape made, as shapes of this
         class that carry its attributes and the operation's history"""
         pieces = [self.__class__.cast(part)._made_by(history) for part in parts]
@@ -2765,48 +2366,15 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             raise ValueError("Cannot tessellate an empty shape")
 
-        self.mesh(tolerance, angular_tolerance)
-
         vertices: list[Vector] = []
         triangles: list[tuple[int, int, int]] = []
-        offset = 0
-
-        for face in self.faces():
-            assert not face.is_empty
-            loc = TopLoc_Location()
-            poly = BRep_Tool.Triangulation_s(face.wrapped, loc)
-            if poly is None:
-                continue
-            trsf = loc.Transformation()
-            reverse = face.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
-
-            # add vertices
-            vertices += [
-                Vector(v.X(), v.Y(), v.Z())
-                for v in (
-                    poly.Node(i).Transformed(trsf) for i in range(1, poly.NbNodes() + 1)
-                )
-            ]
-            # add triangles
+        for value in kernel.bodies(self.wrapped, "tessellate"):
+            mesh = _kernel_call(sc.tessellate, value, tolerance, angular_tolerance)
+            offset = len(vertices)
+            vertices += [Vector(*p) for p in mesh.positions]
             triangles += [
-                (
-                    (
-                        t.Value(1) + offset - 1,
-                        t.Value(3) + offset - 1,
-                        t.Value(2) + offset - 1,
-                    )
-                    if reverse
-                    else (
-                        t.Value(1) + offset - 1,
-                        t.Value(2) + offset - 1,
-                        t.Value(3) + offset - 1,
-                    )
-                )
-                for t in poly.Triangles()
+                (a + offset, b + offset, c + offset) for a, b, c in mesh.triangles
             ]
-
-            offset += poly.NbNodes()
-
         return vertices, triangles
 
     def tessellate_with_uvs(
@@ -2852,181 +2420,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             - normals: list of Vector per-vertex normals
             - uvs: list of (u, v) texture coordinates per vertex
         """
-        if self.is_empty:
-            raise ValueError("Cannot tessellate an empty shape")
-
-        self.mesh(tolerance, angular_tolerance)
-
-        all_vertices: list[Vector] = []
-        all_triangles: list[tuple[int, int, int]] = []
-        all_normals: list[Vector] = []
-        all_uvs: list[tuple[float, float]] = []
-
-        # Per-face UV data for atlas packing
-        face_uv_ranges: list[dict] = []
-        offset = 0
-
-        for face in self.faces():
-            assert not face.is_empty
-            loc = TopLoc_Location()
-            poly = BRep_Tool.Triangulation_s(face.wrapped, loc)
-            if poly is None:
-                continue
-            trsf = loc.Transformation()
-            is_reversed = (
-                face.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
-            )
-            reverse_factor = -1.0 if is_reversed else 1.0
-            nb_nodes = poly.NbNodes()
-
-            # Extract rotation matrix and translation for numpy bulk transform
-            mat = trsf.VectorialPart()
-            tr = trsf.TranslationPart()
-            rot = np.array(
-                [
-                    [mat.Value(1, 1), mat.Value(1, 2), mat.Value(1, 3)],
-                    [mat.Value(2, 1), mat.Value(2, 2), mat.Value(2, 3)],
-                    [mat.Value(3, 1), mat.Value(3, 2), mat.Value(3, 3)],
-                ]
-            )
-            trans = np.array([tr.X(), tr.Y(), tr.Z()])
-
-            # Vertices — bulk extract via MapNodeArray + numpy transform
-            node_arr = poly.MapNodeArray()
-            coords = np.empty((nb_nodes, 3))
-            for i in range(1, nb_nodes + 1):
-                p = node_arr.Value(i)
-                coords[i - 1] = (p.X(), p.Y(), p.Z())
-            transformed = coords @ rot.T + trans
-            all_vertices.extend(Vector(row[0], row[1], row[2]) for row in transformed)
-
-            # Normals — bulk extract + numpy rotate (no translation)
-            if not poly.HasNormals():
-                poly.ComputeNormals()
-            norm_coords = np.empty((nb_nodes, 3))
-            for i in range(1, nb_nodes + 1):
-                d = poly.Normal(i)
-                norm_coords[i - 1] = (d.X(), d.Y(), d.Z())
-            rotated_normals = norm_coords @ rot.T * reverse_factor
-            all_normals.extend(
-                Vector(row[0], row[1], row[2]) for row in rotated_normals
-            )
-
-            # UV coordinates — bulk extract via MapUVNodeArray + numpy normalize
-            if poly.HasUVNodes():
-                uv_arr = poly.MapUVNodeArray()
-                uv_raw = np.empty((nb_nodes, 2))
-                for i in range(1, nb_nodes + 1):
-                    uv_pnt = uv_arr.Value(i)
-                    uv_raw[i - 1] = (uv_pnt.X(), uv_pnt.Y())
-
-                uv_min = uv_raw.min(axis=0)
-                uv_max = uv_raw.max(axis=0)
-                uv_range = uv_max - uv_min
-                uv_range[uv_range < TOLERANCE] = 1.0
-
-                # Compute arc-lengths of isoparametric curves for aspect ratio
-                u_min, v_min = uv_min
-                u_max, v_max = uv_max
-                arc_w, arc_h = float(uv_range[0]), float(uv_range[1])
-                try:
-                    surface = BRep_Tool.Surface_s(face.wrapped)
-                    u_center = (u_min + u_max) * 0.5
-                    v_center = (v_min + v_max) * 0.5
-                    viso = surface.VIso(v_center)
-                    uiso = surface.UIso(u_center)
-                    u_adaptor = GeomAdaptor_Curve(viso)
-                    v_adaptor = GeomAdaptor_Curve(uiso)
-                    arc_w = GCPnts_AbscissaPoint.Length_s(
-                        u_adaptor, u_min, u_max, TOLERANCE
-                    )
-                    arc_h = GCPnts_AbscissaPoint.Length_s(
-                        v_adaptor, v_min, v_max, TOLERANCE
-                    )
-                except Standard_Failure:
-                    # Degenerate/unsupported surface parameterization — fall back
-                    # to the raw UV-parameter extents computed above.
-                    pass
-
-                if arc_w < TOLERANCE:
-                    arc_w = 1.0
-                if arc_h < TOLERANCE:
-                    arc_h = 1.0
-
-                # Normalize UVs to [0, 1] per face (numpy vectorized)
-                uv_norm = (uv_raw - uv_min) / uv_range
-                if is_reversed:
-                    uv_norm[:, 0] = 1.0 - uv_norm[:, 0]
-
-                face_uv_ranges.append(
-                    {
-                        "start": len(all_uvs),
-                        "count": nb_nodes,
-                        "w": arc_w,
-                        "h": arc_h,
-                    }
-                )
-                all_uvs.extend((float(row[0]), float(row[1])) for row in uv_norm)
-            else:
-                all_uvs.extend((0.0, 0.0) for _ in range(nb_nodes))
-                face_uv_ranges.append(
-                    {
-                        "start": len(all_uvs) - nb_nodes,
-                        "count": nb_nodes,
-                        "w": 1.0,
-                        "h": 1.0,
-                    }
-                )
-
-            # Triangles
-            for t in poly.Triangles():
-                n1, n2, n3 = t.Value(1), t.Value(2), t.Value(3)
-                if is_reversed:
-                    n1, n2 = n2, n1
-                all_triangles.append(
-                    (n1 + offset - 1, n2 + offset - 1, n3 + offset - 1)
-                )
-
-            offset += nb_nodes
-
-        # Atlas packing: scale per-face UVs to world-space proportions and pack
-        # them into a single [0, 1] texture atlas.
-        if atlas_packing and face_uv_ranges:
-            # Each face occupies a rectangle sized by its physical arc-lengths so
-            # islands keep their real-world aspect ratios in the atlas.
-            positions = _pack2d(
-                face_uv_ranges,
-                width_fn=lambda r: tcast(dict, r)["w"],
-                length_fn=lambda r: tcast(dict, r)["h"],
-            )
-
-            # Normalize the overall packed extent into [0, 1].
-            pack_w = max(x + r["w"] for (x, _), r in zip(positions, face_uv_ranges))
-            pack_h = max(y + r["h"] for (_, y), r in zip(positions, face_uv_ranges))
-            scale = max(pack_w, pack_h)
-            if scale < TOLERANCE:
-                scale = 1.0
-            inv_scale = 1.0 / scale
-
-            for (px, py), info in zip(positions, face_uv_ranges):
-                start = info["start"]
-                count = info["count"]
-                # Island origin and size in normalized atlas space, inset on
-                # every side by the requested gutter (clamped so it never
-                # exceeds half the island).
-                bw = info["w"] * inv_scale
-                bh = info["h"] * inv_scale
-                gutter_u = min(atlas_gutter, bw * 0.5)
-                gutter_v = min(atlas_gutter, bh * 0.5)
-                bx = px * inv_scale + gutter_u
-                by = py * inv_scale + gutter_v
-                bw -= 2.0 * gutter_u
-                bh -= 2.0 * gutter_v
-                for j in range(start, start + count):
-                    u, v = all_uvs[j]
-                    all_uvs[j] = (u * bw + bx, v * bh + by)
-
-        return all_vertices, all_triangles, all_normals, all_uvs
+        raise gap("uv-tessellation", "a mesh with surface parameters")
 
     def to_splines(
         self, degree: int = 3, tolerance: float = 1e-3, nurbs: bool = False
@@ -3047,23 +2441,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             raise ValueError("Cannot approximate an empty shape")
-
-        params = ShapeCustom_RestrictionParameters()
-
-        result = ShapeCustom.BSplineRestriction_s(
-            self.wrapped,
-            tolerance,  # 3D tolerance
-            tolerance,  # 2D tolerance
-            degree,
-            1,  # dummy value, degree is leading
-            ga.GeomAbs_C0,
-            ga.GeomAbs_C0,
-            True,  # set degree to be leading
-            not nurbs,
-            params,
-        )
-
-        return self.__class__.cast(result)
+        raise gap("to-splines", "converting geometry to splines")
 
     def transform_geometry(self, t_matrix: Matrix) -> Self:
         """Apply affine transform
@@ -3084,22 +2462,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return self
-        if t_matrix.wrapped.Form() == gp_TrsfForm.gp_Other:
-            # a general affine transform (stretch, shear): only GTransform
-            # can apply it, at the cost of converting geometry to splines
-            return self._transformed(
-                lambda shape: BRepBuilderAPI_GTransform(
-                    shape, t_matrix.wrapped, True
-                ).Shape()
-            )
-        # a similarity: Transform applies it exactly and keeps the geometry
-        # types; GTransform would drop its scale factor, which a gp_GTrsf
-        # of any recognised form keeps apart from its matrix
-        return self._transformed(
-            lambda shape: BRepBuilderAPI_Transform(
-                shape, t_matrix.wrapped.Trsf(), True
-            ).Shape()
-        )
+        matrix = kernel.as_matrix(t_matrix._matrix)
+        return self._transformed(lambda value: kernel.transformed(value, matrix))
 
     def transform_shape(self, t_matrix: Matrix) -> Self:
         """Apply affine transform without changing type
@@ -3116,11 +2480,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return self
-        return self._transformed(
-            lambda shape: BRepBuilderAPI_Transform(
-                shape, t_matrix.wrapped.Trsf()
-            ).Shape()
-        )
+        matrix = kernel.as_matrix(t_matrix._matrix)
+        return self._transformed(lambda value: kernel.transformed(value, matrix))
 
     def transformed(
         self, rotate: VectorLike = (0, 0, 0), offset: VectorLike = (0, 0, 0)
@@ -3140,16 +2501,11 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         # Convert to a Vector of radians
         rotate_vector = Vector(rotate).multiply(DEG2RAD)
-        # Compute rotation matrix.
-        t_rx = gp_Trsf()
-        t_rx.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), rotate_vector.X)
-        t_ry = gp_Trsf()
-        t_ry.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), rotate_vector.Y)
-        t_rz = gp_Trsf()
-        t_rz.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), rotate_vector.Z)
-        t_o = gp_Trsf()
-        t_o.SetTranslation(Vector(offset).wrapped)
-        return self._apply_transform(t_o * t_rx * t_ry * t_rz)
+        t_rx = _rotation_matrix((0, 0, 0), (1, 0, 0), rotate_vector.X)
+        t_ry = _rotation_matrix((0, 0, 0), (0, 1, 0), rotate_vector.Y)
+        t_rz = _rotation_matrix((0, 0, 0), (0, 0, 1), rotate_vector.Z)
+        t_o = np.asarray(_translation(*Vector(offset)))
+        return self._apply_transform((t_o @ t_rx @ t_ry @ t_rz).tolist())
 
     def translate(self, vector: VectorLike, transform: bool = False) -> Self:
         """Translates this shape through a transformation.
@@ -3165,14 +2521,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:  # For backwards compatibility
             return self
 
-        transformation = gp_Trsf()
-        transformation.SetTranslation(Vector(vector).wrapped)
-
+        translation = _translation(*Vector(vector))
         if transform:
-            self_translated = self._apply_transform(transformation)
-        else:
-            self_translated = self.moved(Location(TopLoc_Location(transformation)))
-        return self_translated
+            return self._apply_transform(translation)
+        return self.moved(Location._from_matrix(translation))
 
     def wire(self) -> Wire:
         """Return the Wire"""
@@ -3182,172 +2534,91 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """wires - all the wires in this Shape, or those selected by ``select``"""
         return self._select(Shape.get_shape_list(self, "Wire"), select)
 
-    def _apply_transform(self, transformation: gp_Trsf) -> Self:
+    def _apply_transform(self, transformation: kernel.Matrix4) -> Self:
         """Private Apply Transform
 
         Apply the provided transformation matrix to a copy of Shape
 
         Args:
-            transformation (gp_Trsf): transformation matrix
+            transformation (list[list[float]]): 4x4 affine transformation
 
         Returns:
             Shape: copy of transformed Shape
         """
         if self.is_empty:
             return self
-        builders: list[BRepBuilderAPI_Transform] = []
-
-        def transform(shape: TopoDS_Shape) -> TopoDS_Shape:
-            builder = BRepBuilderAPI_Transform(shape, transformation, True)
-            builders.append(builder)
-            return builder.Shape()
-
-        shape_copy = self._transformed(transform)
-        # The geometry moved under each node's unchanged frame; so must its joints
+        shape_copy = self._transformed(
+            lambda value: kernel.transformed(value, transformation)
+        )
+        trsf = Matrix(transformation)
         for _, placed in self._placed_pairs(shape_copy):
             for joint in getattr(placed, "joints", {}).values():
-                joint._transform(transformation)
-        if self._history is not None and not self.children:
-            # the record follows the one transform of a shape without children;
-            # an assembly's compound is rebuilt from its children instead
-            history = ShapeHistory(
-                before=self._history.before,
-                brought=self._history.brought,
-            )
-            history.merge(self._history)
-            history.merge(
-                ShapeHistory.from_algorithm(
-                    builders[0], [self.wrapped], shape_copy.wrapped
-                )
-            )
-            shape_copy._made_by(history)
+                joint._transform(trsf)
         return shape_copy
 
     def _bool_op(
         self,
         args: Iterable[Shape],
         tools: Iterable[Shape],
-        operation: BRepAlgoAPI_BooleanOperation | BRepAlgoAPI_Splitter,
+        operation: str,
     ) -> Self | Compound:
         """Generic boolean operation
 
         Args:
-          args: Iterable[Shape]:
-          tools: Iterable[Shape]:
-          operation: Union[BRepAlgoAPI_BooleanOperation:
-          BRepAlgoAPI_Splitter]:
+          args: Iterable[Shape]: the shapes operated on
+          tools: Iterable[Shape]: the shapes they are fused with, cut by or
+            intersected with
+          operation: "fuse", "cut" or "intersect"
 
         Returns:
             Shape or Compound result
-
         """
         args = list(args)
         tools = list(tools)
-        # Find the highest order class from all the inputs Solid > Vertex. What
-        # is cut away takes no part: a cut leaves a shape of the kind cut from
         sources = [self] + args
-        if not isinstance(operation, BRepAlgoAPI_Cut):
+        if operation != "cut":
             sources += tools
         order_dict = {
             type(s): type(s).order for s in sources if hasattr(type(s), "order")
         }
         highest_order = sorted(order_dict.items(), key=lambda item: item[1])[-1]
-
-        # The base of the operation
         base = args[0] if isinstance(args, (list, tuple)) else args
 
-        arg = List_TopoDS_Shape()
-        for obj in args:
-            if not obj.is_empty:
-                arg.Append(obj._wrapped)
+        arg = [o.wrapped for o in args if not o.is_empty]
+        tool = [o.wrapped for o in tools if not o.is_empty]
 
-        tool = List_TopoDS_Shape()
-        for obj in tools:
-            if not obj.is_empty:
-                tool.Append(obj._wrapped)
+        if operation == "cut" and not arg:  # nothing less anything is still nothing
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
+        if operation == "intersect" and (not tool or not arg):
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
 
-        # Handle operations with "zero" shapes
-        topo_result = None
-        if isinstance(operation, BRepAlgoAPI_Cut):
-            if arg.IsEmpty():  # nothing less anything is still nothing
-                return Shape._zero_of(
-                    self, *Shape._operands(args), *Shape._operands(tools)
-                )
-            if tool.IsEmpty():
-                if arg.Extent() == 1:
-                    topo_result = arg.First()
-                else:
-                    topo_result = _make_topods_compound_from_shapes(arg)
-        elif isinstance(operation, BRepAlgoAPI_Fuse):
-            if tool.IsEmpty():
-                if arg.Extent() == 1:
-                    topo_result = arg.First()
-                else:
-                    topo_result = _make_topods_compound_from_shapes(arg)
-            elif arg.IsEmpty():
-                if tool.Extent() == 1:
-                    topo_result = tool.First()
-                else:
-                    topo_result = _make_topods_compound_from_shapes(tool)
-        elif isinstance(operation, BRepAlgoAPI_Common):
-            if tool.IsEmpty() or arg.IsEmpty():
-                return Shape._zero_of(
-                    self, *Shape._operands(args), *Shape._operands(tools)
-                )
+        values: list[Any]
+        if operation in ("cut", "fuse") and not tool:
+            values = arg
+        elif operation == "fuse" and not arg:
+            values = tool
+        else:
+            values = _boolean(arg, tool, operation)
 
-        # The arguments were there before and the tools are brought in. An
-        # empty record means every input sub-shape came through untouched,
-        # which is what the shortcuts above produce
-        before = [o._wrapped for o in args if not o.is_empty]
-        brought = [o._wrapped for o in tools if not o.is_empty]
-        history = ShapeHistory(before=before, brought=brought)
-        if topo_result is None:
-            operation.SetArguments(arg)
-            operation.SetTools(tool)
-
-            operation.SetRunParallel(True)
-            operation.Build()
-
-            topo_result = downcast(operation.Shape())
-            history = ShapeHistory.from_boolean(operation, before, brought)
-
-        # Clean
-        if SkipClean.clean:
-            upgrader = ShapeUpgrade_UnifySameDomain(topo_result, True, True, True)
-            upgrader.AllowInternalEdges(False)
-            # see Shape.clean: OCP gives OCCT failures no common base class
-            try:
-                upgrader.Build()
-                topo_result = downcast(upgrader.Shape())
-                history.merge(ShapeHistory.from_unify(upgrader))
-            except Exception:  # pylint: disable=broad-exception-caught
-                warnings.warn("Boolean operation unable to clean", stacklevel=2)
-
-        # Remove unnecessary TopoDS_Compound around single shape
-        if isinstance(topo_result, TopoDS_Compound):
-            topo_result = unwrap_topods_compound(topo_result, True)
-
-        if isinstance(topo_result, TopoDS_Compound) and highest_order[1] != 4:
-            results = ShapeList(
-                highest_order[0].cast(s)
-                for s in get_top_level_topods_shapes(topo_result)
-            )
+        if not values:
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
+        if len(values) > 1 and highest_order[1] != 4:
+            results = ShapeList(highest_order[0].cast(v) for v in values)
             for result in results:
                 base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-                result._made_by(history)
             result = Shape.make_composite(results, highest_order[1])
             base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-            return result._made_by(history)
-
-        result = highest_order[0].cast(topo_result)
+            return result
+        value = values[0] if len(values) == 1 else kernel.Group(values)
+        result = highest_order[0].cast(value)
         base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-        return result._made_by(history)
+        return result
 
     def _bool_op_list(
         self,
         args: Iterable[Shape],
         tools: Iterable[Shape],
-        operation: BRepAlgoAPI_BooleanOperation | BRepAlgoAPI_Splitter,
+        operation: str,
     ) -> ShapeList:
         """Generic boolean operation that always returns ShapeList.
 
@@ -3366,11 +2637,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         result = self._bool_op(args, tools, operation)
         if result.is_empty:
             return ShapeList()
-        if isinstance(result.wrapped, TopoDS_Compound):
-            pieces = result.get_top_level_shapes()
-            for piece in pieces:
-                piece._made_by(result._history)  # the same operation made them all
-            return pieces
+        if isinstance(result.wrapped, Group):
+            return result.get_top_level_shapes()
         return ShapeList([result])
 
     def _ocp_section(
@@ -3397,30 +2665,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty or not other:
             return (ShapeList(), ShapeList())
-
-        section = BRepAlgoAPI_Section(self.wrapped, other.wrapped)
-        section.SetRunParallel(True)
-        section.Approximation(True)
-        section.ComputePCurveOn1(True)
-        section.ComputePCurveOn2(True)
-        section.Build()
-
-        # Get the resulting shapes from the intersection
-        intersection_shape: TopoDS_Shape = section.Shape()
-
-        vertices: list[Vertex] = []
-        # Iterate through the intersection shape to find intersection points/edges
-        explorer = TopExp_Explorer(intersection_shape, TopAbs_ShapeEnum.TopAbs_VERTEX)
-        while explorer.More():
-            vertices.append(self.__class__.cast(downcast(explorer.Current())))
-            explorer.Next()
-        edges: ShapeList[Edge] = ShapeList()
-        explorer = TopExp_Explorer(intersection_shape, TopAbs_ShapeEnum.TopAbs_EDGE)
-        while explorer.More():
-            edges.append(self.__class__.cast(downcast(explorer.Current())))
-            explorer.Next()
-
-        return (ShapeList(dict.fromkeys(vertices)), edges)
+        raise gap("section", "the section of two shapes")
 
     def _repr_html_(self):
         """Jupyter 3D representation support"""
@@ -3558,45 +2803,29 @@ class GroupBy(Generic[T, K]):
                     printer.pretty(item)
 
 
-def find_same_topods(
-    query: TopoDS_Shape, candidates: Iterable[TopoDS_Shape]
-) -> TopoDS_Shape | None:
-    """Find the candidate that is ``query``, allowing for a relocation.
-
-    Moving a shape leaves its TShape alone and changes only its Location, so a
-    sub-shape taken out of a container and then moved no longer answers
-    ``IsSame`` (same TShape *and* Location) against the container's own
-    sub-shapes even though the geometry is shared. An exact ``IsSame`` match is
-    preferred; failing that, the first ``IsPartner`` match (same TShape at
-    another Location) is returned. The exact pass has to come first because a
-    container can hold one TShape at several locations.
+def find_same_topods(query: Any, candidates: Iterable[Any]) -> Any | None:
+    """Find the candidate that is ``query``: the same kernel shape at the same
+    place (kernel values have no shared geometry at another place to match)
 
     Args:
-        query (TopoDS_Shape): the shape to look for
-        candidates (Iterable[TopoDS_Shape]): the container's sub-shapes
+        query: the kernel value to look for
+        candidates (Iterable): the container's sub-shapes
 
     Returns:
-        TopoDS_Shape | None: the matching candidate, or None if there isn't one
+        the matching candidate, or None if there isn't one
     """
-    candidates = list(candidates)
     for candidate in candidates:
-        if candidate.IsSame(query):
-            return candidate
-    for candidate in candidates:
-        if candidate.IsPartner(query):
+        if kernel.same(candidate, query):
             return candidate
     return None
 
 
-def relocation_between(source: TopoDS_Shape, target: TopoDS_Shape) -> TopLoc_Location:
-    """The Location that carries ``source``'s frame onto ``target``'s.
-
-    For two shapes sharing a TShape at different Locations (see
-    :func:`find_same_topods`) this is the move that took one to the other, and
-    ``Moved`` with it brings anything found beside ``source`` into ``target``'s
-    frame.
-    """
-    return target.Location().Multiplied(source.Location().Inverted())
+def relocation_between(source: Any, target: Any) -> Location:
+    """The Location that carries ``source``'s placement onto ``target``'s."""
+    relative = kernel.compose(
+        kernel.inverse(kernel.placement_of(source)), kernel.placement_of(target)
+    )
+    return Location() if relative is None else Location._from_matrix(relative)
 
 
 def topo_distance_to(
@@ -3653,12 +2882,12 @@ def topo_distance_to(
         "Shell": "shells",
         "Solid": "solids",
     }
-    connector_enum_lut = {
-        "Edge": ta.TopAbs_VERTEX,
-        "Wire": ta.TopAbs_VERTEX,
-        "Face": ta.TopAbs_EDGE,
-        "Shell": ta.TopAbs_FACE,
-        "Solid": ta.TopAbs_FACE,
+    connector_lut = {
+        "Edge": "Vertex",
+        "Wire": "Vertex",
+        "Face": "Edge",
+        "Shell": "Face",
+        "Solid": "Face",
     }
 
     if peer_type not in plural_lut:
@@ -3673,77 +2902,49 @@ def topo_distance_to(
         raise ValueError("Topological distance requires a shared topo_parent")
 
     peers = tcast(ShapeList[Shape], getattr(parent, plural_lut[peer_type])())
-    shape_hasher = TopTools_ShapeMapHasher()
     peer_lookup = {
-        shape_hasher(peer.wrapped): peer for peer in peers if not peer.is_empty
+        kernel.same_key(peer.wrapped): peer for peer in peers if not peer.is_empty
     }
-    peer_topods = [peer.wrapped for peer in peers if not peer.is_empty]
 
     def peer_of(shape: Shape) -> Shape | None:
-        """The peer that ``shape`` is, allowing for the shape having been moved."""
+        """The peer that ``shape`` is, here or in a moved copy of the parent"""
         if shape.is_empty:
             return None
-        peer = peer_lookup.get(shape_hasher(shape.wrapped))
-        if peer is None:
-            match = find_same_topods(shape.wrapped, peer_topods)
-            if match is not None:
-                peer = peer_lookup[shape_hasher(match)]
-        return peer
+        found = peer_lookup.get(kernel.same_key(shape.wrapped))
+        if found is None and isinstance(shape.wrapped, kernel.VIEWS):
+            # the same sub-shape of a body that is a moved copy of the parent's
+            value = shape.wrapped
+            for key, peer in peer_lookup.items():
+                if (
+                    type(key) is type(value)
+                    and key.index == value.index
+                    and key.body.shares_kernel_body(value.body)
+                ):
+                    return peer
+        return found
 
+    neighbors_of: dict[Shape, set[Shape]] = {peer: set() for peer in peers}
     if peer_type == "Vertex":
-        vertex_neighbors: dict[Shape, set[Shape]] = {peer: set() for peer in peers}
-        vertex_edge_map = (
-            IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-        )
-        TopExp.MapShapesAndAncestors_s(
-            parent.wrapped,
-            ta.TopAbs_VERTEX,
-            ta.TopAbs_EDGE,
-            vertex_edge_map,
-        )
-
-        for index in range(vertex_edge_map.Extent()):
-            vertex_wrapped = TopoDS.Vertex(vertex_edge_map.FindKey(index + 1))
-            vertex_peer = peer_lookup.get(shape_hasher(vertex_wrapped))
-            if vertex_peer is None:
-                continue
-
-            for edge_wrapped in list_shapes(
-                vertex_edge_map.FindFromKey(vertex_wrapped)
-            ):
-                edge = TopoDS.Edge(edge_wrapped)
-                vertex0 = TopoDS_Vertex()
-                vertex1 = TopoDS_Vertex()
-                TopExp.Vertices_s(edge, vertex0, vertex1)
-
-                for neighbor_wrapped in (vertex0, vertex1):
-                    neighbor = peer_lookup.get(shape_hasher(neighbor_wrapped))
-                    if neighbor is not None and neighbor != vertex_peer:
-                        vertex_neighbors[vertex_peer].add(neighbor)
+        for edge in kernel.entities(parent.wrapped, "Edge"):
+            ends = [
+                peer_lookup.get(kernel.same_key(v))
+                for v in kernel.entities(edge, "Vertex")
+            ]
+            ends = [end for end in ends if end is not None]
+            for end in ends:
+                neighbors_of[end].update(n for n in ends if n != end)
     else:
-        connector_peer_map = (
-            IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-        )
-        TopExp.MapShapesAndAncestors_s(
-            parent.wrapped,
-            connector_enum_lut[peer_type],
-            Shape.inverse_shape_LUT[peer_type],
-            connector_peer_map,
-        )
-
-        peer_connectors: dict[Shape, list[TopoDS_Shape]] = {peer: [] for peer in peers}
-        connector_to_peers: dict[TopoDS_Shape, list[Shape]] = {}
-
-        for index in range(connector_peer_map.Extent()):
-            connector = connector_peer_map.FindKey(index + 1)
-            connected_peers = []
-            for peer_wrapped in list_shapes(connector_peer_map.FindFromKey(connector)):
-                peer = peer_lookup.get(shape_hasher(peer_wrapped))
-                if peer is None:
-                    continue
-                connected_peers.append(peer)
-                peer_connectors[peer].append(connector)
-            connector_to_peers[connector] = connected_peers
+        connector_to_peers: dict[Any, list[Shape]] = {}
+        for peer in peers:
+            if peer.is_empty:
+                continue
+            for connector in kernel.entities(peer.wrapped, connector_lut[peer_type]):
+                connector_to_peers.setdefault(kernel.same_key(connector), []).append(
+                    peer
+                )
+        for connected in connector_to_peers.values():
+            for peer in connected:
+                neighbors_of[peer].update(n for n in connected if n != peer)
 
     distances: dict[Shape, int] = {}
     frontier: deque[Shape] = deque()
@@ -3755,15 +2956,7 @@ def topo_distance_to(
 
     while frontier:
         current = frontier.popleft()
-        if peer_type == "Vertex":
-            neighbors = vertex_neighbors[current]
-        else:
-            neighbors = {
-                peer
-                for connector in peer_connectors[current]
-                for peer in connector_to_peers[connector]
-                if peer != current
-            }
+        neighbors = neighbors_of[current]
 
         for neighbor in neighbors:
             if neighbor in distances:
@@ -3933,12 +3126,13 @@ class ShapeList(list[T]):
             if isinstance(shape, Vector):
                 expanded.append(shape)
             elif hasattr(shape, "wrapped"):
-                if isinstance(shape.wrapped, TopoDS_Compound):
+                kind = None if shape.is_empty else kernel.kind_of(shape.wrapped)
+                if kind == "Compound":
                     # Recursively expand nested compounds
                     expanded.extend(ShapeList(list(shape)).expand())
-                elif isinstance(shape.wrapped, TopoDS_Shell):
+                elif kind == "Shell":
                     expanded.extend(shape.faces())
-                elif isinstance(shape.wrapped, TopoDS_Wire):
+                elif kind == "Wire":
                     expanded.extend(shape.edges())
                 elif not shape.is_empty:
                     expanded.append(shape)
@@ -4023,35 +3217,17 @@ class ShapeList(list[T]):
         # could be moved out maybe?
         def axis_parallel_predicate(axis: Axis, tolerance: float):
             def pred(shape: Shape):
-                if (
-                    isinstance(shape.wrapped, TopoDS_Face)
-                    and GeomLib_IsPlanarSurface(
-                        BRep_Tool.Surface_s(shape.wrapped), TOLERANCE
-                    ).IsPlanar()
-                ):
-                    gp_pnt = gp_Pnt()
-                    surface_normal = gp_Vec()
-                    u_val, _, v_val, _ = BRepTools.UVBounds_s(shape.wrapped)
-                    BRepGProp_Face(shape.wrapped).Normal(
-                        u_val, v_val, gp_pnt, surface_normal
+                if shape.is_empty:
+                    return False
+                kind = kernel.kind_of(shape.wrapped)
+                if kind == "Face" and _is_planar_face(shape.wrapped):
+                    shape_axis = Axis(
+                        shape.center(), _planar_face_normal(shape.wrapped)
                     )
-                    normalized_surface_normal = Vector(
-                        surface_normal.X(), surface_normal.Y(), surface_normal.Z()
-                    ).normalized()
-                    shape_axis = Axis(shape.center(), normalized_surface_normal)
                 elif getattr(shape, "axis_of_rotation", None) is not None:
                     shape_axis = getattr(shape, "axis_of_rotation")
-                elif (
-                    isinstance(shape.wrapped, TopoDS_Edge)
-                    and shape.geom_type == GeomType.LINE
-                ):
-                    curve = shape.geom_adaptor()
-                    umin = curve.FirstParameter()
-                    tmp = gp_Pnt()
-                    res = gp_Vec()
-                    curve.D1(umin, tmp, res)
-                    start_pos = Vector(tmp)
-                    start_dir = Vector(gp_Dir(res))
+                elif kind == "Edge" and shape.geom_type == GeomType.LINE:
+                    start_pos, start_dir = _edge_start(shape.wrapped)
                     shape_axis = Axis(start_pos, start_dir)
                 else:
                     return False
@@ -4063,40 +3239,18 @@ class ShapeList(list[T]):
             plane_axis = Axis(plane.origin, plane.z_dir)
 
             def pred(shape: Shape):
-
-                if (
-                    isinstance(shape.wrapped, TopoDS_Face)
-                    and GeomLib_IsPlanarSurface(
-                        BRep_Tool.Surface_s(shape.wrapped), TOLERANCE
-                    ).IsPlanar()
-                ):
-                    gp_pnt: gp_Pnt = gp_Pnt()
-                    surface_normal: gp_Vec = gp_Vec()
-                    u_val, _, v_val, _ = BRepTools.UVBounds_s(shape.wrapped)
-                    BRepGProp_Face(shape.wrapped).Normal(
-                        u_val, v_val, gp_pnt, surface_normal
-                    )
-                    normalized_surface_normal = Vector(surface_normal).normalized()
-                    shape_axis = Axis(shape.center(), normalized_surface_normal)
-                    return plane_axis.is_parallel(shape_axis, tolerance)
-                if isinstance(shape.wrapped, TopoDS_Wire):
-                    return all(pred(e) for e in shape.edges())
-                if isinstance(shape.wrapped, TopoDS_Edge):
-                    if shape.location is None:
-                        return False
-                    plane_xyz = tcast(
-                        gp_XYZ,
-                        (
-                            tcast(Plane, Location(shape.location).inverse() * plane)
-                        ).z_dir.wrapped.XYZ(),
-                    )
-                    t_edge = tcast(BRep_TEdge, shape.wrapped.TShape())
-                    for curve in t_edge.Curves():
-                        if curve.IsCurve3D():
-                            return ShapeAnalysis_Curve.IsPlanar_s(
-                                curve.Curve3D(), plane_xyz, tolerance
-                            )
+                if shape.is_empty:
                     return False
+                kind = kernel.kind_of(shape.wrapped)
+                if kind == "Face" and _is_planar_face(shape.wrapped):
+                    shape_axis = Axis(
+                        shape.center(), _planar_face_normal(shape.wrapped)
+                    )
+                    return plane_axis.is_parallel(shape_axis, tolerance)
+                if kind == "Wire":
+                    return all(pred(e) for e in shape.edges())
+                if kind == "Edge":
+                    return _edge_is_planar(shape.wrapped, plane.z_dir, tolerance)
                 return False
 
             return pred
@@ -4282,8 +3436,6 @@ class ShapeList(list[T]):
                 return obj.convexity
 
         elif isinstance(group_by, Axis):
-            if group_by.wrapped is None:
-                raise ValueError("Cannot group by an empty axis")
             assert group_by.location is not None
             axis_as_location = group_by.location.inverse()
 
@@ -4297,7 +3449,7 @@ class ShapeList(list[T]):
             raise ValueError("Cannot group by an empty object")
 
         elif hasattr(group_by, "wrapped") and isinstance(
-            group_by.wrapped, (TopoDS_Edge, TopoDS_Wire)
+            group_by.wrapped, (kernel.EdgeView, kernel.Curve) + kernel.WIRES
         ):
 
             def key_f(obj):
@@ -4421,8 +3573,6 @@ class ShapeList(list[T]):
             objects = sorted(self, key=sort_by.__get__, reverse=reverse)
 
         elif isinstance(sort_by, Axis):
-            if sort_by.wrapped is None:
-                raise ValueError("Cannot sort by an empty axis")
             assert sort_by.location is not None
             axis_as_location = sort_by.location.inverse()
             objects = sorted(
@@ -4435,7 +3585,7 @@ class ShapeList(list[T]):
         elif not sort_by:
             raise ValueError("Cannot sort by an empty object")
         elif hasattr(sort_by, "wrapped") and isinstance(
-            sort_by.wrapped, (TopoDS_Edge, TopoDS_Wire)
+            sort_by.wrapped, (kernel.EdgeView, kernel.Curve) + kernel.WIRES
         ):
 
             def u_of_closest_center(obj) -> float:
@@ -4622,31 +3772,31 @@ class Joint(ABC):
         self.parent = parent
 
     @staticmethod
-    def _transformed_location(location: Location, transformation: gp_Trsf) -> Location:
+    def _transformed_location(location: Location, transformation: Matrix) -> Location:
         """``location`` under a kernel transformation. The origin is transformed as
         a point and the X and Z directions as directions, with Y recomputed to keep
         the frame right-handed, as ``Location.mirror`` does for a reflection."""
         plane = Plane(location)
         return Location(
             Plane(
-                origin=Vector(plane.origin.to_pnt().Transformed(transformation)),
-                x_dir=Vector(plane.x_dir.to_dir().Transformed(transformation)),
-                z_dir=Vector(plane.z_dir.to_dir().Transformed(transformation)),
+                origin=_transformed_point(transformation, plane.origin),
+                x_dir=_transformed_direction(transformation, plane.x_dir),
+                z_dir=_transformed_direction(transformation, plane.z_dir),
             )
         )
 
     @staticmethod
     def _transformed_direction(
-        direction: Vector, transformation: gp_Trsf, frame: Location
+        direction: Vector, transformation: Matrix, frame: Location
     ) -> Vector:
         """A direction given in ``frame`` under a kernel transformation applied in
         world coordinates, returned in ``frame`` again"""
         world = (frame * Location(direction)).position - frame.position
-        transformed = Vector(world.to_dir().Transformed(transformation))
+        transformed = _transformed_direction(transformation, world)
         inverse = frame.inverse()
         return (inverse * Location(transformed)).position - inverse.position
 
-    def _transform(self, transformation: gp_Trsf) -> None:
+    def _transform(self, transformation: Matrix) -> None:
         """Apply the kernel transformation its part's geometry was given to the
         joint, in world coordinates; the part's frame is unchanged by it"""
         frame = Joint._frame_of(self.parent)
@@ -4658,8 +3808,8 @@ class Joint(ABC):
         elif hasattr(self, "relative_axis"):
             world_axis = self.relative_axis.located(frame)
             self.relative_axis = Axis(
-                Vector(world_axis.position.to_pnt().Transformed(transformation)),
-                Vector(world_axis.direction.to_dir().Transformed(transformation)),
+                _transformed_point(transformation, world_axis.position),
+                _transformed_direction(transformation, world_axis.direction),
             ).located(frame.inverse())
         else:  # pragma: no cover - all current concrete joints use one representation
             raise TypeError(f"Unsupported joint type {type(self).__name__}")
@@ -4909,265 +4059,778 @@ def _faces_of(result: Shape | Iterable[Shape] | None) -> ShapeList[Face]:
         return ShapeList()
     faces: ShapeList[Face] = ShapeList()
     for shape in [result] if isinstance(result, Shape) else result:
-        if not shape.is_empty and shapetype(shape.wrapped) == ta.TopAbs_FACE:
+        if not shape.is_empty and kernel.kind_of(shape.wrapped) == "Face":
             faces.append(tcast("Face", shape))
         else:
             faces.extend(shape.faces())
     return faces
 
 
-def _topods_area(shape: TopoDS_Shape) -> float:
-    """The surface area of a shape's faces"""
-    properties = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, properties)
-    return properties.Mass()
+# ---- kernel helpers ----
 
 
-def _sew_topods_faces(
-    faces: Iterable[TopoDS_Face], tolerance: float = TOLERANCE
-) -> TopoDS_Shape:
-    """Sew faces into a shell if possible
+def _checked_value(obj: Any) -> Any:
+    """``obj`` if it is a kernel value a shape can hold
 
-    Args:
-        faces (Iterable[TopoDS_Face]): the faces to sew
-        tolerance (float, optional): largest gap between edges that are sewn
-            as one. Defaults to TOLERANCE.
+    Raises:
+        KernelGapError: an OpenCASCADE shape, made by a function not moved to
+            this kernel yet
+        TypeError: anything else
     """
-    shell_builder = BRepBuilderAPI_Sewing(tolerance)
-    for face in faces:
-        shell_builder.Add(face)
-    shell_builder.Perform()
-    return downcast(shell_builder.SewedShape())
+    if isinstance(obj, kernel.Body):
+        return kernel.empty() if obj.kind == "empty" else obj
+    if isinstance(obj, (Group, Chain, sc.Wire, Point, kernel.Curve) + kernel.VIEWS):
+        return obj
+    if type(obj).__module__.startswith("OCP"):
+        raise gap(
+            "occt-shape",
+            f"an OpenCASCADE {type(obj).__name__} (made by a function not yet "
+            "moved to this kernel)",
+        )
+    raise TypeError(f"A shape cannot hold a {type(obj).__name__}")
 
 
-def _topods_bool_op(
-    args: Iterable[TopoDS_Shape],
-    tools: Iterable[TopoDS_Shape],
-    operation: BRepAlgoAPI_BooleanOperation | BRepAlgoAPI_Splitter,
-) -> TopoDS_Shape:
-    """Generic boolean operation for TopoDS_Shapes
+def _matrix_of(location: Location) -> kernel.Matrix4:
+    """The 4x4 matrix of a Location"""
+    return location._matrix.tolist()  # pylint: disable=protected-access
 
-    Args:
-        args: Iterable[TopoDS_Shape]:
-        tools: Iterable[TopoDS_Shape]:
-        operation: BRepAlgoAPI_BooleanOperation | BRepAlgoAPI_Splitter:
 
-    Returns: TopoDS_Shape
+def _location_of(value: Any) -> Location:
+    """The Location a kernel value is placed at"""
+    placement = kernel.placement_of(value)
+    return Location() if placement is None else Location._from_matrix(placement)
 
+
+def _translation(x: float, y: float, z: float) -> kernel.Matrix4:
+    """The 4x4 matrix of a translation"""
+    return [
+        [1.0, 0.0, 0.0, float(x)],
+        [0.0, 1.0, 0.0, float(y)],
+        [0.0, 0.0, 1.0, float(z)],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+
+def _rotation_matrix(
+    origin: VectorLike, direction: VectorLike, angle: float
+) -> np.ndarray:
+    """The 4x4 matrix of a rotation by ``angle`` radians about an axis"""
+    # pylint: disable=import-outside-toplevel
+    from build123d.geometry import _Trsf
+
+    return _Trsf.from_axis_rotation(
+        tuple(Vector(origin)), tuple(Vector(direction).normalized()), angle
+    ).affine()
+
+
+def _transformed_point(transformation: Matrix, point: VectorLike) -> Vector:
+    """A point under a transformation"""
+    return Vector(*kernel.transform_point(transformation._matrix, tuple(Vector(point))))
+
+
+def _transformed_direction(transformation: Matrix, direction: VectorLike) -> Vector:
+    """A unit direction under a transformation (its linear part)"""
+    turned = kernel.transform_direction(
+        transformation._matrix, tuple(Vector(direction))
+    )
+    return Vector(*turned).normalized()
+
+
+def _kernel_call(function: Callable, *args: Any) -> Any:
+    """Call the kernel"""
+    return function(*args)
+
+
+def _children_of(value: Any) -> list:
+    """The values one level down, as a kernel's iterator gives them"""
+    if isinstance(value, Group):
+        return list(value.placed_items())
+    kind = kernel.kind_of(value)
+    if kind == "Solid":
+        return kernel.entities(value, "Shell")
+    if kind == "Shell":
+        return kernel.entities(value, "Face")
+    if kind == "Face":
+        return kernel.entities(value, "Wire")
+    if kind == "Wire":
+        return kernel.wire_edges(value)
+    if kind == "Edge":
+        return kernel.entities(value, "Vertex")
+    return []
+
+
+def _distinct_copy(value: Any) -> Any:
+    """A value with the same geometry that is not the same shape as ``value``"""
+    if isinstance(value, Group):
+        return Group((_distinct_copy(v) for v in value.items), value.placement)
+    if isinstance(value, Chain):
+        return Chain(_distinct_copy(e) for e in value)
+    if isinstance(value, sc.Wire):
+        return kernel.free_wire([c.moved(kernel.IDENTITY) for c in value.curves])
+    if isinstance(value, Point):
+        return Point(*value.base, value.placement)
+    if isinstance(value, kernel.VIEWS):
+        value = kernel.to_free(value)
+    if isinstance(value, (kernel.Body, kernel.Curve)):
+        return value.moved(kernel.IDENTITY)
+    return _distinct_copy(value)
+
+
+def _picklable(value: Any) -> Any:
+    """A value that pickles: views are taken out of their bodies"""
+    if isinstance(value, Group):
+        return Group((_picklable(v) for v in value.items), value.placement)
+    if isinstance(value, Chain):
+        return Chain(_picklable(e) for e in value)
+    if isinstance(value, sc.Wire):
+        # pickles as the chain of its curves
+        return Chain(value.curves)
+    if isinstance(value, kernel.VIEWS):
+        return kernel.to_free(value)
+    return value
+
+
+def _area(value: Any) -> float:
+    """The surface area of a value's faces"""
+    if isinstance(value, Group):
+        return sum(_area(v) for v in kernel.top_level(value))
+    kind = kernel.kind_of(value)
+    if isinstance(value, kernel.Body):
+        return value.area()
+    if kind == "Face":
+        return kernel.face_view(value).area()
+    if kind == "Shell":
+        return sum(f.area() for f in kernel.entities(value, "Face"))
+    return 0.0
+
+
+def _gauss_points(count: int = 24) -> tuple[np.ndarray, np.ndarray]:
+    return np.polynomial.legendre.leggauss(count)
+
+
+def _edge_properties(edge: Any) -> tuple[float, np.ndarray]:
+    """Length and centre of an edge's curve, integrated along its parameter"""
+    start, end = edge.interval
+    nodes, weights = _gauss_points()
+    pieces = 8
+    length = 0.0
+    moment = np.zeros(3)
+    step = (end - start) / pieces
+    for piece in range(pieces):
+        low = start + piece * step
+        for node, weight in zip(nodes, weights):
+            t = low + (node + 1.0) * step / 2.0
+            speed = float(np.linalg.norm(edge.derivative_at(t)))
+            w = weight * speed * step / 2.0
+            length += w
+            moment += w * np.asarray(edge.point_at(t))
+    return length, moment / length if length > 0 else np.asarray(edge.point_at(start))
+
+
+def _mass_properties(value: Any) -> dict[str, Any]:
+    """The kernel's mass properties of a value, by its dimension
+
+    ``volume`` is the measure of the value's dimension (volume of solids, area
+    of faces, length of edges), ``center`` its centroid and ``tensor`` (for
+    solids only) its inertia tensor about the centroid.
     """
-    args = list(args)
-    tools = list(tools)
-    arg = List_TopoDS_Shape()
-    for obj in args:
-        arg.Append(obj)
-
-    tool = List_TopoDS_Shape()
-    for obj in tools:
-        tool.Append(obj)
-
-    operation.SetArguments(arg)
-    operation.SetTools(tool)
-
-    operation.SetRunParallel(True)
-    operation.Build()
-
-    result = downcast(operation.Shape())
-    # Remove unnecessary TopoDS_Compound around single shape
-    if isinstance(result, TopoDS_Compound):
-        result = unwrap_topods_compound(result, True)
-
-    return result
-
-
-def _topods_entities(shape: TopoDS_Shape, topo_type: Shapes) -> list[TopoDS_Shape]:
-    """Return the TopoDS_Shapes of topo_type from this TopoDS_Shape"""
-    out = {}  # using dict to prevent duplicates
-
-    explorer = TopExp_Explorer(shape, Shape.inverse_shape_LUT[topo_type])
-
-    while explorer.More():
-        item = explorer.Current()
-        out[hash(item)] = item  # needed to avoid pseudo-duplicate entities
-        explorer.Next()
-
-    return list(out.values())
+    if isinstance(value, Group):
+        parts = [
+            _mass_properties(v)
+            for v in kernel.top_level(value)
+            if kernel.kind_of(v) == "Solid"
+        ]
+        return _combined(parts)
+    kind = kernel.kind_of(value)
+    if kind == "Solid":
+        return value.mass_properties()
+    if kind in ("Face", "Shell"):
+        faces = [value] if kind == "Face" else kernel.entities(value, "Face")
+        parts = []
+        for face in faces:
+            view = kernel.face_view(face)
+            parts.append(
+                {"volume": view.area(), "center": view.center(), "tensor": None}
+            )
+        return _combined(parts)
+    if kind in ("Edge", "Wire"):
+        edges = [value] if kind == "Edge" else kernel.wire_edges(value)
+        parts = []
+        for edge in edges:
+            length, center = _edge_properties(edge)
+            parts.append({"volume": length, "center": center, "tensor": None})
+        return _combined(parts)
+    point = value.point if isinstance(value, (Point, kernel.VertexView)) else (0, 0, 0)
+    return {"volume": 0.0, "center": point, "tensor": [[0.0] * 3 for _ in range(3)]}
 
 
-def _topods_face_normal_at(face: TopoDS_Face, surface_point: gp_Pnt) -> Vector:
-    """Find the normal at a point on surface"""
-    surface = BRep_Tool.Surface_s(face)
-
-    # project point on surface
-    projector = GeomAPI_ProjectPointOnSurf(surface_point, surface)
-    u_val, v_val = projector.LowerDistanceParameters()
-
-    gp_pnt = gp_Pnt()
-    normal = gp_Vec()
-    BRepGProp_Face(face).Normal(u_val, v_val, gp_pnt, normal)
-
-    return Vector(normal).normalized()
-
-
-def downcast(obj: TopoDS_Shape) -> TopoDS_Shape:
-    """Downcasts a TopoDS object to suitable specialized type
-
-    Args:
-      obj: TopoDS_Shape:
-
-    Returns:
-
-    """
-
-    f_downcast: Any = Shape.downcast_LUT[shapetype(obj)]
-    return_value = f_downcast(obj)
-
-    return return_value
+def _combined(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Mass properties of several parts together"""
+    if len(parts) == 1:
+        return parts[0]
+    total = sum(p["volume"] for p in parts)
+    if total == 0:
+        return {
+            "volume": 0.0,
+            "center": (0.0, 0.0, 0.0),
+            "tensor": [[0.0] * 3 for _ in range(3)],
+        }
+    center = sum(np.asarray(p["center"]) * p["volume"] for p in parts) / total
+    if any(p["tensor"] is None for p in parts):
+        tensor = None
+    else:
+        # parallel axis theorem: each part's tensor moved to the common centre
+        tensor = np.zeros((3, 3))
+        for p in parts:
+            offset = np.asarray(p["center"]) - center
+            tensor += np.asarray(p["tensor"]) + p["volume"] * (
+                np.dot(offset, offset) * np.eye(3) - np.outer(offset, offset)
+            )
+        tensor = tensor.tolist()
+    return {"volume": total, "center": tuple(center.tolist()), "tensor": tensor}
 
 
-def fix(obj: TopoDS_Shape) -> TopoDS_Shape:
-    """Fix a TopoDS object to suitable specialized type
-
-    Args:
-      obj: TopoDS_Shape:
-
-    Returns:
-
-    """
-
-    shape_fix = ShapeFix_Shape(obj)
-    shape_fix.Perform()
-
-    return downcast(shape_fix.Shape())
+def _is_valid(value: Any) -> bool:
+    """Does the kernel find no defect in a value"""
+    if isinstance(value, kernel.Body):
+        return bool(value.check().valid)
+    if isinstance(value, kernel.VIEWS):
+        return bool(value.body.check().valid)
+    return True
 
 
-def get_top_level_topods_shapes(
-    topods_shape: TopoDS_Shape | None,
-) -> list[TopoDS_Shape]:
-    """
-    Retrieve the first level of child shapes from the shape.
-
-    This method collects all the non-compound shapes directly contained in the
-    current shape. If the wrapped shape is a `TopoDS_Compound`, it traverses
-    its immediate children and collects all shapes that are not further nested
-    compounds. Nested compounds are traversed to gather their non-compound elements
-    without returning the nested compound itself.
-
-    Returns:
-        list[TopoDS_Shape]: A list of all first-level non-compound child shapes.
-
-    Example:
-        If the current shape is a compound containing both simple shapes
-        (e.g., edges, vertices) and other compounds, the method returns a list
-        of only the simple shapes directly contained at the top level.
-    """
-    if topods_shape is None:
-        return ShapeList()
-
-    first_level_shapes = []
-    stack = [topods_shape]
-
-    while stack:
-        current_shape = stack.pop()
-        if isinstance(current_shape, TopoDS_Compound):
-            iterator = TopoDS_Iterator()
-            iterator.Initialize(current_shape)
-            while iterator.More():
-                child_shape = downcast(iterator.Value())
-                if isinstance(child_shape, TopoDS_Compound):
-                    # Traverse further into the compound
-                    stack.append(child_shape)
-                else:
-                    # Add non-compound shape
-                    first_level_shapes.append(child_shape)
-                iterator.Next()
-        else:
-            first_level_shapes.append(current_shape)
-
-    return first_level_shapes
+def _is_manifold(value: Any) -> bool:
+    """Is each edge of a value shared by exactly two of its faces"""
+    kind = kernel.kind_of(value)
+    if kind == "Vertex":
+        return True
+    if kind in ("Edge", "Wire"):
+        return False
+    faces = kernel.entities(value, "Face")
+    views = [kernel.face_view(f) for f in faces]
+    own = set(views)
+    edges = kernel.entities(value, "Edge")
+    if not edges:
+        return False
+    # how many times each edge bounds the faces: twice for a seam of one face
+    uses: dict[Any, int] = {}
+    for view in own:
+        for loop in view.loops():
+            for edge in loop:
+                uses[edge] = uses.get(edge, 0) + 1
+    return all(uses.get(edge, 0) == 2 for edge in edges)
 
 
-def shapetype(obj: TopoDS_Shape | None) -> TopAbs_ShapeEnum:
-    """Return TopoDS_Shape's TopAbs_ShapeEnum"""
-    if obj is None or obj.IsNull():
-        raise ValueError("Null TopoDS_Shape object")
-
-    return obj.ShapeType()
+def _is_planar_face(value: Any) -> bool:
+    """Is a face's surface a plane"""
+    return kernel.surface_type(value).kind == "plane"
 
 
-def topods_dim(topods: TopoDS_Shape) -> int | None:
-    """Return the dimension of this TopoDS_Shape"""
-    shape_dim_map = {
-        (TopoDS_Vertex,): 0,
-        (TopoDS_Edge, TopoDS_Wire): 1,
-        (TopoDS_Face, TopoDS_Shell): 2,
-        (TopoDS_Solid,): 3,
-    }
+def _planar_face_normal(value: Any) -> Vector:
+    """The outward normal of a planar face"""
+    view = kernel.face_view(value)
+    (u_min, _), (v_min, _) = view.uv_bounds()
+    return Vector(*view.normal_at(u_min, v_min)).normalized()
 
-    for shape_types, dim in shape_dim_map.items():
-        if isinstance(topods, shape_types):
-            return dim
 
-    if isinstance(topods, TopoDS_Compound):
-        sub_dims = {topods_dim(s) for s in get_top_level_topods_shapes(topods)}
-        return sub_dims.pop() if len(sub_dims) == 1 else None
+def _edge_start(value: Any) -> tuple[Vector, Vector]:
+    """Point and unit tangent at the start of an edge's curve"""
+    start = value.interval[0]
+    return Vector(*value.point_at(start)), Vector(*value.tangent_at(start)).normalized()
 
+
+def _edge_is_planar(value: Any, normal: VectorLike, tolerance: float) -> bool:
+    """Does an edge lie in a plane with this normal"""
+    direction = np.asarray(tuple(Vector(normal).normalized()))
+    found = kernel.curve_type(value)
+    if found.kind == "line":
+        return abs(float(np.dot(found.direction, direction))) <= tolerance
+    if found.kind in ("circle", "ellipse"):
+        return float(np.linalg.norm(np.cross(found.axis, direction))) <= tolerance
+    start, end = value.interval
+    heights = [
+        float(np.dot(value.point_at(start + (end - start) * i / 16), direction))
+        for i in range(17)
+    ]
+    return max(heights) - min(heights) <= tolerance
+
+
+def _point_of(value: Any) -> tuple[float, float, float] | None:
+    """The coordinates of a vertex value, or None for anything else"""
+    if isinstance(value, (Point, kernel.VertexView)):
+        return tuple(value.point)
     return None
 
 
-def unwrap_topods_compound(
-    compound: TopoDS_Compound, fully: bool = True
-) -> TopoDS_Compound | TopoDS_Shape:
-    """Strip unnecessary Compound wrappers
+def _distance(first: Any, second: Any) -> tuple[float, tuple, tuple]:
+    """Minimal distance between two values, with the nearest points on each"""
+    firsts = kernel.top_level(first)
+    seconds = kernel.top_level(second)
+    best: tuple[float, tuple, tuple] | None = None
+    for a in firsts:
+        for b in seconds:
+            found = _distance_one(a, b)
+            if best is None or found[0] < best[0]:
+                best = found
+    if best is None:
+        raise ValueError("Cannot calculate distance to or from an empty shape")
+    return best
+
+
+def _distance_one(first: Any, second: Any) -> tuple[float, tuple, tuple]:
+    first_point = _point_of(first)
+    second_point = _point_of(second)
+    if first_point is not None and second_point is not None:
+        gap_ = float(np.linalg.norm(np.subtract(first_point, second_point)))
+        return gap_, first_point, second_point
+    if second_point is not None:
+        found = _closest_point(first, second_point)
+        return found[1], found[0], second_point
+    if first_point is not None:
+        found = _closest_point(second, first_point)
+        return found[1], first_point, found[0]
+    if kernel.dimension(first) == 1 or kernel.dimension(second) == 1:
+        return _curve_distance(first, second)
+    first_body = _as_body(first)
+    second_body = _as_body(second)
+    distance, here, there = first_body.distance_to(second_body)
+    return distance, tuple(here), tuple(there)
+
+
+def _curve_distance(first: Any, second: Any) -> tuple[float, tuple, tuple]:
+    """The distance between values one of which is an edge or wire, found by
+    sampling the curve and refining by projecting back and forth"""
+    from . import _evaluate  # pylint: disable=import-outside-toplevel
+
+    swap = kernel.dimension(first) != 1
+    curve, other = (second, first) if swap else (first, second)
+    candidates = []
+    for edge, _ in _evaluate.segments(curve):
+        start, end = edge.interval
+        for t in np.linspace(start, end, 33):
+            here = tuple(edge.point_at(float(t)))
+            there, distance = _closest_point(other, here)
+            candidates.append((distance, here, there))
+    candidates.sort(key=lambda c: c[0])
+    best = candidates[0]
+    for distance, here, there in candidates[:4]:
+        for _ in range(30):
+            here, _d = _closest_point(curve, there)
+            there, new_distance = _closest_point(other, here)
+            if new_distance >= distance - 1e-12:
+                distance = min(distance, new_distance)
+                break
+            distance = new_distance
+        if distance < best[0]:
+            best = (distance, tuple(here), tuple(there))
+    distance, here, there = best
+    return (distance, there, here) if swap else (distance, here, there)
+
+
+def _as_body(value: Any) -> kernel.Body:
+    if isinstance(value, kernel.Body):
+        return value
+    kind = kernel.kind_of(value)
+    if kind in ("Face", "Shell"):
+        return kernel.to_free(value)
+    raise gap("distance", f"the distance from a {kind.lower()} to another shape")
+
+
+def _closest_point(value: Any, point: tuple) -> tuple[tuple, float]:
+    """The point of a value nearest ``point``, and its distance"""
+    if isinstance(value, kernel.Body):
+        found, distance = value.closest_point(point)
+        return tuple(found), distance
+    if isinstance(value, kernel.FaceView):
+        found, _uv, distance = value.closest_point(point)
+        return tuple(found), distance
+    if isinstance(value, (kernel.EdgeView, kernel.Curve)):
+        found, _t, distance = value.closest_point(point)
+        return tuple(found), distance
+    if isinstance(value, kernel.WIRES):
+        return min(
+            (_closest_point(e, point) for e in kernel.wire_edges(value)),
+            key=lambda f: f[1],
+        )
+    if isinstance(value, kernel.ShellView):
+        return min(
+            (_closest_point(f, point) for f in value.faces()), key=lambda f: f[1]
+        )
+    raise gap("distance", f"the distance to a {kernel.kind_of(value).lower()}")
+
+
+def _boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+    """The kernel's boolean of argument and tool values, as the values of its
+    result: one body per solid, none for an empty result
+
+    Raises:
+        ValueError: the kernel could not do it, with the kernel's error as
+            the cause
+    """
+    try:
+        return _kernel_boolean(args, tools, operation)
+    except KernelGapError:
+        raise
+    except kernel.KernelError as err:
+        raise ValueError(f"The {operation} of these shapes failed: {err}") from err
+
+
+def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+    arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
+    tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
+    if operation == "fuse":
+        everything = arg_bodies + tool_bodies
+        if len(everything) == 1:
+            return kernel.result_values(everything[0])
+        return kernel.result_values(sc.fuse(everything[0], *everything[1:]))
+    if operation == "cut":
+        found = []
+        for body in arg_bodies:
+            found.extend(kernel.result_values(sc.cut(body, *tool_bodies)))
+        return found
+    if operation == "intersect":
+        if not arg_bodies or not tool_bodies:
+            return []
+        first = arg_bodies[0] if len(arg_bodies) == 1 else sc.fuse(*arg_bodies)
+        second = tool_bodies[0] if len(tool_bodies) == 1 else sc.fuse(*tool_bodies)
+        return kernel.result_values(sc.intersect(first, second))
+    raise ValueError(f"Unknown boolean operation {operation}")
+
+
+# ---- kernel-neutral forms of the helpers the topology modules share ----
+
+
+def _topods_area(shape: Any) -> float:
+    """The surface area of a value's faces"""
+    return _area(shape)
+
+
+def _topods_entities(shape: Any, topo_type: Shapes) -> list[Any]:
+    """The sub-shapes of topo_type in a kernel value"""
+    return kernel.entities(shape, topo_type)
+
+
+def downcast(obj: Any) -> Any:
+    """A kernel value as its own type: kernel values always are"""
+    return obj
+
+
+def fix(obj: Any) -> Any:
+    """Heal a kernel value: not supported by this kernel yet"""
+    raise gap("heal", "fixing an invalid shape")
+
+
+def get_top_level_topods_shapes(value: Any) -> list[Any]:
+    """The values in a compound that are not compounds, however deeply nested"""
+    if value is None:
+        return []
+    return kernel.top_level(value)
+
+
+def shapetype(obj: Any) -> str:
+    """The shape type name of a kernel value ("Solid", "Face", ...)"""
+    if obj is None:
+        raise ValueError("Null TopoDS_Shape object")
+    return kernel.kind_of(obj)
+
+
+def topods_dim(topods: Any) -> int | None:
+    """Return the dimension of a kernel value"""
+    return kernel.dimension(topods)
+
+
+def unwrap_topods_compound(compound: Any, fully: bool = True) -> Any:
+    """Strip unnecessary compound wrappers
 
     Args:
-        compound (TopoDS_Compound): The TopoDS_Compound to unwrap.
-        fully (bool, optional): return base shape without any TopoDS_Compound
-            wrappers (otherwise one TopoDS_Compound is left). Defaults to True.
-
-    Returns:
-        TopoDS_Compound | TopoDS_Shape: base shape
+        compound: the compound value to unwrap
+        fully (bool, optional): return base value without any compound
+            wrappers (otherwise one compound is left). Defaults to True.
     """
-    if compound.NbChildren() == 1:
-        iterator = TopoDS_Iterator(compound)
-        single_element = downcast(iterator.Value())
-
-        # If the single element is another TopoDS_Compound, unwrap it recursively
-        if isinstance(single_element, TopoDS_Compound):
-            return unwrap_topods_compound(single_element, fully)
-
-        return single_element if fully else compound
-
-    # If there are no elements or more than one element, return TopoDS_Compound
-    return compound
+    return kernel.unwrap(compound, fully)
 
 
-def _empty_compound_at(location: TopLoc_Location) -> TopoDS_Compound:
-    """An empty compound at a location, for a Compound to rebuild from its
-    children"""
-    compound = _make_topods_compound_from_shapes([])
-    compound.Location(location)
-    return compound
+def _make_topods_compound_from_shapes(values: Iterable[Any | None]) -> Group:
+    """A compound of kernel values"""
+    return Group(v for v in values if v is not None)
 
 
-def _make_topods_compound_from_shapes(
-    occt_shapes: Iterable[TopoDS_Shape | None],
-) -> TopoDS_Compound:
-    """Create an OCCT TopoDS_Compound
+# ---- the geometry module's hooks into the topology layer ----
 
-    Create an OCCT TopoDS_Compound object from an iterable of TopoDS_Shape objects
 
-    Args:
-        occt_shapes (Iterable[TopoDS_Shape]): OCCT shapes
+def _bounds(value: Any, optimal: bool) -> tuple[np.ndarray, np.ndarray] | None:
+    """The axis aligned bounds of a kernel value, or None if it holds nothing"""
+    if kernel.is_empty(value):
+        return None
+    if isinstance(value, Group):
+        found = [_bounds(v, optimal) for v in kernel.top_level(value)]
+        found = [f for f in found if f is not None]
+        if not found:
+            return None
+        return (
+            np.min([f[0] for f in found], axis=0),
+            np.max([f[1] for f in found], axis=0),
+        )
+    if isinstance(value, kernel.Body):
+        low, high = value.bounding_box(optimal)
+        return np.asarray(low), np.asarray(high)
+    if isinstance(value, kernel.FaceView):
+        low, high = value.bounding_box()
+        return np.asarray(low), np.asarray(high)
+    if isinstance(value, (kernel.ShellView,) + kernel.WIRES):
+        parts = (
+            value.faces()
+            if isinstance(value, kernel.ShellView)
+            else kernel.wire_edges(value)
+        )
+        found = [_bounds(p, optimal) for p in parts]
+        return (
+            np.min([f[0] for f in found], axis=0),
+            np.max([f[1] for f in found], axis=0),
+        )
+    if isinstance(value, (kernel.EdgeView, kernel.Curve)):
+        return _curve_bounds(value)
+    point = _point_of(value)
+    if point is not None:
+        return np.asarray(point), np.asarray(point)
+    raise ValueError(f"No bounds for {type(value).__name__}")
 
-    Returns:
-        TopoDS_Compound: OCCT compound
+
+def _hull_points(value: Any) -> np.ndarray:
+    """Points on a kernel value: its vertices, samples along its edges and
+    the nodes of its faces' meshes"""
+    points: list = []
+    for item in kernel.top_level(value):
+        if isinstance(item, Body):
+            points.extend(sc.tessellate(item).positions)
+        elif isinstance(item, (kernel.FaceView, kernel.ShellView)):
+            faces = [item] if isinstance(item, kernel.FaceView) else item.faces()
+            mesh = sc.tessellate(item.body)
+            wanted = {face.index for face in faces}
+            for triangle, face in zip(mesh.triangles, mesh.triangle_faces):
+                if face in wanted:
+                    points.extend(mesh.positions[i] for i in triangle)
+        point = _point_of(item)
+        if point is not None:
+            points.append(point)
+    if not kernel.is_empty(value):
+        for edge in kernel.entities(value, "Edge"):
+            start, end = edge.interval
+            points.extend(edge.point_at(float(t)) for t in np.linspace(start, end, 17))
+    return np.asarray(points, dtype=float).reshape(-1, 3)
+
+
+def _min_area_rectangle(points: np.ndarray) -> float:
+    """The angle of the smallest rectangle around 2D points, from their
+    convex hull's edges"""
+    pts = sorted({(round(x, 12), round(y, 12)) for x, y in points})
+    if len(pts) < 3:
+        if len(pts) == 2:
+            (x0, y0), (x1, y1) = pts
+            return float(np.arctan2(y1 - y0, x1 - x0))
+        return 0.0
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper: list = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    hull = np.asarray(lower[:-1] + upper[:-1])
+    best = (inf, 0.0)
+    for i in range(len(hull)):
+        d = hull[(i + 1) % len(hull)] - hull[i]
+        angle = float(np.arctan2(d[1], d[0]))
+        c, s_ = np.cos(angle), np.sin(angle)
+        u = hull @ np.array([c, s_])
+        v = hull @ np.array([-s_, c])
+        area = (u.max() - u.min()) * (v.max() - v.min())
+        if area < best[0] - 1e-12:
+            best = (area, angle)
+    return best[1]
+
+
+def _frame(z_dir: np.ndarray, x_hint: np.ndarray | None = None) -> np.ndarray:
+    """An orthonormal frame (rows x, y, z) with the given z"""
+    z_dir = z_dir / np.linalg.norm(z_dir)
+    if x_hint is None or np.linalg.norm(np.cross(z_dir, x_hint)) < 1e-9:
+        x_hint = np.eye(3)[int(np.argmin(np.abs(z_dir)))]
+    x_dir = x_hint - z_dir * (x_hint @ z_dir)
+    x_dir /= np.linalg.norm(x_dir)
+    return np.array([x_dir, np.cross(z_dir, x_dir), z_dir])
+
+
+def _oriented_bounds(value: Any):
+    """The smallest box found around a kernel value, as (center, x, y, z,
+    half sizes) with the axes ordered from the longest extent, or None for
+    nothing
+
+    The candidate orientations are the value's principal axes, the normals of
+    its planar faces and the directions of its straight edges, each with the
+    smallest rectangle around the value seen along it; the box is then
+    measured exactly in the best of them.
     """
-    comp = TopoDS_Compound()
-    comp_builder = TopoDS_Builder()
-    comp_builder.MakeCompound(comp)
+    if kernel.is_empty(value):
+        return None
+    points = _hull_points(value)
+    if len(points) == 0:
+        return None
+    centered = points - points.mean(axis=0)
+    directions = list(np.linalg.eigh(centered.T @ centered)[1].T)
+    if not kernel.is_empty(value):
+        for face in kernel.entities(value, "Face"):
+            view = kernel.face_view(face)
+            if kernel.surface_type(view).kind == "plane":
+                (u0, u1), (v0, v1) = view.uv_bounds()
+                directions.append(
+                    np.asarray(view.normal_at((u0 + u1) / 2, (v0 + v1) / 2))
+                )
+        for edge in kernel.entities(value, "Edge"):
+            start, end = edge.interval
+            chord = np.subtract(edge.point_at(end), edge.point_at(start))
+            if np.linalg.norm(chord) > 1e-9:
+                directions.append(chord)
+    unique: list[np.ndarray] = []
+    for direction in directions:
+        length = np.linalg.norm(direction)
+        if length < 1e-12:
+            continue
+        direction = np.asarray(direction, dtype=float) / length
+        if all(abs(direction @ u) < 1 - 1e-9 for u in unique):
+            unique.append(direction)
+        if len(unique) >= 48:
+            break
+    diagonal = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+    pad = max(diagonal, 1.0) * 1e-7
 
-    for shape in occt_shapes:
-        if shape is not None:
-            comp_builder.Add(comp, shape)
+    def measure(frame: np.ndarray) -> float:
+        local = points @ frame.T
+        extents = local.max(axis=0) - local.min(axis=0)
+        return float(np.prod(extents + pad))
 
-    return comp
+    best = (inf, np.eye(3))
+    for direction in unique:
+        frame = _frame(direction)
+        local = points @ frame.T
+        angle = _min_area_rectangle(local[:, :2])
+        x_hint = np.cos(angle) * frame[0] + np.sin(angle) * frame[1]
+        frame = _frame(direction, x_hint)
+        size = measure(frame)
+        if size < best[0] * (1 - 1e-9):
+            best = (size, frame)
+    frame = best[1]
+
+    # measured exactly in the chosen frame
+    to_local = np.eye(4)
+    to_local[:3, :3] = frame
+    try:
+        exact = _bounds(kernel.moved(value, to_local.tolist()), True)
+    except KernelGapError:
+        exact = None
+    if exact is None:
+        local = points @ frame.T
+        low, high = local.min(axis=0), local.max(axis=0)
+    else:
+        low, high = exact
+    half = (np.asarray(high) - np.asarray(low)) / 2
+    center = frame.T @ ((np.asarray(high) + np.asarray(low)) / 2)
+    order = np.argsort(-half, kind="stable")
+    axes = frame[order]
+    if np.linalg.det(axes) < 0:
+        axes[2] = -axes[2]
+    half = np.maximum(half[order], 0.0)
+    return (
+        tuple(center.tolist()),
+        tuple(axes[0].tolist()),
+        tuple(axes[1].tolist()),
+        tuple(axes[2].tolist()),
+        tuple(half.tolist()),
+    )
+
+
+def _curve_bounds(curve: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The bounds of an edge's curve: its ends, and each coordinate's extremes
+    found from samples and refined by golden-section search"""
+    start, end = curve.interval
+    count = 64
+    params = np.linspace(start, end, count + 1)
+    points = np.asarray([curve.point_at(t) for t in params])
+    low = points.min(axis=0)
+    high = points.max(axis=0)
+    ratio = (5**0.5 - 1) / 2
+    for axis in range(3):
+        for sign, best in ((1.0, low), (-1.0, high)):
+            index = int(np.argmin(sign * points[:, axis]))
+            a = params[max(index - 1, 0)]
+            b = params[min(index + 1, count)]
+
+            def height(t: float) -> float:
+                return sign * curve.point_at(t)[axis]
+
+            c = b - ratio * (b - a)
+            d = a + ratio * (b - a)
+            for _ in range(60):
+                if height(c) < height(d):
+                    b = d
+                else:
+                    a = c
+                c = b - ratio * (b - a)
+                d = a + ratio * (b - a)
+            value = curve.point_at((a + b) / 2)[axis]
+            if sign > 0:
+                best[axis] = min(best[axis], value)
+            else:
+                best[axis] = max(best[axis], value)
+    return low, high
+
+
+class _TopologyHooks(TopologyHooks):
+    """What the geometry classes ask of shapes, answered by the kernel"""
+
+    def bounding_box(self, shape: Any, optimal: bool):
+        value = shape.wrapped if isinstance(shape, Shape) else shape
+        found = _bounds(value, optimal)
+        if found is None:
+            return None
+        return tuple(found[0].tolist()), tuple(found[1].tolist()), 0.0
+
+    def oriented_bounding_box(self, shape: Any):
+        value = shape.wrapped if isinstance(shape, Shape) else shape
+        return _oriented_bounds(value)
+
+    def edge_start(self, edge: Any):
+        point, tangent = _edge_start(edge.wrapped)
+        return tuple(point), tuple(tangent)
+
+    def planar_face_frame(self, face: Any):
+        view = kernel.face_view(face.wrapped)
+        found = kernel.surface_type(face.wrapped)
+        normal = _planar_face_normal(face.wrapped)
+        if found.x_axis is not None:
+            x_dir = Vector(*found.x_axis)
+        else:
+            (u_min, u_max), (v_min, v_max) = view.uv_bounds()
+            u_mid, v_mid = (u_min + u_max) / 2, (v_min + v_max) / 2
+            step = (u_max - u_min) * 1e-3
+            x_dir = Vector(*view.point_at(u_mid + step, v_mid)) - Vector(
+                *view.point_at(u_mid, v_mid)
+            )
+        return tuple(face.center()), tuple(x_dir.normalized()), tuple(normal)
+
+    def face_normal(self, face: Any):
+        view = kernel.face_view(face)
+        _point, (u, v), _distance = view.closest_point((0.0, 0.0, 0.0))
+        return tuple(view.normal_at(u, v))
+
+    def transformed_shape(self, shape: Any, matrix: Matrix) -> Any:
+        return shape.moved(Location._from_matrix(matrix._matrix))
+
+
+set_topology_hooks(_TopologyHooks())

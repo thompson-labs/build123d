@@ -1,0 +1,1024 @@
+"""
+build123d topology
+
+name: _kernel.py
+
+desc:
+    The seam between build123d's topology layer and its kernel, solidcore,
+    reached through the ``solidcore_py`` binding. This module says what a
+    shape's ``wrapped`` value is, and gives the operations every topology
+    module needs on those values: their kind, their sub-shapes, placing them,
+    splitting a result into its solids, and the kernel's errors.
+
+    ``Shape.wrapped`` holds one of these kernel values (see port/DESIGN.md):
+
+    ==================  ===================================================
+    Shape               wrapped
+    ==================  ===================================================
+    Solid               ``solidcore_py.Body`` of kind "solid", one lump
+    Shell               ``solidcore_py.Shell`` view, or a sheet ``Body``
+                        with several faces
+    Face                ``solidcore_py.Face`` view, or a sheet ``Body``
+                        with one face
+    Wire                :class:`Chain` of a body's edge views, or a binding ``Wire``
+    Edge                ``solidcore_py.Edge`` view, or a free
+                        ``solidcore_py.Curve``
+    Vertex              ``solidcore_py.Vertex`` view, or a free
+                        :class:`Point`
+    Compound            :class:`Group`: kernel values with a placement
+    the empty shape     the empty :class:`Group`
+    ==================  ===================================================
+
+license:
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import types
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+import numpy as np
+import solidcore_py as sc
+from solidcore_py import (  # re-exported for the topology modules
+    Body,
+    Curve,
+    EmptyResultError,
+    KernelArgumentError,
+    KernelDefectError,
+    KernelError,
+    KernelGapError,
+    KernelRefusalError,
+)
+
+__all__ = [
+    "Body",
+    "Chain",
+    "Curve",
+    "EmptyResultError",
+    "Group",
+    "KernelArgumentError",
+    "KernelDefectError",
+    "KernelError",
+    "KernelGapError",
+    "KernelRefusalError",
+    "Point",
+    "sc",
+]
+
+# Recognised surface and curve types are proved within this distance (model
+# units). A chamfer on a circular rim is a cone the kernel stores as a spline
+# and proves conical at about 3e-5, so the default of the binding, 1e-6, is too
+# tight for GeomType; 1e-4 is still far below any feature a model draws.
+GEOM_TYPE_TOLERANCE = 1e-4
+
+Matrix4 = list[list[float]]
+
+FaceView = sc.Face
+EdgeView = sc.Edge
+VertexView = sc.Vertex
+ShellView = sc.Shell
+VIEWS = (sc.Face, sc.Edge, sc.Vertex, sc.Shell)
+
+
+def gap(gap_id: str, what: str) -> KernelGapError:
+    """The error for a request the kernel (or this port) does not support yet
+
+    Args:
+        gap_id: the short name of the missing capability, e.g. ``"curves"``
+        what: what was asked for, in words
+
+    Returns:
+        KernelGapError: to be raised by the caller
+    """
+    error = KernelGapError(f"{what} is not supported on this kernel yet [{gap_id}]")
+    error.operation = gap_id
+    error.kind = "Gap"
+    error.detail = what
+    error.remedy = "unsupported"
+    return error
+
+
+# ---- placements ----
+
+IDENTITY: Matrix4 = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+]
+
+
+def as_matrix(matrix: Any) -> Matrix4:
+    """A 4x4 row-major matrix as nested lists of floats"""
+    rows = np.asarray(matrix, dtype=float)
+    if rows.shape == (3, 4):
+        rows = np.vstack([rows, [0.0, 0.0, 0.0, 1.0]])
+    return rows.tolist()
+
+
+def compose(first: Matrix4 | None, then: Matrix4 | None) -> Matrix4 | None:
+    """The placement ``then @ first``: ``first`` applied, then ``then``"""
+    if first is None:
+        return then
+    if then is None:
+        return first
+    return (np.asarray(then) @ np.asarray(first)).tolist()
+
+
+def inverse(matrix: Matrix4 | None) -> Matrix4 | None:
+    """The inverse placement"""
+    if matrix is None:
+        return None
+    return np.linalg.inv(np.asarray(matrix)).tolist()
+
+
+def is_identity(matrix: Matrix4 | None, tolerance: float = 1e-12) -> bool:
+    """Is a placement the identity (or none)"""
+    return matrix is None or bool(
+        np.allclose(np.asarray(matrix), IDENTITY, rtol=0.0, atol=tolerance)
+    )
+
+
+def is_rigid(matrix: Matrix4 | None, tolerance: float = 1e-9) -> bool:
+    """Is a placement a rotation and translation, with no scale or reflection"""
+    if matrix is None:
+        return True
+    rotation = np.asarray(matrix)[:3, :3]
+    return bool(
+        np.allclose(rotation @ rotation.T, np.eye(3), atol=tolerance)
+        and np.linalg.det(rotation) > 0
+    )
+
+
+def transform_point(matrix: Matrix4 | None, point: Sequence[float]) -> tuple:
+    """A point placed by a matrix"""
+    if matrix is None:
+        return tuple(float(c) for c in point)
+    m = np.asarray(matrix)
+    return tuple((m[:3, :3] @ np.asarray(point, dtype=float) + m[:3, 3]).tolist())
+
+
+def transform_direction(matrix: Matrix4 | None, direction: Sequence[float]) -> tuple:
+    """A direction turned by a matrix (no translation)"""
+    if matrix is None:
+        return tuple(float(c) for c in direction)
+    m = np.asarray(matrix)
+    return tuple((m[:3, :3] @ np.asarray(direction, dtype=float)).tolist())
+
+
+# ---- kernel values with no kernel object ----
+
+
+class Point:
+    """A free vertex: a point in space, not part of any body
+
+    Like a body, a point keeps a placement: ``base`` is where it was made and
+    ``placement`` where it has been moved since, so a moved vertex keeps its
+    location as well as its position. ``xyz`` (and ``point``) is the placed
+    position.
+
+    Compares and hashes by identity, like the vertices of a body: two
+    vertices made at the same place are two vertices.
+    """
+
+    __slots__ = ("base", "placement", "xyz", "__weakref__")
+
+    def __init__(self, x: float, y: float, z: float, placement: Matrix4 | None = None):
+        self.base = (float(x), float(y), float(z))
+        self.placement = None if is_identity(placement) else placement
+        self.xyz = (
+            self.base
+            if self.placement is None
+            else tuple(float(c) for c in transform_point(self.placement, self.base))
+        )
+
+    @property
+    def point(self) -> tuple[float, float, float]:
+        """The coordinates"""
+        return self.xyz
+
+    def __reduce__(self):
+        return (Point, self.base + (self.placement,))
+
+    def moved(self, matrix: Matrix4) -> Point:
+        """The point with the placement ``matrix`` applied on top"""
+        return Point(*self.base, compose(self.placement, matrix))
+
+    def __repr__(self) -> str:
+        return f"<Point {self.xyz}>"
+
+
+class Chain(tuple):
+    """A wire: its edges in order, each an edge view or a free curve
+
+    A wire bounding a face of a body is the chain of that loop's edge views;
+    as the views compare by body and index, the same loop read twice gives
+    equal chains. A chain of free curves compares by those curves.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return f"<Chain of {len(self)} edges>"
+
+
+# A free wire is the binding's own Wire: an ordered chain of free curves
+WIRES = (Chain, sc.Wire)
+
+
+def wire_edges(value: Any) -> list:
+    """The edges of a wire value, in order"""
+    if isinstance(value, sc.Wire):
+        return list(value.curves)
+    return list(value)
+
+
+def free_wire(curves: Sequence[Any], sequence: bool = False) -> Any:
+    """A binding Wire of free curves, or a Chain where they don't connect"""
+    try:
+        return sc.Wire(list(curves), sequence=sequence)
+    except KernelError:
+        return Chain(curves)
+
+
+class Group:
+    """A compound: an ordered collection of kernel values, with a placement
+
+    The items keep their own placements; the group's placement is applied on
+    top of them, so moving a compound is O(1) whatever it holds, as an
+    assembly needs. The placed items are made once, on first use, and kept,
+    so the sub-shapes read from one group are the same each time.
+
+    Compares and hashes by identity, as two compounds made from the same
+    shapes are two compounds.
+    """
+
+    __slots__ = ("items", "placement", "_placed", "__weakref__")
+
+    def __init__(self, items: Iterable[Any] = (), placement: Matrix4 | None = None):
+        self.items: tuple = tuple(items)
+        self.placement = None if is_identity(placement) else placement
+        self._placed: tuple | None = None
+
+    def __reduce__(self):
+        return (Group, (self.items, self.placement))
+
+    def placed_items(self) -> tuple:
+        """The items with the group's placement applied"""
+        if self._placed is None:
+            if self.placement is None:
+                self._placed = self.items
+            else:
+                self._placed = tuple(moved(i, self.placement) for i in self.items)
+        return self._placed
+
+    def moved(self, matrix: Matrix4) -> Group:
+        """The same items with the placement ``matrix`` applied on top"""
+        return Group(self.items, compose(self.placement, matrix))
+
+    def located(self, matrix: Matrix4 | None) -> Group:
+        """The same items with placement ``matrix`` in place of the current one"""
+        return Group(self.items, matrix)
+
+    # no __bool__ or __len__: a value is always truthy, as code that tests
+    # ``if not shape.wrapped`` for "unset" expects; use is_empty()
+
+    def __repr__(self) -> str:
+        return f"<Group of {len(self.items)}>"
+
+
+EMPTY = Group()
+
+
+def empty() -> Group:
+    """A new empty compound: the zero of every shape class"""
+    return Group()
+
+
+# ---- what a value is ----
+
+
+def kind_of(value: Any) -> str:
+    """The build123d class name of a kernel value
+
+    One of "Vertex", "Edge", "Wire", "Face", "Shell", "Solid", "Compound".
+
+    Raises:
+        ValueError: not a kernel value
+    """
+    if isinstance(value, Group):
+        return "Compound"
+    if isinstance(value, Body):
+        kind = value.kind
+        if kind == "solid":
+            return "Solid"
+        if kind == "sheet":
+            return "Face" if len(value.faces()) == 1 else "Shell"
+        if kind == "empty":
+            return "Compound"
+        raise ValueError(f"Unable to cast a body of kind {kind}")
+    if isinstance(value, sc.Face):
+        return "Face"
+    if isinstance(value, sc.Edge):
+        return "Edge"
+    if isinstance(value, sc.Vertex):
+        return "Vertex"
+    if isinstance(value, sc.Shell):
+        return "Shell"
+    if isinstance(value, WIRES):
+        return "Wire"
+    if isinstance(value, Curve):
+        return "Edge"
+    if isinstance(value, Point):
+        return "Vertex"
+    raise ValueError(f"Unable to cast {type(value).__name__}")
+
+
+DIMENSION = {
+    "Vertex": 0,
+    "Edge": 1,
+    "Wire": 1,
+    "Face": 2,
+    "Shell": 2,
+    "Solid": 3,
+}
+
+
+def is_empty(value: Any) -> bool:
+    """Does a value hold nothing"""
+    if isinstance(value, Group):
+        return not value.items
+    if isinstance(value, Body):
+        return value.kind == "empty"
+    return value is None
+
+
+def dimension(value: Any) -> int | None:
+    """The dimension of a value: None for a compound of mixed dimensions"""
+    kind = kind_of(value)
+    if kind != "Compound":
+        return DIMENSION[kind]
+    dims = {dimension(v) for v in top_level(value)}
+    return dims.pop() if len(dims) == 1 else None
+
+
+def top_level(value: Any) -> list:
+    """The values in a compound that are not compounds, however deeply nested
+
+    A value that is not a compound is its own top level.
+    """
+    if not isinstance(value, Group):
+        return [] if is_empty(value) else [value]
+    found: list = []
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, Group):
+            for item in current.placed_items():
+                if isinstance(item, Group):
+                    stack.append(item)
+                elif not is_empty(item):
+                    found.append(item)
+        else:
+            found.append(current)
+    return found
+
+
+def unwrap(value: Any, fully: bool = True) -> Any:
+    """A compound of one value as that value
+
+    Args:
+        fully: unwrap down to the value; otherwise keep one group around it
+    """
+    while isinstance(value, Group) and len(value.items) == 1:
+        single = value.placed_items()[0]
+        if isinstance(single, Group):
+            value = single
+            continue
+        return single if fully else value
+    return value
+
+
+# ---- placing ----
+
+
+def placement_of(value: Any) -> Matrix4 | None:
+    """Where a value is placed: its location, or None for the identity"""
+    if isinstance(value, Body):
+        return value.placement
+    if isinstance(value, Group):
+        return value.placement
+    if isinstance(value, VIEWS):
+        return value.body.placement
+    if isinstance(value, Point):
+        return value.placement
+    return None
+
+
+def to_free(value: Any) -> Any:
+    """A sub-shape view as a value of its own, not tied to its body
+
+    A face becomes a sheet body, an edge a curve, a vertex a point. A shell
+    that is its body's only shell is that body. Other values are returned as
+    they are.
+    """
+    if isinstance(value, sc.Face):
+        return value.to_sheet()
+    if isinstance(value, sc.Edge):
+        return value.to_curve()
+    if isinstance(value, sc.Vertex):
+        placement = value.body.placement
+        if placement is None:
+            return Point(*value.point)
+        return Point(*transform_point(inverse(placement), value.point), placement)
+    if isinstance(value, sc.Shell):
+        body = value.body
+        if len(body.shells()) == 1:
+            return body
+        if value.is_closed:
+            for lump in lumps(body):
+                return_ = _lump_with_shell(lump, value)
+                if return_ is not None:
+                    return return_
+        raise gap("shell-extraction", "taking one shell of a body with several")
+    if isinstance(value, Chain):
+        return free_wire([to_free(e) if isinstance(e, sc.Edge) else e for e in value])
+    return value
+
+
+def _lump_with_shell(lump: Body, shell: sc.Shell) -> Body | None:
+    """The lump of a body that holds a closed shell, matched by its faces' centres"""
+    centers = sorted(tuple(round(c, 9) for c in f.center()) for f in shell.faces())
+    for candidate in lump.shells():
+        found = sorted(
+            tuple(round(c, 9) for c in f.center()) for f in candidate.faces()
+        )
+        if found == centers:
+            return lump
+    return None
+
+
+def moved(value: Any, matrix: Matrix4) -> Any:
+    """A value placed by ``matrix`` on top of where it is
+
+    Bodies and compounds keep the placement lazily. A view is taken out of its
+    body first. Curves and points are transformed.
+    """
+    if isinstance(value, (Body, Group)):
+        return value.moved(matrix)
+    if isinstance(value, VIEWS):
+        return moved(to_free(value), matrix)
+    if isinstance(value, Curve):
+        return value.moved(matrix)
+    if isinstance(value, Chain):
+        if any(isinstance(e, sc.Edge) for e in value):
+            return moved(to_free(value), matrix)
+        return Chain(moved(e, matrix) for e in value)
+    if isinstance(value, sc.Wire):
+        return free_wire([c.moved(matrix) for c in value.curves])
+    if isinstance(value, Point):
+        return value.moved(matrix)
+    raise ValueError(f"Unable to move {type(value).__name__}")
+
+
+def located(value: Any, matrix: Matrix4 | None) -> Any:
+    """A value placed at ``matrix`` in place of its current placement"""
+    if isinstance(value, Group):
+        return value.located(matrix)
+    current = placement_of(value)
+    if current is None:
+        return value if matrix is None else moved(value, matrix)
+    relative = compose(inverse(current), matrix if matrix is not None else IDENTITY)
+    assert relative is not None
+    return moved(value, relative)
+
+
+def transformed(value: Any, matrix: Matrix4) -> Any:
+    """A value with its geometry transformed by any affine ``matrix``
+
+    Unlike :func:`moved`, the transformation goes into the geometry, as a
+    scale or a mirror must: the value keeps its placement, and its geometry
+    is changed so that it lands where ``matrix`` puts it.
+    """
+    if isinstance(value, VIEWS):
+        value = to_free(value)
+    placement = placement_of(value)
+    # the transformation as seen from the value's own frame
+    local = (
+        matrix
+        if placement is None
+        else compose(compose(placement, matrix), inverse(placement))
+    )
+    assert local is not None
+    if isinstance(value, Group):
+        return Group((transformed(v, local) for v in value.items), placement)
+    if isinstance(value, Body):
+        if placement is None:
+            return value.moved(matrix).resolve()
+        # back to the body's own frame, transformed there, then placed again
+        base = value.moved(compose(matrix, inverse(placement))).resolve()
+        return base.moved(placement)
+    if isinstance(value, Point):
+        return Point(*transform_point(local, value.base), placement)
+    return moved(value, matrix)
+
+
+def same(first: Any, second: Any) -> bool:
+    """Are two values the same kernel shape at the same place"""
+    if first is second:
+        return True
+    if isinstance(first, Chain) and isinstance(second, Chain):
+        return first == second
+    if isinstance(first, VIEWS) and isinstance(second, VIEWS):
+        return first == second
+    return False
+
+
+def same_key(value: Any) -> Any:
+    """A hashable key that is equal for :func:`same` values"""
+    if isinstance(value, (Chain,) + VIEWS):
+        return value
+    return id(value)
+
+
+# ---- sub-shapes ----
+
+
+def _unique(values: Iterable[Any]) -> list:
+    """Values in order, each once"""
+    seen: set = set()
+    found = []
+    for value in values:
+        key = same_key(value)
+        if key not in seen:
+            seen.add(key)
+            found.append(value)
+    return found
+
+
+def _face_wires(face: sc.Face) -> list[Chain]:
+    return [Chain(loop) for loop in face.loops()]
+
+
+def _sheet_is_face(body: Body) -> bool:
+    return body.kind == "sheet" and len(body.faces()) == 1
+
+
+def entities(value: Any, kind: str) -> list:
+    """The sub-shapes of ``kind`` in a value, each once, in the kernel's order
+
+    Args:
+        value: a kernel value
+        kind: "Vertex", "Edge", "Wire", "Face", "Shell", "Solid" or "Compound"
+    """
+    if is_empty(value):
+        return []
+    if isinstance(value, Group):
+        if kind == "Compound":
+            found = []
+            for item in value.placed_items():
+                if isinstance(item, Group):
+                    found.extend(entities(item, kind))
+            return found + [value]
+        return _unique(
+            sub for item in value.placed_items() for sub in entities(item, kind)
+        )
+    if kind == "Compound":
+        return []
+    if isinstance(value, Body):
+        if kind == "Solid":
+            return [value] if value.kind == "solid" else []
+        if kind == "Shell":
+            if value.kind == "sheet":
+                return [] if _sheet_is_face(value) else [value]
+            return list(value.shells())
+        if kind == "Face":
+            if _sheet_is_face(value):
+                return [value]
+            return list(value.faces())
+        if kind == "Wire":
+            return [w for f in value.faces() for w in _face_wires(f)]
+        if kind == "Edge":
+            return list(value.edges())
+        if kind == "Vertex":
+            return list(value.vertices())
+    if isinstance(value, sc.Shell):
+        if kind == "Shell":
+            return [value]
+        if kind == "Face":
+            return list(value.faces())
+        if kind == "Wire":
+            return [w for f in value.faces() for w in _face_wires(f)]
+        if kind == "Edge":
+            return _unique(e for f in value.faces() for e in f.edges())
+        if kind == "Vertex":
+            return _unique(v for f in value.faces() for v in f.vertices())
+        return []
+    if isinstance(value, sc.Face):
+        if kind == "Face":
+            return [value]
+        if kind == "Wire":
+            return _face_wires(value)
+        if kind == "Edge":
+            return list(value.edges())
+        if kind == "Vertex":
+            return list(value.vertices())
+        return []
+    if isinstance(value, sc.Edge):
+        if kind == "Edge":
+            return [value]
+        if kind == "Vertex":
+            return _unique(value.vertices())
+        return []
+    if isinstance(value, Chain):
+        if kind == "Wire":
+            return [value]
+        if kind == "Edge":
+            return _unique(value)
+        if kind == "Vertex":
+            return _unique(v for e in value for v in entities(e, "Vertex"))
+        return []
+    if isinstance(value, sc.Wire):
+        if kind == "Wire":
+            return [value]
+        if kind == "Edge":
+            return list(value.curves)
+        if kind == "Vertex":
+            return [Point(*p) for p in value.vertices()]
+        return []
+    if isinstance(value, Curve):
+        if kind == "Edge":
+            return [value]
+        if kind == "Vertex":
+            start, end = value.start_point, value.end_point
+            if np.allclose(start, end, atol=1e-9):
+                return [Point(*start)]
+            return [Point(*start), Point(*end)]
+        return []
+    if isinstance(value, (sc.Vertex, Point)):
+        return [value] if kind == "Vertex" else []
+    raise ValueError(f"Unable to explore {type(value).__name__}")
+
+
+# ---- bodies for the kernel's operations ----
+
+
+def bodies(value: Any, operation: str) -> list[Body]:
+    """The bodies a value is made of, for an operation that takes bodies
+
+    Raises:
+        KernelGapError: the value holds edges, wires or vertices, which the
+            kernel's solid operations do not take
+    """
+    if is_empty(value):
+        return []
+    if isinstance(value, Group):
+        return [b for item in value.placed_items() for b in bodies(item, operation)]
+    if isinstance(value, Body):
+        return [value]
+    if isinstance(value, sc.Shell) and value.body.kind == "solid":
+        # the kernel's sheets are open: a closed shell would stand for its solid
+        raise gap("closed-sheet", f"{operation} with a closed shell of a solid")
+    if isinstance(value, (sc.Face, sc.Shell)):
+        return [to_free(value)]
+    raise gap("curves", f"{operation} with a {kind_of(value).lower()}")
+
+
+def lumps(body: Body) -> list[Body]:
+    """A body's connected solids, each a body of its own
+
+    A body that is one solid, or a sheet, is returned as it is.
+    """
+    if body.kind != "solid" or body.solid_count() <= 1:
+        return [body]
+    return _split_lumps(body)
+
+
+def _split_lumps(body: Body) -> list[Body]:
+    """Split a body of several solids by its record's regions"""
+    record = json.loads(body.to_record_json())
+    regions = record["regions"]
+    shells = record["shells"]
+    found = []
+    for region in regions[1:]:
+        if region["void"]:
+            continue
+        own_shells = list(region["shells"])
+        void_regions = [
+            r
+            for r in regions[1:]
+            if r["void"] and r["shells"] and r["shells"][0] in own_shells[1:]
+        ]
+        found.append(_record_of_shells(record, shells, own_shells, void_regions))
+    return [Body.from_record_json(json.dumps(r), trusted=True) for r in found]
+
+
+def _record_of_shells(
+    record: dict, shells: list, own_shells: list[int], voids: list[dict]
+) -> dict:
+    """A record holding only the shells ``own_shells`` of ``record``"""
+    # Indices are renumbered in the record's canonical order: faces as the
+    # shells list them; edges walking each face's loops (backwards in a face
+    # whose first use is reversed); vertices walking the edges, then the
+    # vertex loops.
+    face_map: dict[int, int] = {}
+    forward: dict[int, bool] = {}
+    edge_map: dict[int, int] = {}
+    vertex_map: dict[int, int] = {}
+    for s in own_shells:
+        shell = shells[s]
+        for oriented in shell.get("faces", []):
+            if oriented["face"] not in face_map:
+                face_map[oriented["face"]] = len(face_map)
+                forward[oriented["face"]] = oriented["forward"]
+    old_faces = sorted(face_map, key=face_map.get)
+    for old in old_faces:
+        for loop in record["faces"][old]["loops"]:
+            uses = loop.get("edges", [])
+            for use in uses if forward[old] else reversed(uses):
+                edge_map.setdefault(use["edge"], len(edge_map))
+    for s in own_shells:
+        for w in shells[s].get("wires", []):
+            edge_map.setdefault(w, len(edge_map))
+    for old in sorted(edge_map, key=edge_map.get):
+        for v in record["edges"][old]["vertices"]:
+            vertex_map.setdefault(v, len(vertex_map))
+    for old in old_faces:
+        for loop in record["faces"][old]["loops"]:
+            if "vertex" in loop:
+                vertex_map.setdefault(loop["vertex"], len(vertex_map))
+    faces = []
+    for old in old_faces:
+        face = json.loads(json.dumps(record["faces"][old]))
+        for loop in face["loops"]:
+            for use in loop.get("edges", []):
+                use["edge"] = edge_map[use["edge"]]
+            if "vertex" in loop:
+                loop["vertex"] = vertex_map[loop["vertex"]]
+        faces.append(face)
+    edges = []
+    for old in sorted(edge_map, key=edge_map.get):
+        edge = json.loads(json.dumps(record["edges"][old]))
+        edge["vertices"] = [vertex_map[v] for v in edge["vertices"]]
+        edge["uses"] = [
+            {**use, "face": face_map[use["face"]]}
+            for use in edge["uses"]
+            if use["face"] in face_map
+        ]
+        edges.append(edge)
+    vertices = [
+        record["vertices"][old] for old in sorted(vertex_map, key=vertex_map.get)
+    ]
+    shell_map = {s: i for i, s in enumerate(own_shells)}
+    new_shells = []
+    for s in own_shells:
+        shell = json.loads(json.dumps(shells[s]))
+        for oriented in shell.get("faces", []):
+            oriented["face"] = face_map[oriented["face"]]
+        shell["wires"] = [edge_map[w] for w in shell.get("wires", []) if w in edge_map]
+        new_shells.append(shell)
+    new_regions = [
+        {"shells": [shell_map[own_shells[0]]], "void": False},
+        {"shells": [shell_map[s] for s in own_shells], "void": False},
+    ] + [{"shells": [shell_map[r["shells"][0]]], "void": True} for r in voids]
+    return {
+        **record,
+        "regions": new_regions,
+        "shells": new_shells,
+        "faces": faces,
+        "edges": edges,
+        "vertices": vertices,
+    }
+
+
+def result_values(body: Body | None) -> list[Body]:
+    """The bodies of an operation's result: none, or its lumps"""
+    if body is None or body.kind == "empty":
+        return []
+    return lumps(body)
+
+
+# ---- geometry types ----
+
+SURFACE_TYPES = {
+    "plane": "PLANE",
+    "cylinder": "CYLINDER",
+    "cone": "CONE",
+    "sphere": "SPHERE",
+    "torus": "TORUS",
+    "bspline": "BSPLINE",
+    "revolution": "REVOLUTION",
+    "blend": "BSPLINE",
+    "sweep": "BSPLINE",
+    "other": "OTHER",
+}
+
+CURVE_TYPES = {
+    "line": "LINE",
+    "circle": "CIRCLE",
+    "ellipse": "ELLIPSE",
+    "bspline": "BSPLINE",
+    "polyline": "BSPLINE",
+    "intersection": "BSPLINE",
+    "other": "OTHER",
+}
+
+
+def face_view(value: Any) -> sc.Face:
+    """The face view of a Face's value: the view itself, or a sheet's one face"""
+    if isinstance(value, sc.Face):
+        return value
+    if isinstance(value, Body) and value.kind == "sheet":
+        faces = value.faces()
+        if len(faces) == 1:
+            return faces[0]
+    raise ValueError(f"{type(value).__name__} is not a face")
+
+
+def surface_type(value: Any) -> Any:
+    """What a face's surface is, recognised by the kernel"""
+    return face_view(value).surface_type(GEOM_TYPE_TOLERANCE)
+
+
+def curve_type(value: Any) -> Any:
+    """What an edge's curve is, recognised by the kernel
+
+    A spline the kernel does not recognise is tested against the circle
+    through its samples, within the recognition tolerance: blends store
+    circular arcs as rational splines.
+    """
+    found = value.curve_type(GEOM_TYPE_TOLERANCE)
+    if found.kind == "bspline":
+        circle = _fitted_circle(value)
+        if circle is not None:
+            return circle
+    return found
+
+
+def has_constant_speed(value: Any) -> bool:
+    """Is an edge's curve a line or circle as stored, so that its parameter
+    is proportional to length"""
+    found = value.curve_type(GEOM_TYPE_TOLERANCE)
+    return found.source == "label" and found.kind in ("line", "circle")
+
+
+@dataclass(frozen=True)
+class FittedCurveType:
+    """A circle found by fitting an edge's samples, read like a kernel
+    curve type"""
+
+    kind: str
+    origin: tuple[float, float, float]
+    axis: tuple[float, float, float]
+    radius: float
+    direction: None = None
+    minor_radius: None = None
+    x_axis: None = None
+    source: str = "fitted"
+    exact: bool = False
+
+
+def _fitted_circle(value: Any) -> FittedCurveType | None:
+    """The circle an edge lies on within the recognition tolerance, if any"""
+    start, end = value.interval
+    points = np.array(
+        [value.point_at(float(t)) for t in np.linspace(start, end, 17)], dtype=float
+    )
+    middle = points.mean(axis=0)
+    centred = points - middle
+    _, singular, frame = np.linalg.svd(centred)
+    if singular[1] <= 1e-12 or singular[2] > GEOM_TYPE_TOLERANCE:
+        return None
+    x_dir, y_dir, normal = frame
+    flat = np.column_stack([centred @ x_dir, centred @ y_dir])
+    # least squares circle: x^2 + y^2 = 2 a x + 2 b y + c
+    system = np.column_stack([2 * flat, np.ones(len(flat))])
+    rhs = (flat**2).sum(axis=1)
+    (a, b, c), *_ = np.linalg.lstsq(system, rhs, rcond=None)
+    radius_sq = c + a * a + b * b
+    if radius_sq <= 0:
+        return None
+    radius = float(np.sqrt(radius_sq))
+    if radius > 1e6:
+        return None
+    centre = middle + a * x_dir + b * y_dir
+    deviation = np.abs(np.linalg.norm(points - centre, axis=1) - radius).max()
+    off_plane = np.abs((points - centre) @ normal).max()
+    if max(deviation, off_plane) > GEOM_TYPE_TOLERANCE:
+        return None
+    # the axis about which the edge turns counterclockwise
+    turn = np.cross(points[0] - centre, points[1] - centre)
+    if turn @ normal < 0:
+        normal = -normal
+    return FittedCurveType(
+        "circle",
+        tuple(float(x) for x in centre),
+        tuple(float(x) for x in normal),
+        radius,
+    )
+
+
+# ---- methods not yet ported ----
+
+VALUE_TYPES = (
+    Body,
+    Group,
+    Chain,
+    sc.Wire,
+    Point,
+    Curve,
+    sc.Face,
+    sc.Edge,
+    sc.Vertex,
+    sc.Shell,
+)
+
+
+def is_value(obj: Any) -> bool:
+    """Is ``obj`` a kernel value a Shape can wrap"""
+    return isinstance(obj, VALUE_TYPES)
+
+
+def _is_foreign_call(error: BaseException) -> bool:
+    """Did ``error`` come from handing a kernel value to code written for
+    another kernel's objects"""
+    if isinstance(error, TypeError):
+        message = str(error)
+        return "incompatible" in message and "arguments" in message
+    if isinstance(error, AttributeError):
+        obj = getattr(error, "obj", None)
+        # kernel values, and geometry objects, which no longer convert to
+        # another kernel's types (``Vector.to_pnt``, ``Plane.wrapped``, ...)
+        return isinstance(obj, VALUE_TYPES) or type(obj).__module__ == (
+            "build123d.geometry"
+        )
+    return False
+
+
+def _guarded(function: Any, gap_id: str, what: str) -> Any:
+    def call(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return function(*args, **kwargs)
+        except KernelGapError as error:
+            if getattr(error, "operation", None) == "occt-shape":
+                raise gap(gap_id, what) from error
+            raise
+        except (TypeError, AttributeError) as error:
+            if _is_foreign_call(error):
+                raise gap(gap_id, what) from error
+            raise
+
+    call.__name__ = getattr(function, "__name__", "call")
+    call.__qualname__ = getattr(function, "__qualname__", call.__name__)
+    call.__doc__ = getattr(function, "__doc__", None)
+    call.__wrapped__ = function  # type: ignore[attr-defined]
+    return call
+
+
+def guard_unported(cls: type, gap_id: str, ported: Iterable[str] = ()) -> None:
+    """Turn the failures of ``cls``'s methods that are not ported yet into gaps
+
+    A method written for another kernel fails when it meets a kernel value,
+    with a TypeError or AttributeError, or by producing a shape this kernel
+    can't hold. Each method defined on ``cls`` (not inherited, not a dunder,
+    not in ``ported``) re-raises those failures as ``KernelGapError`` with
+    ``gap_id``. Other errors pass through unchanged.
+    """
+    ported = set(ported)
+    for name, attr in list(vars(cls).items()):
+        if (name.startswith("__") and name.endswith("__")) or name in ported:
+            continue
+        what = f"{cls.__name__}.{name}"
+        if isinstance(attr, staticmethod):
+            setattr(cls, name, staticmethod(_guarded(attr.__func__, gap_id, what)))
+        elif isinstance(attr, classmethod):
+            setattr(cls, name, classmethod(_guarded(attr.__func__, gap_id, what)))
+        elif isinstance(attr, property):
+            setattr(
+                cls,
+                name,
+                property(
+                    _guarded(attr.fget, gap_id, what) if attr.fget else None,
+                    _guarded(attr.fset, gap_id, what) if attr.fset else None,
+                    attr.fdel,
+                    attr.__doc__,
+                ),
+            )
+        elif isinstance(attr, types.FunctionType):
+            setattr(cls, name, _guarded(attr, gap_id, what))
