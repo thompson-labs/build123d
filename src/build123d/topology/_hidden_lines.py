@@ -87,6 +87,9 @@ def view_lines(
     for item in kernel.top_level(shape.wrapped):
         dimension = kernel.dimension(item)
         if dimension is not None and dimension >= 2:
+            if isinstance(item, sc.Shell) and item.is_closed:
+                # a closed shell is drawn as the solid it bounds
+                item = kernel.to_free(item)
             surfaces.append(item)
         elif dimension == 1:
             curves.append(item)
