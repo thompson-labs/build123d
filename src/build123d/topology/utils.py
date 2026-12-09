@@ -217,6 +217,8 @@ def _extrude_topods_shape(obj: TopoDS_Shape, direction: VectorLike) -> TopoDS_Sh
     Returns:
         TopoDS_Shape: extruded shape
     """
+    if kernel.is_value(obj):
+        raise kernel.gap("extrude", "extruding a shape")
     direction = Vector(direction)
 
     if obj is None or not isinstance(
