@@ -175,17 +175,22 @@ from .one_d import (
     _split_edge_at_vertex,
     topo_explore_connected_faces,
 )
-from .shape_core import (
-    TOPODS,
-    Shape,
-    ShapeList,
-    SkipClean,
+from . import _evaluate as _ev
+from . import _kernel as kernel
+from ._kernel import Chain, gap
+from ._occt import (
     _sew_topods_faces,
     _topods_entities,
     _topods_face_normal_at,
     downcast,
     get_top_level_topods_shapes,
     shapetype,
+)
+from .shape_core import (
+    TOPODS,
+    Shape,
+    ShapeList,
+    SkipClean,
 )
 from .silhouette import (
     Viewer,
@@ -920,7 +925,7 @@ class Face(Mixin2D[TopoDS_Face]):
             l_a = len(args)
             if isinstance(args[0], Plane):
                 obj = args[0]
-            elif isinstance(args[0], TopoDS_Shape):
+            elif isinstance(args[0], TopoDS_Shape) or kernel.is_value(args[0]):
                 obj, label, color, parent = args[:4] + (None,) * (4 - l_a)
             elif isinstance(args[0], Wire):
                 outer_wire, inner_wires, label, color, parent, surface = args[:6] + (
@@ -952,28 +957,10 @@ class Face(Mixin2D[TopoDS_Face]):
         surface = kwargs.get("surface", surface)
 
         if isinstance(obj, Plane):
-            obj = BRepBuilderAPI_MakeFace(obj.wrapped).Face()
+            raise gap("faces", "an unbounded face on a plane")
 
         if outer_wire is not None:
-            inner_topods_wires = (
-                [w.wrapped for w in inner_wires] if inner_wires is not None else []
-            )
-            if any(
-                not BRep_Tool.IsClosed_s(w)
-                for w in [outer_wire.wrapped] + inner_topods_wires
-            ):
-                raise ValueError("Face can only be created with closed wires")
-            if surface is None:
-                obj = _make_topods_face_from_wires(
-                    outer_wire.wrapped, inner_topods_wires
-                )
-            else:
-                if surface.is_empty:
-                    raise ValueError("Can't build a face on an empty surface")
-                obj = _make_topods_face_on_surface(
-                    surface.wrapped, outer_wire.wrapped, inner_topods_wires
-                )
-
+            raise gap("faces", "a face from wires")
         super().__init__(
             obj=obj,
             label="" if label is None else label,
@@ -1006,36 +993,13 @@ class Face(Mixin2D[TopoDS_Face]):
     def axis_of_rotation(self) -> None | Axis:
         """Get the rotational axis of a cylinder or torus"""
         if self.is_empty:
-            geom_type = GeomType.OTHER  # nothing has no axis
-        else:
-            # Get the underlying geometric surface
-            surf: Geom_Surface = self.geom_adaptor()
-
-            # Unwrap trimmed and offset surfaces to get at the basis surface
-            while isinstance(
-                surf, (Geom_RectangularTrimmedSurface, Geom_OffsetSurface)
-            ):
-                surf = surf.BasisSurface()
-
-            # Get the geometry type from the geometric surface
-            geom_type = Shape.geom_LUT_FACE[GeomAdaptor_Surface(surf).GetType()]
-
-        # Determine the axis of rotation if there is one
-        match geom_type:
-            case GeomType.CONE:
-                return Axis(surf.Cone().Axis())  # type: ignore[attr-defined]
-            case GeomType.CYLINDER:
-                return Axis(surf.Cylinder().Axis())  # type: ignore[attr-defined]
-            case GeomType.SPHERE:
-                ax3 = surf.Position()  # type: ignore[attr-defined]
-                return Axis(gp_Ax1(ax3.Location(), ax3.Direction()))
-
-            case GeomType.TORUS:
-                return Axis(surf.Torus().Axis())  # type: ignore[attr-defined]
-            case GeomType.REVOLUTION:
-                return Axis(surf.Axis())  # type: ignore[attr-defined]
-            case _:
-                return None
+            return None
+        found = kernel.surface_type(self.wrapped)
+        if found.kind in ("cone", "cylinder", "sphere", "torus", "revolution") and (
+            found.origin is not None and found.axis is not None
+        ):
+            return Axis(found.origin, found.axis)
+        return None
 
     @property
     def extrusion_direction(self) -> None | Vector:
@@ -1312,14 +1276,13 @@ class Face(Mixin2D[TopoDS_Face]):
         """Is the face planar even though its geom_type may not be PLANE - if so return Plane"""
         if self.is_empty:
             return None
-        surface = BRep_Tool.Surface_s(self.wrapped)
-        planar_searcher = GeomLib_IsPlanarSurface(surface, TOLERANCE)
-        if not planar_searcher.IsPlanar():
+        found = kernel.surface_type(self.wrapped)
+        if found.kind != "plane":
             return None
-        pln = planar_searcher.Plan()
-        if not pln.Position().Direct():  # A left-handed plane was returned
-            pln = gp_Pln(gp_Ax3(pln.Position().Ax2()))
-        return Plane(pln)
+        origin = found.origin if found.origin is not None else self.position_at(0.5, 0.5)
+        if found.x_axis is not None:
+            return Plane(origin, x_dir=found.x_axis, z_dir=found.axis)
+        return Plane(origin, z_dir=found.axis)
 
     @property
     def length(self) -> None | float:
@@ -1346,12 +1309,11 @@ class Face(Mixin2D[TopoDS_Face]):
     @property
     def radii(self) -> None | tuple[float, float]:
         """Return the major and minor radii of a torus otherwise None"""
-        if self.geom_type == GeomType.TORUS:
-            return (
-                self.geom_adaptor().MajorRadius(),  # type: ignore[attr-defined]
-                self.geom_adaptor().MinorRadius(),  # type: ignore[attr-defined]
-            )
-
+        if self.is_empty:
+            return None
+        found = kernel.surface_type(self.wrapped)
+        if found.kind == "torus":
+            return (float(found.radius), float(found.minor_radius))
         return None
 
     @property
@@ -1363,11 +1325,9 @@ class Face(Mixin2D[TopoDS_Face]):
         """
         if self.is_empty:
             return None
-        adaptor = BRepAdaptor_Surface(self.wrapped)
-        if self.geom_type == GeomType.CYLINDER:
-            return adaptor.Cylinder().Radius()
-        if self.geom_type == GeomType.SPHERE:
-            return adaptor.Sphere().Radius()
+        found = kernel.surface_type(self.wrapped)
+        if found.kind in ("cylinder", "sphere") and found.radius is not None:
+            return float(found.radius)
         return None
 
     @property
@@ -1383,8 +1343,11 @@ class Face(Mixin2D[TopoDS_Face]):
         Read through the same adaptor as ``geom_type``, so a cone that
         arrived as a trimmed surface has its semi angle all the same.
         """
-        if self.geom_type == GeomType.CONE:
-            return degrees(BRepAdaptor_Surface(self.wrapped).Cone().SemiAngle())
+        if self.is_empty:
+            return None
+        found = kernel.surface_type(self.wrapped)
+        if found.kind == "cone" and found.half_angle is not None:
+            return degrees(found.half_angle)
         return None
 
     def _uv_edge(self, native_edge: TopoDS_Edge) -> Edge:
@@ -2125,19 +2088,13 @@ class Face(Mixin2D[TopoDS_Face]):
             Vector: center
         """
         self._needs_geometry("center")
-        center_point: Vector | gp_Pnt
         if (center_of == CenterOf.MASS) or (
             center_of == CenterOf.GEOMETRY and self.is_planar
         ):
-            center_point = _topods_face_center(self.wrapped)
-
-        elif center_of == CenterOf.BOUNDING_BOX:
-            center_point = self.bounding_box().center()
-
-        elif center_of == CenterOf.GEOMETRY:
-            center_point = _topods_face_position(self.wrapped, 0.5, 0.5)
-
-        return Vector(center_point)
+            return Vector(*kernel.face_view(self.wrapped).center())
+        if center_of == CenterOf.BOUNDING_BOX:
+            return self.bounding_box().center()
+        return self.position_at(0.5, 0.5)
 
     def chamfer_2d(
         self,
@@ -2356,22 +2313,18 @@ class Face(Mixin2D[TopoDS_Face]):
         """Extract the inner or hole wires from this Face"""
         if self.is_empty:
             return ShapeList()
-        outer = self.outer_wire()
-        inners = [w for w in self.wires() if not w.is_same(outer)]
+        inners = [Wire(Chain(loop)) for loop in kernel.face_view(self.wrapped).loops()[1:]]
         for w in inners:
             w._extracted_from(self)  # pylint: disable=protected-access
         return ShapeList(inners)
 
     def is_coplanar(self, plane: Plane) -> bool:
         """Is this planar face coplanar with the provided plane"""
-        u_val0, _u_val1, v_val0, _v_val1 = self._uv_bounds()
-        gp_pnt = gp_Pnt()
-        normal = gp_Vec()
-        BRepGProp_Face(self.wrapped).Normal(u_val0, v_val0, gp_pnt, normal)
-
+        origin = _ev.face_point(self.wrapped, 0.0, 0.0)
+        normal = _ev.face_normal(self.wrapped, 0.0, 0.0)
         return (
-            plane.contains(Vector(gp_pnt))
-            and 1 - abs(plane.z_dir.dot(Vector(normal))) < TOLERANCE
+            plane.contains(Vector(*origin))
+            and 1 - abs(plane.z_dir.dot(Vector(*normal))) < TOLERANCE
         )
 
     def interior_point(self) -> Vector:
@@ -2544,36 +2497,26 @@ class Face(Mixin2D[TopoDS_Face]):
         elif surface_point is None and (u < 0 or v < 0):
             raise ValueError("Both u & v values must be specified")
 
-        geom_surface: Geom_Surface = self.geom_adaptor()
-        u_min, u_max, v_min, v_max = self._uv_bounds()
-
+        view = kernel.face_view(self.wrapped)
         if surface_point is None:
-            u_val = u_min + u * (u_max - u_min)
-            v_val = v_min + v * (v_max - v_min)
+            u_val, v_val = _ev.face_parameters(view, u, v)
         else:
-            projector = GeomAPI_ProjectPointOnSurf(
-                Vector(surface_point).to_pnt(), geom_surface
+            _found, (u_val, v_val), _distance = view.closest_point(
+                tuple(Vector(surface_point))
             )
-            u_val, v_val = projector.LowerDistanceParameters()
-
-        # Evaluate point and partials
-        pnt = gp_Pnt()
-        du = gp_Vec()
-        dv = gp_Vec()
-        geom_surface.D1(u_val, v_val, pnt, du, dv)
-
-        origin = Vector(pnt)
-        z_dir = Vector(du).cross(Vector(dv)).normalized()
-        # The surface normal ignores the face orientation flag, so flip it to
-        # match the face's actual normal direction (see normal_at).
-        if self.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
-            z_dir = -z_dir
+        (u_min, u_max), _v_range = view.uv_bounds()
+        step = max(abs(u_max - u_min), 1.0) * 1e-6
+        origin = Vector(*view.point_at(u_val, v_val))
+        du = (
+            Vector(*view.point_at(u_val + step, v_val))
+            - Vector(*view.point_at(u_val - step, v_val))
+        )
+        z_dir = Vector(*view.normal_at(u_val, v_val)).normalized()
         x_dir = (
             Vector(user_x_dir).normalized()
             if user_x_dir is not None
-            else Vector(du).normalized()
+            else du.normalized()
         )
-
         return Location(Plane(origin=origin, x_dir=x_dir, z_dir=z_dir))
 
     def make_holes(self, interior_wires: list[Wire]) -> Face:
@@ -2686,26 +2629,11 @@ class Face(Mixin2D[TopoDS_Face]):
         elif surface_point is None and sum(i == -1.0 for i in [u, v]) == 1:
             raise ValueError("Both u & v values must be specified")
 
-        # get the geometry
-        surface = self.geom_adaptor()
-
         if surface_point is None:
-            u_val0, u_val1, v_val0, v_val1 = self._uv_bounds()
-            u_val = u_val0 + u * (u_val1 - u_val0)
-            v_val = v_val0 + v * (v_val1 - v_val0)
+            normal = _ev.face_normal(self.wrapped, u, v)
         else:
-            # project point on surface
-            projector = GeomAPI_ProjectPointOnSurf(
-                Vector(surface_point).to_pnt(), surface
-            )
-
-            u_val, v_val = projector.LowerDistanceParameters()
-
-        gp_pnt = gp_Pnt()
-        normal = gp_Vec()
-        BRepGProp_Face(self.wrapped).Normal(u_val, v_val, gp_pnt, normal)
-
-        return Vector(normal).normalized()
+            normal = _ev.face_normal_at_point(self.wrapped, tuple(Vector(surface_point)))
+        return Vector(*normal).normalized()
 
     def offset_2d(
         self, amount: float, kind: Kind = Kind.ARC, tolerance: float = 1e-4
@@ -2772,7 +2700,7 @@ class Face(Mixin2D[TopoDS_Face]):
     def outer_wire(self) -> Wire:
         """Extract the perimeter wire from this Face"""
         self._needs_geometry("outer wire")
-        outer = Wire(BRepTools.OuterWire_s(self.wrapped))
+        outer = Wire(Chain(kernel.face_view(self.wrapped).loops()[0]))
         outer._extracted_from(self)  # pylint: disable=protected-access
         return outer
 
@@ -2806,26 +2734,13 @@ class Face(Mixin2D[TopoDS_Face]):
         """
         if self.is_empty:
             raise ValueError("Can't find param on empty face")
-
+        view = kernel.face_view(self.wrapped)
         pnt = Vector(point)
-        location = TopLoc_Location()
-        surface = BRep_Tool.Surface_s(self.wrapped, location)
-        local = pnt.to_pnt().Transformed(location.Transformation().Inverted())
-        analysis = ShapeAnalysis_Surface(surface)
-        uv = analysis.ValueOfUV(local, TOLERANCE)
-        separation = analysis.Gap()
+        found, (u, v), separation = view.closest_point(tuple(pnt))
         if separation > TOLERANCE:
             raise ValueError(f"point ({pnt}) is {separation} from the face's surface")
-
-        u, v = uv.X(), uv.Y()
-        u_min, u_max, v_min, v_max = self._uv_bounds()
-        if surface.IsUPeriodic():
-            period = surface.UPeriod()
-            u += period * round(((u_min + u_max) / 2 - u) / period)
-        if surface.IsVPeriodic():
-            period = surface.VPeriod()
-            v += period * round(((v_min + v_max) / 2 - v) / period)
         if normalize:
+            (u_min, u_max), (v_min, v_max) = view.uv_bounds()
             u = (u - u_min) / (u_max - u_min)
             v = (v - v_min) / (v_max - v_min)
         return u, v
@@ -2844,7 +2759,7 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Vector: point on Face
         """
-        return _topods_face_position(self.wrapped, u, v)
+        return Vector(*_ev.face_point(self.wrapped, u, v))
 
     def project_to_shape(
         self,
@@ -3140,7 +3055,8 @@ class Face(Mixin2D[TopoDS_Face]):
     def _uv_bounds(self) -> tuple[float, float, float, float]:
         """Return the u min, u max, v min, v max values"""
         self._needs_geometry("surface")
-        return BRepTools.UVBounds_s(self.wrapped)
+        (u_min, u_max), (v_min, v_max) = kernel.face_view(self.wrapped).uv_bounds()
+        return u_min, u_max, v_min, v_max
 
 
 class Shell(Mixin2D[TopoDS_Shell]):
@@ -3192,9 +3108,9 @@ class Shell(Mixin2D[TopoDS_Shell]):
         if isinstance(obj, Face):
             if not obj:
                 raise ValueError("Can't create a Shell from empty Face")
-            obj = _make_topods_shell([obj.wrapped])
+            obj = kernel.to_free(obj.wrapped)
         elif isinstance(obj, Iterable):
-            obj = _make_topods_shell([f.wrapped for f in obj], tolerance)
+            obj = _shell_of_faces([f.wrapped for f in obj])
 
         super().__init__(
             obj=obj,
@@ -3209,12 +3125,9 @@ class Shell(Mixin2D[TopoDS_Shell]):
     def volume(self) -> float:
         """volume - the volume of this Shell if manifold, otherwise zero"""
         if self.is_manifold:
-            solid_shell = ShapeFix_Solid().SolidFromShell(self.wrapped)
-            properties = GProp_GProps()
-            calc_function = Shape.shape_properties_LUT[shapetype(solid_shell)]
-            assert calc_function is not None
-            calc_function(solid_shell, properties)
-            return properties.Mass()
+            solid = kernel.to_free(self.wrapped)
+            if isinstance(solid, kernel.Body) and solid.kind == "solid":
+                return float(solid.volume())
         return 0.0
 
     def mass(self, mass_unit: Unit = Unit.G, length_unit: Unit = Unit.MM) -> float:
@@ -3766,6 +3679,52 @@ def _merge_coplanar_faces(
     return merged, records
 
 
-Shape.register_shape_constructor(ta.TopAbs_FACE, Face)
-Shape.register_shape_constructor(ta.TopAbs_SHELL, Shell)
+def _shell_of_faces(faces: list[Any]) -> Any:
+    """The shell the given faces make up: one of their body's shells, as a
+    view, when they are all of its faces"""
+    if not faces:
+        raise ValueError("Can't create a Shell from no faces")
+    views = set(faces)
+    if all(isinstance(f, kernel.FaceView) for f in faces):
+        for shell in faces[0].body.shells():
+            if set(shell.faces()) == views:
+                return shell
+    raise gap("sew", "sewing faces into a shell")
+
+
+Shape.register_shape_constructor("Face", Face)
+Shape.register_shape_constructor("Shell", Shell)
 Shape.register_geometry_constructor(Plane, Face)
+
+# Methods still written for another kernel's objects refuse with a gap
+kernel.guard_unported(Mixin2D, "faces", ported={"_dim", "extrude"})
+kernel.guard_unported(
+    Face,
+    "faces",
+    ported={
+        "area_without_holes",
+        "axis_of_rotation",
+        "center_location",
+        "geometry",
+        "is_circular_convex",
+        "is_circular_concave",
+        "is_planar",
+        "length",
+        "radii",
+        "radius",
+        "semi_angle",
+        "volume",
+        "mass",
+        "width",
+        "center",
+        "inner_wires",
+        "is_coplanar",
+        "normal_at",
+        "location_at",
+        "outer_wire",
+        "param_at_point",
+        "position_at",
+        "_uv_bounds",
+    },
+)
+kernel.guard_unported(Shell, "faces", ported={"volume", "mass"})

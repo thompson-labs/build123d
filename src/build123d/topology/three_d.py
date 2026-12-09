@@ -55,63 +55,12 @@ license:
 from __future__ import annotations
 
 import copy
-import warnings
 from collections.abc import Iterable
-from math import radians, tan
-from typing import TYPE_CHECKING, ClassVar, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
 
 from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial
-
-import OCP.TopAbs as ta
-from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
-from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.BRepFeat import BRepFeat_MakeDPrism
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
-from OCP.BRepGProp import BRepGProp_Face
-from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
-from OCP.BRepOffsetAPI import (
-    BRepOffsetAPI_DraftAngle,
-    BRepOffsetAPI_MakePipeShell,
-    BRepOffsetAPI_MakeThickSolid,
-)
-from OCP.BRepPrimAPI import (
-    BRepPrimAPI_MakeBox,
-    BRepPrimAPI_MakeCone,
-    BRepPrimAPI_MakeCylinder,
-    BRepPrimAPI_MakePrism,
-    BRepPrimAPI_MakeRevol,
-    BRepPrimAPI_MakeSphere,
-    BRepPrimAPI_MakeTorus,
-    BRepPrimAPI_MakeWedge,
-)
-from OCP.ChFiDS import ChFiDS_ErrorStatus
-from OCP.GeomAbs import GeomAbs_Intersection, GeomAbs_JoinType
-from OCP.gp import gp_Ax2, gp_Pln, gp_Pnt, gp_Vec
-from OCP.GProp import GProp_GProps
-from OCP.ShapeFix import ShapeFix_Solid
-from OCP.Standard import Standard_Failure, Standard_TypeMismatch
-from OCP.StdFail import StdFail_NotDone
-from OCP.TopExp import TopExp, TopExp_Explorer
-from OCP.TopoDS import (
-    TopoDS,
-    TopoDS_Compound,
-    TopoDS_Edge,
-    TopoDS_Face,
-    TopoDS_Iterator,
-    TopoDS_Shape,
-    TopoDS_Shell,
-    TopoDS_Solid,
-    TopoDS_Wire,
-)
-from OCP.collections import (
-    IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher,
-    List_TopoDS_Shape,
-)
 
 from build123d.build_enums import (
     CenterOf,
@@ -137,30 +86,32 @@ from build123d.geometry import (
 
 from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
+from . import _kernel as kernel
+from ._kernel import (
+    Body,
+    Group,
+    KernelError,
+    KernelGapError,
+    KernelRefusalError,
+    gap,
+    sc,
+)
 from .shape_core import (
     TOPODS,
     Joint,
     JointDict,
     Shape,
     ShapeList,
-    downcast,
-    get_top_level_topods_shapes,
-    shapetype,
-    unwrap_topods_compound,
-    _make_topods_compound_from_shapes,
+    _mass_properties,
+    _matrix_of,
 )
-from .history import ShapeHistory
 from .two_d import (
     Face,
     Mixin2D,
     Shell,
     sort_wires_by_build_order,
 )
-from .utils import (
-    _extrude_topods_shape,
-    _make_loft,
-    find_max_dimension,
-)
+
 from .zero_d import Vertex
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -237,23 +188,37 @@ class Mixin3D(Shape[TOPODS]):
         cls, obj: Shape, direction: VectorLike
     ) -> Edge | Face | Shell | Solid | Compound:
         """Unused - only here because Mixin1D is a subclass of Shape"""
-        return NotImplemented
+        raise gap("extrude", "extruding a face into a solid")
 
     @staticmethod
-    def _make_3d_result(shape: TopoDS_Shape) -> Solid | Part:
-        """Wrap a 3D operation result as topology, not as the source subclass."""
-        result = downcast(shape)
+    def _make_3d_result(bodies: list[Body]) -> Solid | Part:
+        """Wrap the bodies of a 3D operation's result as topology, not as the
+        source subclass: a Solid for one, a Part for several."""
+        values = [lump for body in bodies for lump in kernel.result_values(body)]
+        if len(values) == 1:
+            return Solid(values[0])
+        return cast("Part", Shape.make_composite([Solid(v) for v in values], 3))
 
-        if isinstance(result, TopoDS_Compound):
-            result = downcast(unwrap_topods_compound(result, True))
-
-        if isinstance(result, TopoDS_Compound):
-            solids = ShapeList(
-                Solid(TopoDS.Solid(s)) for s in get_top_level_topods_shapes(result)
-            )
-            return cast("Part", Shape.make_composite(solids, 3))
-
-        return Solid(TopoDS.Solid(result))
+    def _blend(
+        self, operation: str, edge_list: Iterable[Edge], size: float
+    ) -> list[Body]:
+        """The bodies of self with ``edge_list`` filleted or chamfered by the
+        kernel, each edge on the body it belongs to"""
+        edges = list(edge_list)
+        own = kernel.bodies(self.wrapped, operation)
+        by_body: dict[int, list] = {}
+        for edge in edges:
+            view = edge.wrapped
+            if not isinstance(view, kernel.EdgeView) or not any(
+                view.body is body for body in own
+            ):
+                raise ValueError(f"Some edges given to {operation} are not part of this shape")
+            by_body.setdefault(id(view.body), []).append(view)
+        function = sc.fillet if operation == "fillet" else sc.chamfer
+        return [
+            function(body, by_body[id(body)], size) if id(body) in by_body else body
+            for body in own
+        ]
 
     # ---- Instance Methods ----
 
@@ -276,11 +241,7 @@ class Mixin3D(Shape[TOPODS]):
         if center_of == CenterOf.GEOMETRY:
             raise ValueError("Center of GEOMETRY is not supported for this object")
         if center_of == CenterOf.MASS:
-            properties = GProp_GProps()
-            calc_function = Shape.shape_properties_LUT[shapetype(self.wrapped)]
-            assert calc_function is not None
-            calc_function(self.wrapped, properties)
-            middle = Vector(properties.CentreOfMass())
+            middle = Vector(*_mass_properties(self.wrapped)["center"])
         else:  # center_of == CenterOf.BOUNDING_BOX:
             middle = self.bounding_box().center()
         return middle
@@ -313,51 +274,18 @@ class Mixin3D(Shape[TOPODS]):
             if any(edge for edge in edge_list if edge not in face.edges()):
                 raise ValueError("Some edges are not part of the face")
 
-        native_edges = [e.wrapped for e in edge_list]
-
-        # make a edge --> faces mapping
-        edge_face_map = (
-            IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-        )
-        TopExp.MapShapesAndAncestors_s(
-            self.wrapped, ta.TopAbs_EDGE, ta.TopAbs_FACE, edge_face_map
-        )
-
-        # note: we prefer 'length' word to 'radius' as opposed to FreeCAD's API
-        chamfer_builder = BRepFilletAPI_MakeChamfer(self.wrapped)
-
-        if length2:
-            distance1 = length
-            distance2 = length2
-        else:
-            distance1 = length
-            distance2 = length
-
-        for native_edge in native_edges:
-            if face:
-                topo_face = face.wrapped
-            else:
-                topo_face = edge_face_map.FindFromKey(native_edge).First()
-
-            chamfer_builder.Add(
-                distance1, distance2, native_edge, TopoDS.Face(topo_face)
-            )  # NB: edge_face_map return a generic TopoDS_Shape
-
+        if length2 is not None and length2 != length:
+            raise gap("asymmetric-chamfer", "a chamfer with two different lengths")
         try:
-            new_shape = self._make_3d_result(chamfer_builder.Shape())
-            if not new_shape.is_valid:
-                raise Standard_Failure
-        except (StdFail_NotDone, Standard_Failure) as err:
+            new_shape = self._make_3d_result(self._blend("chamfer", edge_list, length))
+        except KernelGapError:
+            raise
+        except KernelError as err:
             raise ValueError(
                 "Failed creating a chamfer, try a smaller length value(s)"
             ) from err
-
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
-        return new_shape._made_by(
-            ShapeHistory.from_algorithm(
-                chamfer_builder, [self.wrapped], new_shape.wrapped
-            )
-        )
+        return new_shape
 
     def dprism(
         self,
@@ -385,35 +313,7 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             Solid: prismatic feature
         """
-        if isinstance(bounds[0], Wire):
-            sorted_profiles = sort_wires_by_build_order(bounds)
-            faces = [Face(p[0], p[1:]) for p in sorted_profiles]
-        else:
-            faces = bounds
-
-        shape: TopoDS_Shape | TopoDS_Solid = self.wrapped
-        for face in faces:
-            feat = BRepFeat_MakeDPrism(
-                shape,
-                face.wrapped,
-                basis.wrapped if basis else TopoDS_Face(),
-                taper * DEG2RAD,
-                additive,
-                False,
-            )
-
-            if up_to_face is not None:
-                feat.Perform(up_to_face.wrapped)
-            elif thru_all or depth is None:
-                feat.PerformThruAll()
-            else:
-                feat.Perform(depth)
-
-            shape = feat.Shape()
-
-        result = self.__class__(shape)
-        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-        return result
+        raise gap("dprism", "a prismatic feature (dprism)")
 
     def fillet(self, radius: float, edge_list: Iterable[Edge]) -> Solid | Part:
         """Fillet
@@ -430,35 +330,18 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             Solid | Part: Filleted solid or 3D composite
         """
-        native_edges = [e.wrapped for e in edge_list]
-
-        fillet_builder = BRepFilletAPI_MakeFillet(self.wrapped)
-
-        for native_edge in native_edges:
-            fillet_builder.Add(radius, native_edge)
-
         try:
-            new_shape = self._make_3d_result(fillet_builder.Shape())
-            if not new_shape.is_valid:
-                raise Standard_Failure
-        except (StdFail_NotDone, Standard_Failure) as err:
-            details = ""
-            try:
-                details = _fillet_failure_details(fillet_builder, native_edges)
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass  # Diagnostics must not mask the original kernel failure.
+            new_shape = self._make_3d_result(self._blend("fillet", edge_list, radius))
+        except KernelGapError:
+            raise
+        except KernelError as err:
             raise ValueError(
-                f"Failed creating a fillet with radius of {radius}{details}, try a"
+                f"Failed creating a fillet with radius of {radius}, try a"
                 f" smaller value or use max_fillet() to find the largest valid fillet"
                 f" radius"
             ) from err
-
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
-        return new_shape._made_by(
-            ShapeHistory.from_algorithm(
-                fillet_builder, [self.wrapped], new_shape.wrapped
-            )
-        )
+        return new_shape
 
     def hollow(
         self,
@@ -490,51 +373,41 @@ class Mixin3D(Shape[TOPODS]):
         if kind == Kind.TANGENT:
             raise ValueError("Kind.TANGENT not supported")
 
-        kind_dict = {
-            Kind.ARC: GeomAbs_JoinType.GeomAbs_Arc,
-            Kind.INTERSECTION: GeomAbs_JoinType.GeomAbs_Intersection,
-        }
-
-        occ_faces_list = List_TopoDS_Shape()
-        for face in faces:
-            occ_faces_list.Append(face.wrapped)
-
-        shell_builder = BRepOffsetAPI_MakeThickSolid()
-        shell_builder.MakeThickSolidByJoin(
-            self.wrapped,
-            occ_faces_list,
-            thickness,
-            tolerance,
-            Intersection=True,
-            Join=kind_dict[kind],
-        )
-        shell_builder.Build()
-        shell_shape = shell_builder.Shape()
-        # The kernel can report success and still hand back a null shape, and
-        # any method on a null shape is a segfault
-        if shell_shape.IsNull():
-            raise RuntimeError(
-                "hollow Error, an alternative kind may resolve this error"
-            )
-
-        if faces:
-            return_value = self.__class__.cast(shell_shape)
-
-        else:  # if no faces provided a watertight solid will be constructed
-            shell1 = self.__class__.cast(shell_shape).shells()[0].wrapped
-            shell2 = self.shells()[0].wrapped  # pylint: disable=no-member
-
-            # s1 can be outer or inner shell depending on the thickness sign
-            if thickness > 0:
-                sol = BRepBuilderAPI_MakeSolid(shell1, shell2)
-            else:
-                sol = BRepBuilderAPI_MakeSolid(shell2, shell1)
-
-            # fix needed for the orientations
-            return_value = self.__class__.cast(sol.Shape()).fix()
-
+        return_value = self._wall(faces, thickness, kind, "hollow")
         self.copy_attributes_to(return_value, ["wrapped", "_NodeMixin__children"])
         return return_value
+
+    def _wall(
+        self, openings: list[Face], thickness: float, kind: Kind, operation: str
+    ) -> Solid:
+        """The kernel's shell of self: ``openings`` removed and the rest made a
+        wall of ``thickness`` (negative: inward); no openings gives a closed
+        solid with a void"""
+        own = kernel.bodies(self.wrapped, operation)
+        if len(own) != 1:
+            raise gap("shell", f"{operation} of several solids at once")
+        body = own[0]
+        views = []
+        for face in openings:
+            view = face.wrapped
+            if not isinstance(view, kernel.FaceView) or view.body is not body:
+                raise ValueError(f"Some faces given to {operation} are not part of this shape")
+            views.append(view)
+        if kind == Kind.ARC and _has_edges_rounded_by_arcs(body, views, thickness):
+            raise gap(
+                "offset-arc",
+                "a wall whose corners are rounded (Kind.ARC); Kind.INTERSECTION "
+                "is supported",
+            )
+        try:
+            result = sc.shell(body, views, thickness)
+        except KernelGapError:
+            raise
+        except KernelError as err:
+            raise RuntimeError(
+                f"{operation} Error, an alternative kind may resolve this error"
+            ) from err
+        return Solid(result)
 
     def _intersect(
         self,
@@ -595,7 +468,7 @@ class Mixin3D(Shape[TOPODS]):
 
         # Solid + Solid/Face/Shell/Edge/Wire: use Common
         if isinstance(other, (Solid, Face, Shell, Edge, Wire)):
-            intersection = self._bool_op_list((self,), (other,), BRepAlgoAPI_Common())
+            intersection = self._bool_op_list((self,), (other,), "intersect")
             results.extend(intersection.expand())
         # Solid + Vertex: point containment check
         elif isinstance(other, Vertex):
@@ -630,10 +503,13 @@ class Mixin3D(Shape[TOPODS]):
           bool indicating whether or not point is within solid
 
         """
-        solid_classifier = BRepClass3d_SolidClassifier(self.wrapped)
-        solid_classifier.Perform(gp_Pnt(*Vector(point)), tolerance)
-
-        return solid_classifier.State() == ta.TopAbs_IN or solid_classifier.IsOnAFace()
+        del tolerance  # the kernel classifies within its own tolerance
+        where = tuple(Vector(point))
+        return any(
+            body.classify_point(where) in ("inside", "on")
+            for body in kernel.bodies(self.wrapped, "is_inside")
+            if body.kind == "solid"
+        )
 
     def max_fillet(
         self,
@@ -665,53 +541,45 @@ class Mixin3D(Shape[TOPODS]):
             float: maximum fillet radius
         """
 
-        def __max_fillet(window_min: float, window_max: float, current_iteration: int):
-            window_mid = (window_min + window_max) / 2
-
-            if current_iteration == max_iterations:
-                raise RuntimeError(
-                    f"Failed to find the max value within {tolerance} in {max_iterations}"
-                )
-
-            fillet_builder = BRepFilletAPI_MakeFillet(self.wrapped)
-
-            for native_edge in native_edges:
-                fillet_builder.Add(window_mid, native_edge)
-
-            # Do these numbers work? - if not try with the smaller window
-            try:
-                new_shape = self._make_3d_result(fillet_builder.Shape())
-                if not new_shape.is_valid:
-                    # raise fillet_exception
-                    raise Standard_Failure
-            # except fillet_exception:
-            except (Standard_Failure, StdFail_NotDone):
-                return __max_fillet(window_min, window_mid, current_iteration + 1)
-
-            # These numbers work, are they close enough? - if not try larger window
-            if window_mid - window_min <= tolerance:
-                return_value = window_mid
-            else:
-                return_value = __max_fillet(
-                    window_mid, window_max, current_iteration + 1
-                )
-            return return_value
-
         if not self.is_valid:
             raise ValueError("Invalid Shape")
+        edges = list(edge_list)
 
-        native_edges = [e.wrapped for e in edge_list]
+        def fits(radius: float) -> bool:
+            try:
+                for body in self._blend("fillet", edges, radius):
+                    if not body.check().valid:
+                        return False
+            except KernelGapError:
+                raise
+            except KernelError as err:
+                fit = getattr(err, "fit", None)
+                if fit and fit.get("measure") == "radius" and fit.get("size"):
+                    fits.largest = min(fits.largest, float(fit["size"]))
+                return False
+            return True
 
-        # Unfortunately, MacOS doesn't support the StdFail_NotDone exception so platform
-        # specific exceptions are required.
-        # if platform.system() == "Darwin":
-        #     fillet_exception = Standard_Failure
-        # else:
-        #     fillet_exception = StdFail_NotDone
-
-        max_radius = __max_fillet(0.0, 2 * self.bounding_box().diagonal, 0)
-
-        return max_radius
+        fits.largest = float("inf")  # type: ignore[attr-defined]
+        window_min, window_max = 0.0, 2 * self.bounding_box().diagonal
+        for _ in range(max_iterations):
+            # a size the kernel says fits narrows the search at once
+            largest = fits.largest  # type: ignore[attr-defined]
+            if window_min < largest < window_max and fits(largest):
+                window_min = largest
+                if window_max - window_min <= tolerance:
+                    return window_min
+                window_max = min(window_max, largest + tolerance)
+                continue
+            window_mid = (window_min + window_max) / 2
+            if fits(window_mid):
+                window_min = window_mid
+                if window_max - window_min <= tolerance:
+                    return window_min
+            else:
+                window_max = window_mid
+        raise RuntimeError(
+            f"Failed to find the max value within {tolerance} in {max_iterations}"
+        )
 
     def offset_3d(
         self,
@@ -742,50 +610,9 @@ class Mixin3D(Shape[TOPODS]):
         if kind == Kind.TANGENT:
             raise ValueError("Kind.TANGENT not supported")
 
-        kind_dict = {
-            Kind.ARC: GeomAbs_JoinType.GeomAbs_Arc,
-            Kind.INTERSECTION: GeomAbs_JoinType.GeomAbs_Intersection,
-            Kind.TANGENT: GeomAbs_JoinType.GeomAbs_Tangent,
-        }
-
-        occ_faces_list = List_TopoDS_Shape()
-        for face in openings:
-            occ_faces_list.Append(face.wrapped)
-
-        offset_builder = BRepOffsetAPI_MakeThickSolid()
-        offset_builder.MakeThickSolidByJoin(
-            self.wrapped,
-            occ_faces_list,
-            thickness,
-            tolerance,
-            Intersection=True,
-            RemoveIntEdges=True,
-            Join=kind_dict[kind],
-        )
-        offset_builder.Build()
-
-        try:
-            offset_occt_solid = offset_builder.Shape()
-        except (StdFail_NotDone, Standard_Failure) as err:
-            raise RuntimeError(
-                "offset Error, an alternative kind may resolve this error"
-            ) from err
-        # The kernel can report success and still hand back a null shape, and
-        # any method on a null shape is a segfault
-        if offset_occt_solid.IsNull():
-            raise RuntimeError(
-                "offset Error, an alternative kind may resolve this error"
-            )
-
-        if offset_occt_solid.ShapeType() == ta.TopAbs_SOLID:
-            offset_occt_solid = _forward_solid(TopoDS.Solid(offset_occt_solid))
-        offset_solid = self.__class__.cast(offset_occt_solid)
-        assert not offset_solid.is_empty
-
-        # The Solid can be inverted, if so reverse
-        if offset_solid.volume < 0:
-            offset_solid.wrapped.Reverse()
-
+        if not openings:
+            raise gap("offset", "offsetting a whole solid (offset_3d with no openings)")
+        offset_solid = self._wall(openings, thickness, kind, "offset")
         self.copy_attributes_to(offset_solid, ["wrapped", "_NodeMixin__children"])
         return offset_solid
 
@@ -823,7 +650,7 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             DrawingViewOutput: visible and hidden edges
         """
-        return Mixin1D.drawing_view(self, viewpoint, up, look_at, focus)
+        raise gap("hlr", "a hidden-line drawing")
 
     @deprecated("project_to_viewport is deprecated; use drawing_view instead.")
     def project_to_viewport(
@@ -841,109 +668,7 @@ class Mixin3D(Shape[TOPODS]):
         return self.drawing_view(viewport_origin, viewport_up, look_at, focus)
 
 
-def _fillet_failure_details(
-    fillet_builder: BRepFilletAPI_MakeFillet, native_edges: list[TopoDS_Edge]
-) -> str:
-    """Describe faulty contours in terms of the caller's selected edges."""
-    reasons = {
-        ChFiDS_ErrorStatus.ChFiDS_WalkingFailure: "walking failure",
-        ChFiDS_ErrorStatus.ChFiDS_StartsolFailure: "no starting solution",
-        ChFiDS_ErrorStatus.ChFiDS_TwistedSurface: "twisted surface",
-    }
-    faulty_edges: dict[str, set[Edge]] = {}
-    for i in range(1, fillet_builder.NbFaultyContours() + 1):
-        contour = fillet_builder.FaultyContour(i)
-        # A faulty stripe past NbContours() can lack a spine, and OCCT dereferences
-        # it unchecked in StripeStatus() and Edge(), crashing the interpreter
-        if not 1 <= contour <= fillet_builder.NbContours():
-            continue
-        reason = reasons.get(fillet_builder.StripeStatus(contour), "error")
-        faulty_edges.setdefault(reason, set()).update(
-            Edge(fillet_builder.Edge(contour, j))
-            for j in range(1, fillet_builder.NbEdges(contour) + 1)
-        )
-    if not faulty_edges:
-        return ""
-
-    selected_edges = [Edge(edge) for edge in native_edges]
-    rejected_indices: set[int] = set()
-    groups = []
-    for reason, edges in faulty_edges.items():
-        entries = []
-        for i, edge in enumerate(selected_edges):
-            if edge in edges:
-                rejected_indices.add(i)
-                entries.append(f"[{i}] at {edge.center():.6g}")
-        tangent_count = len(edges.difference(selected_edges))
-        if tangent_count:
-            noun = "edge" if tangent_count == 1 else "edges"
-            entries.append(f"{tangent_count} additional tangent {noun}")
-        groups.append(f"{reason}: {', '.join(entries)}")
-    return (
-        f" on {len(rejected_indices)} of {len(native_edges)} edges "
-        f"({'; '.join(groups)})"
-    )
-
-
-def _check_sweep_profile(profile: Wire) -> None:
-    """Refuse a sweep profile that has a degenerate edge
-
-    A degenerate edge is a side of a surface collapsed to a point, at the pole
-    of a sphere face or the apex of a cone face. The kernel's pipe builder
-    cannot sweep a wire that holds one: depending on the face and the kind of
-    sweep it raises an error that says nothing useful, never returns, or
-    crashes the interpreter.
-
-    Raises:
-        ValueError: profile has a degenerate edge
-    """
-    explorer = TopExp_Explorer(profile.wrapped, ta.TopAbs_EDGE)
-    while explorer.More():
-        if BRep_Tool.Degenerated_s(TopoDS.Edge(explorer.Current())):
-            raise ValueError(
-                "A sweep profile can't have a degenerate edge, as the boundary "
-                "of a sphere or cone face has at its pole or apex. Sweep a "
-                "planar profile."
-            )
-        explorer.Next()
-
-
-def _forward_solid(solid: TopoDS_Solid) -> TopoDS_Solid:
-    """The same solid with FORWARD flags on itself and its shells.
-
-    ``BRepOffsetAPI_MakeThickSolid`` can return a solid whose faces point
-    inward under a REVERSED flag on the solid. Everything that composes
-    orientations along the topology accepts it: the volume is positive and
-    ``BRepCheck`` is satisfied. ``BRepFilletAPI_MakeFillet`` does not compose
-    the solid's flag, sees an inside-out solid, and builds an inside-out
-    result. Rebuilding the solid FORWARD, with every face carrying the
-    orientation it had in effect, keeps the geometry and removes the flag.
-    """
-    shells = TopoDS_Iterator(solid, True, True)
-    flags = [solid.Orientation()]
-    while shells.More():
-        flags.append(shells.Value().Orientation())
-        shells.Next()
-    if all(flag == ta.TopAbs_FORWARD for flag in flags):
-        return solid
-
-    builder = BRep_Builder()
-    forward = TopoDS_Solid()
-    builder.MakeSolid(forward)
-    shells = TopoDS_Iterator(solid, True, True)  # orientations composed
-    while shells.More():
-        shell = TopoDS_Shell()
-        builder.MakeShell(shell)
-        faces = TopoDS_Iterator(shells.Value(), True, True)
-        while faces.More():
-            builder.Add(shell, faces.Value())
-            faces.Next()
-        builder.Add(forward, shell)
-        shells.Next()
-    return forward
-
-
-class Solid(Mixin3D[TopoDS_Solid]):
+class Solid(Mixin3D[Body]):
     """A Solid in build123d represents a three-dimensional solid geometry
     in a topological structure. A solid is a closed and bounded volume, enclosing
     a region in 3D space. It comprises faces, edges, and vertices connected in a
@@ -957,7 +682,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
 
     def __init__(
         self,
-        obj: TopoDS_Solid | Shell | None = None,
+        obj: Body | Shell | None = None,
         label: str = "",
         color: Color | None = None,
         material: FinishedMaterial | None = None,
@@ -1041,7 +766,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
 
         def edge_on_face(e: Edge, f: Face) -> bool:
             # Can't use distance_to (e.g. normal vector would match), need Common
-            return bool(self._bool_op_list((e,), (f,), BRepAlgoAPI_Common()))
+            return bool(self._bool_op_list((e,), (f,), "intersect"))
 
         # Multi shape versions for checking against multiple shapes
         def vertex_on_edges(v: Vertex, edges: Iterable[Edge]) -> bool:
@@ -1063,13 +788,13 @@ class Solid(Mixin3D[TopoDS_Solid]):
             Returns:
                 tuple[Vector, Vector]: [point on Face, normal at point]
             """
-            u0, u1, v0, v1 = face._uv_bounds()
+            view = kernel.face_view(face.wrapped)
+            (u0, u1), (v0, v1) = view.uv_bounds()
             u_val = u0 + u * (u1 - u0)
             v_val = v0 + v * (v1 - v0)
-            gp_pnt = gp_Pnt()
-            gp_norm = gp_Vec()
-            BRepGProp_Face(face.wrapped).Normal(u_val, v_val, gp_pnt, gp_norm)
-            return Vector(gp_pnt), Vector(gp_norm)
+            return Vector(*view.point_at(u_val, v_val)), Vector(
+                *view.normal_at(u_val, v_val)
+            )
 
         def faces_equal(f1: Face, f2: Face, grid_size: int = 4) -> bool:
             """Check if two faces are geometrically equal.
@@ -1178,7 +903,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
             # Solid + Edge: find where edge endpoints touch solid boundary
             # Pre-calculate bounding boxes (optimal=False for speed, used for filtering)
             self_faces = [(f, f.bounding_box(optimal=False)) for f in self.faces()]
-            other_bb = other.bounding_box(optimal=False)
+
 
             for ov in other.vertices():
                 for sf, _ in self_faces:
@@ -1187,20 +912,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
                         break
 
             # Use BRepExtrema to find all tangent contacts (edge tangent to surface)
-            for sf, sf_bb in self_faces:
-                if not sf_bb.intersects(other_bb, tolerance):
-                    continue
-                extrema = BRepExtrema_DistShapeShape(sf.wrapped, other.wrapped)
-                if not extrema.IsDone() or extrema.Value() > tolerance:
-                    continue
-                for i in range(1, extrema.NbSolution() + 1):
-                    pnt1 = extrema.PointOnShape1(i)
-                    pnt2 = extrema.PointOnShape2(i)
-                    if pnt1.Distance(pnt2) > tolerance:
-                        continue
-                    new_vertex = Vertex(pnt1.X(), pnt1.Y(), pnt1.Z())
-                    if not is_duplicate(new_vertex, results):
-                        results.append(new_vertex)
+            raise gap("touch", "the tangent contacts of an edge with a solid")
 
         elif isinstance(other, Vertex):
             # Solid + Vertex: check if vertex is on boundary
@@ -1219,34 +931,26 @@ class Solid(Mixin3D[TopoDS_Solid]):
     # ---- Class Methods ----
 
     @classmethod
-    def _make_solid(cls, shell: Shell) -> TopoDS_Solid:
+    def _make_solid(cls, shell: Shell) -> Body:
         """Create a Solid object from the surface shell"""
         if shell and not shell.is_manifold:
             raise ValueError(
                 "the shell is not closed, so it does not enclose a solid: "
                 "check shell.is_manifold"
             )
-        return ShapeFix_Solid().SolidFromShell(shell.wrapped)
+        value = kernel.to_free(shell.wrapped)
+        if isinstance(value, Body) and value.kind == "solid":
+            return value
+        raise gap("sew", "a solid from a shell that is not the boundary of one")
 
     @classmethod
     def _set_sweep_mode(
         cls,
-        builder: BRepOffsetAPI_MakePipeShell,
+        builder: Any,
         path: Wire | Edge,
         binormal: Vector | Wire | Edge,
     ) -> bool:
-        rotate = False
-
-        if isinstance(binormal, Vector):
-            coordinate_system = gp_Ax2()
-            coordinate_system.SetLocation(path.start_point().to_pnt())
-            coordinate_system.SetDirection(binormal.to_dir())
-            builder.SetMode(coordinate_system)
-            rotate = True
-        elif isinstance(binormal, (Wire, Edge)):
-            builder.SetMode(Wire(binormal).wrapped, True)
-
-        return rotate
+        raise gap("sweep", "a sweep")
 
     @classmethod
     def extrude(cls, obj: Face, direction: VectorLike) -> Solid:
@@ -1264,7 +968,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Edge: extruded shape
         """
-        return Solid(TopoDS.Solid(_extrude_topods_shape(obj.wrapped, direction)))
+        raise gap("extrude", "extruding a face into a solid")
 
     @classmethod
     def extrude_linear_with_rotation(
@@ -1291,76 +995,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: extruded object
         """
-        # Though the signature may appear to be similar enough to extrude to merit
-        # combining them, the construction methods used here are different enough that they
-        # should be separate.
-
-        # At a high level, the steps followed are:
-        # (1) accept a set of wires
-        # (2) create another set of wires like this one, but which are transformed and rotated
-        # (3) create a ruledSurface between the sets of wires
-        # (4) create a shell and compute the resulting object
-
-        inner_wires = inner_wires if inner_wires else []
-        center = Vector(center)
-        normal = Vector(normal)
-
-        def extrude_aux_spine(
-            wire: TopoDS_Wire, spine: TopoDS_Wire, aux_spine: TopoDS_Wire
-        ) -> TopoDS_Shape:
-            """Helper function"""
-            extrude_builder = BRepOffsetAPI_MakePipeShell(spine)
-            extrude_builder.SetMode(aux_spine, False)  # auxiliary spine
-            extrude_builder.Add(wire)
-            extrude_builder.Build()
-            extrude_builder.MakeSolid()
-            return extrude_builder.Shape()
-
-        if isinstance(section, Face):
-            outer_wire = section.outer_wire()
-            inner_wires = section.inner_wires()
-        else:
-            outer_wire = section
-        for wire in [outer_wire] + inner_wires:
-            _check_sweep_profile(wire)
-
-        # make straight spine
-        straight_spine_e = Edge.make_line(center, center.add(normal))
-        straight_spine_wires = Wire.combine([straight_spine_e])
-        straight_spine_w = straight_spine_wires[0].wrapped  # pylint: disable=no-member
-
-        # make an auxiliary spine
-        pitch = 360.0 / angle * normal.length
-        aux_spine_w = Wire(
-            [Edge.make_helix(pitch, normal.length, 1, center=center, normal=normal)]
-        ).wrapped
-
-        # extrude the outer wire
-        outer_solid = extrude_aux_spine(
-            outer_wire.wrapped, straight_spine_w, aux_spine_w
-        )
-
-        # extrude inner wires
-        inner_solids = [
-            extrude_aux_spine(w.wrapped, straight_spine_w, aux_spine_w)
-            for w in inner_wires
-        ]
-
-        # combine the inner solids into compound
-        inner_comp = _make_topods_compound_from_shapes(inner_solids)
-
-        # subtract from the outer solid
-        difference = BRepAlgoAPI_Cut(outer_solid, inner_comp).Shape()
-
-        # convert to a TopoDS_Solid - might be wrapped in a TopoDS_Compound
-        try:
-            result = TopoDS.Solid(difference)
-        except Standard_TypeMismatch:
-            result = TopoDS.Solid(
-                unwrap_topods_compound(TopoDS.Compound(difference), True)
-            )
-
-        return Solid(result)
+        raise gap("extrude", "a twisted extrusion")
 
     @classmethod
     def extrude_taper(
@@ -1393,91 +1028,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: extruded cross section
         """
-        direction = Vector(direction)
-        pull = direction.normalized()
-        profile_wires = [profile.outer_wire()] + profile.inner_wires()
-
-        # Extrude the profile; its sides are the faces generated from its edges
-        prism_builder = BRepPrimAPI_MakePrism(profile.wrapped, direction.wrapped)
-        prism = prism_builder.Shape()
-        side_faces: list[tuple[TopoDS_Face, float]] = []
-        for i, wire in enumerate(profile_wires):
-            angle = -taper if i > 0 and not flip_inner else taper
-            for edge in wire.edges():
-                for side in prism_builder.Generated(edge.wrapped):
-                    side_faces.append((TopoDS.Face(side), angle))
-
-        along_normal = abs(pull.dot(profile.normal_at())) > 1 - TOLERANCE
-        draftable = {GeomType.PLANE, GeomType.CYLINDER, GeomType.CONE}
-        new_solid: Solid | None = None
-        if along_normal and all(
-            Face(side).geom_type in draftable for side, _ in side_faces
-        ):
-            # Draft the sides about the plane of the profile, which keeps its size
-            neutral_plane = gp_Pln(profile.center().to_pnt(), pull.to_dir())
-            draft_builder = BRepOffsetAPI_DraftAngle(prism)
-            try:
-                for side, angle in side_faces:
-                    draft_builder.Add(
-                        side, pull.to_dir(), radians(angle), neutral_plane, True
-                    )
-                    if not draft_builder.AddDone():
-                        raise Standard_Failure
-                draft_builder.Build()
-                if not draft_builder.IsDone():
-                    raise Standard_Failure
-                new_solid = Solid(TopoDS.Solid(draft_builder.Shape()))
-            except (StdFail_NotDone, Standard_Failure):
-                # The draft cannot build every taper that a loft can
-                new_solid = None
-            if new_solid is not None and not new_solid.is_valid:
-                # The draft builds sides that run into each other, as when a
-                # hole widens through a wall, without noticing that they do
-                new_solid = None
-            if new_solid is not None:
-                new_solid._made_by(
-                    ShapeHistory.from_algorithm(
-                        prism_builder, [profile.wrapped], prism
-                    ).merge(
-                        ShapeHistory.from_algorithm(
-                            draft_builder, [prism], new_solid.wrapped
-                        )
-                    )
-                )
-
-        if new_solid is None:
-            # Determine the offset to get the taper
-            offset_amt = -direction.length * tan(radians(taper))
-
-            try:
-                taper_wires = []
-                for i, wire in enumerate(profile_wires):
-                    flip = -1 if i > 0 and flip_inner else 1
-                    local: Wire = Plane(profile).to_local_coords(wire)
-                    local_taper = local.offset_2d(
-                        flip * offset_amt, kind=Kind.INTERSECTION
-                    )
-                    taper_wire: Wire = Plane(profile).from_local_coords(local_taper)
-                    taper_wire.move(Location(direction))
-                    taper_wires.append(taper_wire)
-
-                solids = [
-                    Solid.loft([p, t]) for p, t in zip(profile_wires, taper_wires)
-                ]
-            except (RuntimeError, Standard_Failure) as err:
-                raise RuntimeError(
-                    f"Tapered extrusion of {taper} degrees over {direction.length} "
-                    "could not be built. The taper may collapse the profile - "
-                    "reduce the taper or the extrusion distance"
-                ) from err
-            if len(solids) > 1:
-                complex_solid = solids[0].cut(*solids[1:])
-                assert isinstance(complex_solid, Solid)  # Can't be a list
-                new_solid = complex_solid
-            else:
-                new_solid = solids[0]
-
-        return new_solid
+        raise gap("extrude", "a tapered extrusion")
 
     @classmethod
     def extrude_until(
@@ -1548,47 +1099,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
             material, stops each part at its own surface, and the parts come
             back as a Compound when they do not join.
         """
-        direction = Vector(direction)
-        if until in [Until.PREVIOUS, Until.FIRST]:
-            direction *= -1
-            until = Until.NEXT if until == Until.PREVIOUS else Until.LAST
-
-        # Extrude the profile far enough to pass right through the target
-        reach = find_max_dimension([profile, target])
-        if taper == 0:
-            extrusion = Solid.extrude(profile, direction * reach)
-        else:
-            try:
-                extrusion = Solid.extrude_taper(profile, direction * reach, taper)
-            except RuntimeError:
-                # The taper closes the profile before it is through the target.
-                # A narrowing extrusion stays inside the straight one, so it
-                # need go no deeper than the straight one does
-                straight = cls.extrude_until(profile, target, direction, until)
-                ahead = Plane(profile.center(), z_dir=direction)
-                depth = 1.05 * ahead.to_local_coords(straight.bounding_box()).max.Z
-                extrusion = Solid.extrude_taper(
-                    profile, direction.normalized() * depth, taper
-                )
-            # The tapered extrusion's own base face is the one followed
-            profile = extrusion.faces().sort_by(Axis(profile.center(), direction))[0]
-
-        if until == Until.NEXT:
-            return cls._extrusion_until_next(
-                extrusion, profile, target, direction, reach
-            )
-
-        # LAST: seen from the far end of the extrusion, looking back toward the
-        # profile, the last surface is the first one reached; what lies beyond
-        # it is cut away
-        far_face = extrusion.faces().sort_by(Axis(profile.center(), direction))[-1]
-        beyond = cls._extrusion_until_next(
-            extrusion, far_face, target, -direction, reach
-        )
-        solids = extrusion.cut(beyond).solids()
-        if len(solids) != 1:  # pragma: no cover
-            raise RuntimeError("Extrusion is not a single solid")
-        return solids[0]
+        raise gap("extrude", "an extrusion up to a shape")
 
     @classmethod
     def _extrusion_until_next(
@@ -1601,129 +1112,13 @@ class Solid(Mixin3D[TopoDS_Solid]):
     ) -> Solid | Compound:
         """The part of ``extrusion``, from its ``profile`` face along
         ``direction``, that lies before the first surface of ``target``"""
-        # 1: The faces of the target, split where they turn away from the
-        #    profile. Every one is a surface the extrusion may stop at: the
-        #    ones looking back at the profile when it starts outside the
-        #    target, the ones looking away when it starts inside the material.
-        #    A face beyond the first surface only cuts what is discarded anyway
-        viewer = Viewer.along(direction)
-        split, _ = split_by_silhouette(target, viewer)
-        # Only what lies ahead of the profile can stop the extrusion; a face
-        # wholly behind it belongs to geometry the extrusion never meets, and
-        # a wall swept from one of its edges would run through the profile
-        ahead = Plane(profile.center(), z_dir=direction)
-        faces = ShapeList(
-            face
-            for face in split.faces()
-            if ahead.to_local_coords(face.bounding_box()).max.Z > -TOLERANCE
-        )
-        facing = front_facing(faces, viewer)
-
-        # 2: Where a face looking back at the profile ends and the surface
-        #    steps to another depth, a wall swept along the direction from the
-        #    edge closes the step. Every edge owned by one such face is such an
-        #    edge, a seam excepted
-        edge_face_map = (
-            IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-        )
-        TopExp.MapShapesAndAncestors_s(
-            _make_topods_compound_from_shapes([f.wrapped for f in facing]),
-            ta.TopAbs_EDGE,
-            ta.TopAbs_FACE,
-            edge_face_map,
-        )
-        seams = [seam for face in facing for seam in face.seams]
-        walls: list[Face] = []
-        for i in range(1, edge_face_map.Extent() + 1):
-            topods_edge = TopoDS.Edge(edge_face_map.FindKey(i))
-            if edge_face_map.FindFromIndex(i).Size() != 1 or BRep_Tool.Degenerated_s(
-                topods_edge
-            ):
-                continue
-            edge = Edge(topods_edge)
-            if any(edge.is_same(seam) for seam in seams):
-                continue
-            wall = Face.extrude(edge, direction * reach)
-            if wall.area < TOLERANCE:  # an edge along the direction sweeps nothing
-                continue
-            clipped = wall.split(ahead, keep=Keep.TOP)  # the part ahead of the profile
-            walls.extend(
-                piece
-                for piece in (clipped if isinstance(clipped, list) else [clipped])
-                if piece
-            )
-
-        # 3: Split the extrusion by the faces, then the pieces by the walls.
-        #    The walls run the whole way, so beyond the surface they cut the
-        #    remainder into pieces, which doesn't matter: only the pieces
-        #    holding the profile are wanted. Two passes, since a wall swept
-        #    from an edge often lies in the plane of another target face, and
-        #    the splitter fails when one pass is given coincident tools.
-        #    The profile is the extrusion's own base face. A target edge lying
-        #    in the profile's plane cuts it into sub-faces, so the profile is
-        #    followed through the splits' records to know what it became.
-        #    A piece without the profile is discarded whatever the walls would
-        #    make of it, so it is left whole: the kernel can hand back the
-        #    remainder beyond a free-form surface as a solid it then fails to
-        #    split
-        def holding(candidates: Iterable[Shape]) -> list[Shape]:
-            """The candidates with a face the profile is, or became"""
-            return [
-                piece
-                for piece in candidates
-                if any(
-                    face.wrapped.IsSame(base)
-                    for face in piece.faces()
-                    for base in base_faces
-                )
-            ]
-
-        pieces = extrusion.split(list(faces), keep=Keep.ALL)
-        base_faces = cls._became(pieces, [profile.wrapped])
-        if walls:
-            with_profile = holding(pieces)
-            kept = {id(piece) for piece in with_profile}
-            without = [piece for piece in pieces if id(piece) not in kept]
-            cut = ShapeList(
-                piece
-                for whole in with_profile
-                for piece in whole.split(walls, keep=Keep.ALL)
-            )
-            base_faces = cls._became(cut, base_faces)
-            pieces = cut + ShapeList(without)
-
-        # 4: The pieces to return are those holding the profile, or what it
-        #    became. A target the extrusion never reaches leaves it in one
-        #    piece; so does one that only touches it
-        holders = holding(pieces)
-        if len(pieces) == 1 and extrusion.distance(target) > TOLERANCE:
-            raise ValueError("No intersection: extrusion does not contact target")
-        if len(pieces) == 1 or not holders:
-            raise ValueError(
-                "the surface reached does not cut the extrusion - the profile "
-                "lies in it, or only touches it"
-            )
-        if len(holders) == 1:
-            return holders[0]
-        # The profile straddles a step in the target, part on a face and part
-        # inside the material beyond the face's end: each part stopped at its
-        # own surface
-        return holders[0].fuse(*holders[1:])
+        raise gap("extrude", "an extrusion up to a shape")
 
     @staticmethod
-    def _became(
-        pieces: Iterable[Shape], faces: list[TopoDS_Shape]
-    ) -> list[TopoDS_Shape]:
+    def _became(pieces: Iterable[Shape], faces: list[Any]) -> list[Any]:
         """What ``faces`` became in the split(s) that made ``pieces``: the
         sub-faces a split cut a face into, or the face itself when left whole"""
-        records = {id(p._history): p._history for p in pieces if p._history is not None}
-        became: list[TopoDS_Shape] = []
-        for face in faces:
-            modified = [
-                sub for record in records.values() for sub in record.modified(face)
-            ]
-            became.extend(modified if modified else [face])
-        return became
+        raise gap("history", "what a split made of faces")
 
     @classmethod
     def from_bounding_box(cls, bbox: BoundBox | OrientedBoundBox) -> Solid:
@@ -1751,14 +1146,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
             Solid: Box
         """
         return cls(
-            TopoDS.Solid(
-                BRepPrimAPI_MakeBox(
-                    plane.to_gp_ax2(),
-                    length,
-                    width,
-                    height,
-                ).Shape()
-            )
+            sc.make_box(length, width, height, placement=_matrix_of(plane.location))
         )
 
     @classmethod
@@ -1784,15 +1172,11 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: Full or partial cone
         """
+        if angle != 360:
+            raise gap("partial-primitive", "a cone of less than a full turn")
         return cls(
-            TopoDS.Solid(
-                BRepPrimAPI_MakeCone(
-                    plane.to_gp_ax2(),
-                    base_radius,
-                    top_radius,
-                    height,
-                    angle * DEG2RAD,
-                ).Shape()
+            sc.make_cone(
+                base_radius, top_radius, height, placement=_matrix_of(plane.location)
             )
         )
 
@@ -1817,16 +1201,9 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: Full or partial cylinder
         """
-        return cls(
-            TopoDS.Solid(
-                BRepPrimAPI_MakeCylinder(
-                    plane.to_gp_ax2(),
-                    radius,
-                    height,
-                    angle * DEG2RAD,
-                ).Shape()
-            )
-        )
+        if angle != 360:
+            raise gap("partial-primitive", "a cylinder of less than a full turn")
+        return cls(sc.make_cylinder(radius, height, placement=_matrix_of(plane.location)))
 
     @classmethod
     def loft(cls, objs: Iterable[Vertex | Wire], ruled: bool = False) -> Solid:
@@ -1846,7 +1223,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: Lofted object
         """
-        return cls(TopoDS.Solid(_make_loft(objs, True, ruled)))
+        raise gap("loft", "a loft")
 
     @classmethod
     @deprecated("Solid.make_loft is deprecated; use Solid.loft instead.")
@@ -1881,17 +1258,9 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: sphere
         """
-        return cls(
-            TopoDS.Solid(
-                BRepPrimAPI_MakeSphere(
-                    plane.to_gp_ax2(),
-                    radius,
-                    angle1 * DEG2RAD,
-                    angle2 * DEG2RAD,
-                    angle3 * DEG2RAD,
-                ).Shape()
-            )
-        )
+        if (angle1, angle2, angle3) != (-90, 90, 360):
+            raise gap("partial-primitive", "a sphere of less than a full turn")
+        return cls(sc.make_sphere(radius, placement=_matrix_of(plane.location)))
 
     @classmethod
     def make_torus(
@@ -1917,17 +1286,10 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: Full or partial torus
         """
+        if (start_angle, end_angle, major_angle) != (0, 360, 360):
+            raise gap("partial-primitive", "a torus of less than a full turn")
         return cls(
-            TopoDS.Solid(
-                BRepPrimAPI_MakeTorus(
-                    plane.to_gp_ax2(),
-                    major_radius,
-                    minor_radius,
-                    start_angle * DEG2RAD,
-                    end_angle * DEG2RAD,
-                    major_angle * DEG2RAD,
-                ).Shape()
-            )
+            sc.make_torus(major_radius, minor_radius, placement=_matrix_of(plane.location))
         )
 
     @classmethod
@@ -1958,17 +1320,13 @@ class Solid(Mixin3D[TopoDS_Solid]):
             Solid: wedge
         """
         return cls(
-            TopoDS.Solid(
-                BRepPrimAPI_MakeWedge(
-                    plane.to_gp_ax2(),
-                    delta_x,
-                    delta_y,
-                    delta_z,
-                    min_x,
-                    min_z,
-                    max_x,
-                    max_z,
-                ).Solid()
+            sc.make_wedge(
+                delta_x,
+                delta_y,
+                delta_z,
+                (min_x, max_x),
+                (min_z, max_z),
+                placement=_matrix_of(plane.location),
             )
         )
 
@@ -1994,20 +1352,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: the revolved cross section
         """
-        inner_wires = inner_wires if inner_wires else []
-        if isinstance(section, Wire):
-            section_face = Face(section, inner_wires)
-        else:
-            section_face = section
-
-        revol_builder = BRepPrimAPI_MakeRevol(
-            section_face.wrapped,
-            axis.wrapped,
-            angle * DEG2RAD,
-            True,
-        )
-
-        return cls(TopoDS.Solid(revol_builder.Shape()))
+        raise gap("revolve", "a revolve")
 
     @classmethod
     def sweep(
@@ -2057,52 +1402,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: the swept cross section
         """
-        if isinstance(section, Face):
-            outer_wire = section.outer_wire()
-            inner_wires = section.inner_wires()
-        else:
-            outer_wire = section
-            inner_wires = inner_wires if inner_wires else []
-
-        shapes: list[Mixin3D[TopoDS_Shape]] = []
-        for wire in [outer_wire] + inner_wires:
-            _check_sweep_profile(wire)
-            builder = BRepOffsetAPI_MakePipeShell(Wire(path).wrapped)
-
-            rotate = False
-
-            # handle sweep mode
-            if mode:
-                rotate = Solid._set_sweep_mode(builder, path, mode)
-            else:
-                builder.SetMode(is_frenet)
-
-            builder.SetTransitionMode(Shape._transModeDict[transition])
-
-            builder.Add(wire.wrapped, False, rotate)
-
-            builder.Build()
-            if make_solid:
-                builder.MakeSolid()
-
-            shapes.append(Mixin3D.cast(builder.Shape()))
-
-        outer_shape, inner_shapes = shapes[0], shapes[1:]
-
-        if inner_shapes:
-            hollow_outer_shape = outer_shape.cut(*inner_shapes)
-            assert isinstance(hollow_outer_shape, Solid)
-            outer_shape = hollow_outer_shape
-
-        # The kernel reports success for a sweep that folds over itself
-        if make_solid and not outer_shape.is_valid:
-            warnings.warn(
-                "sweep created an invalid solid. A path with a sharp corner needs "
-                "transition=Transition.RIGHT or Transition.ROUND, or a filleted "
-                "path, and the section must be small enough to turn each corner.",
-                stacklevel=2,
-            )
-        return outer_shape
+        raise gap("sweep", "a sweep")
 
     @classmethod
     def sweep_multi(
@@ -2143,39 +1443,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: swept object
         """
-        path_as_wire = Wire(path).wrapped
-
-        builder = BRepOffsetAPI_MakePipeShell(path_as_wire)
-
-        translate = False
-        rotate = False
-
-        if binormal:
-            rotate = cls._set_sweep_mode(builder, path, binormal)
-        else:
-            builder.SetMode(is_frenet)
-
-        for profile in profiles:
-            profile_wire = (
-                profile if isinstance(profile, Wire) else profile.outer_wire()
-            )
-            _check_sweep_profile(profile_wire)
-            builder.Add(profile_wire.wrapped, translate, rotate)
-
-        builder.Build()
-
-        if make_solid:
-            builder.MakeSolid()
-
-        swept = cls(TopoDS.Solid(builder.Shape()))
-        # The kernel reports success for a sweep that folds over itself
-        if make_solid and not swept.is_valid:
-            warnings.warn(
-                "sweep_multi created an invalid solid. The profiles may be too "
-                "large for the curvature of the path or cross each other along it.",
-                stacklevel=2,
-            )
-        return swept
+        raise gap("sweep", "a sweep through several sections")
 
     @classmethod
     def thicken(
@@ -2208,39 +1476,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Returns:
             Solid: The resulting Solid object
         """
-        # Check to see if the normal needs to be flipped
-        adjusted_depth = depth
-        if isinstance(surface, Face) and normal_override is not None:
-            surface_center = surface.center()
-            surface_normal = surface.normal_at(surface_center).normalized()
-            if surface_normal.dot(Vector(normal_override).normalized()) < 0:
-                adjusted_depth = -depth
-
-        offset_builder = BRepOffset_MakeOffset()
-        offset_builder.Initialize(
-            surface.wrapped,
-            Offset=adjusted_depth,
-            Tol=1.0e-5,
-            Mode=BRepOffset_Skin,
-            # BRepOffset_RectoVerso - which describes the offset of a given surface shell along both
-            # sides of the surface but doesn't seem to work
-            Intersection=True,
-            SelfInter=False,
-            Join=GeomAbs_Intersection,  # Could be GeomAbs_Arc,GeomAbs_Tangent,GeomAbs_Intersection
-            Thickening=True,
-            RemoveIntEdges=True,
-        )
-        offset_builder.MakeOffsetShape()
-        try:
-            thickened = offset_builder.Shape()
-        except StdFail_NotDone as err:
-            raise RuntimeError("Error applying thicken to given surface") from err
-        # The kernel can report success and still hand back a null shape, and
-        # any method on a null shape is a segfault
-        if thickened.IsNull():
-            raise RuntimeError("Error applying thicken to given surface")
-
-        return Solid(TopoDS.Solid(thickened))
+        raise gap("thicken", "thickening a face")
 
     def draft(self, faces: Iterable[Face], neutral_plane: Plane, angle: float) -> Solid:
         """Apply a draft angle to the given faces of the solid.
@@ -2256,46 +1492,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
         Raises:
             RuntimeError: If draft application fails on any face or during build.
         """
-        valid_geom_types = {GeomType.PLANE, GeomType.CYLINDER, GeomType.CONE}
-        for face in faces:
-            if face.geom_type not in valid_geom_types:
-                raise ValueError(
-                    f"Face {face} has unsupported geometry type {face.geom_type.name}. "
-                    "Only PLANAR, CYLINDRICAL, and CONICAL faces are supported."
-                )
-
-        draft_angle_builder = BRepOffsetAPI_DraftAngle(self.wrapped)
-
-        for face in faces:
-            draft_angle_builder.Add(
-                face.wrapped,
-                neutral_plane.z_dir.to_dir(),
-                radians(angle),
-                neutral_plane.wrapped,
-                Flag=True,
-            )
-            if not draft_angle_builder.AddDone():
-                raise DraftAngleError(
-                    "Draft could not be added to a face.",
-                    face=face,
-                    problematic_shape=draft_angle_builder.ProblematicShape(),
-                )
-
-        try:
-            draft_angle_builder.Build()
-            result = Solid(TopoDS.Solid(draft_angle_builder.Shape()))
-        except StdFail_NotDone as err:
-            raise DraftAngleError(
-                "Draft build failed on the given solid.",
-                face=None,
-                problematic_shape=draft_angle_builder.ProblematicShape(),
-            ) from err
-        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-        return result._made_by(
-            ShapeHistory.from_algorithm(
-                draft_angle_builder, [self.wrapped], result.wrapped
-            )
-        )
+        raise gap("draft", "drafting faces")
 
 
 class DraftAngleError(RuntimeError):
@@ -2307,4 +1504,37 @@ class DraftAngleError(RuntimeError):
         self.problematic_shape = problematic_shape
 
 
-Shape.register_shape_constructor(ta.TopAbs_SOLID, Solid)
+Shape.register_shape_constructor("Solid", Solid)
+
+
+def _has_edges_rounded_by_arcs(
+    body: Body, openings: list[kernel.FaceView], thickness: float
+) -> bool:
+    """Would a wall of ``thickness`` round any edge of ``body`` (Kind.ARC)
+
+    An outward wall rounds the sharp convex edges, an inward one the sharp
+    concave edges; the edges of an opening are left alone. An edge is told
+    convex or concave by the side of it the material is on, a point just off
+    the edge across from the two faces' normals.
+    """
+    opened = set(openings)
+    for edge in body.edges():
+        faces = edge.faces()
+        if len(faces) != 2 or any(f in opened for f in faces):
+            continue
+        start, end = edge.interval
+        middle = edge.point_at((start + end) / 2)
+        normals = []
+        for face in faces:
+            _point, (u, v), _distance = face.closest_point(middle)
+            normals.append(face.normal_at(u, v))
+        across = [a - b for a, b in zip(*normals)]
+        size = sum(c * c for c in across) ** 0.5
+        if size < 1e-3:  # tangent faces: a smooth edge
+            continue
+        step = max(1e-3, 50 * body.tolerance()) / size
+        probe = tuple(m + step * c for m, c in zip(middle, across))
+        concave = body.classify_point(probe) == "inside"
+        if concave == (thickness < 0):
+            return True
+    return False

@@ -48,7 +48,7 @@ from OCP.TopoDS import (
     TopoDS_Wire,
 )
 
-from build123d.topology import downcast
+from build123d.topology._occt import downcast
 
 
 def serialize_shape(shape: TopoDS_Shape) -> bytes:

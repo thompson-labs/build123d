@@ -72,14 +72,13 @@ from build123d.geometry import (
 
 from .history import ShapeHistory
 from .one_d import Edge, Wire
-from .shape_core import (
-    Shape,
-    ShapeList,
+from ._occt import (
     _sew_topods_faces,
     _topods_entities,
     downcast,
     get_top_level_topods_shapes,
 )
+from .shape_core import Shape, ShapeList
 from .utils import (
     _extrude_topods_shape,
     _make_topods_compound_from_shapes,
