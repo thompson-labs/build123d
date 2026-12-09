@@ -210,6 +210,19 @@ def body_from_triangles(
     except sc.KernelError as error:
         if "closed" not in str(error):
             raise
+    return triangle_body(positions, triangles, tolerance)
+
+
+def triangle_body(
+    positions: np.ndarray, triangles: np.ndarray, tolerance: float = 1e-6
+) -> tuple[Any, str]:
+    """A body with one flat face per triangle of a mesh, sewn where they
+    meet: a solid for a closed mesh, else a sheet. Triangles with no area are
+    left out.
+
+    Returns:
+        (body, kind): ``kind`` is the body's kind, "solid" or "sheet"
+    """
     facets = []
     for a, b, c in triangles:
         corners = [tuple(map(float, positions[i])) for i in (a, b, c)]
@@ -221,4 +234,4 @@ def body_from_triangles(
     if not facets:
         raise ValueError("the mesh has no triangle with an area")
     sewn, _closed, _free = sc.sew(facets, tolerance)
-    return sewn, "sheet"
+    return sewn, sewn.kind

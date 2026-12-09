@@ -93,7 +93,7 @@ from uuid import UUID
 import numpy as np
 from lib3mf import Lib3MF
 
-from build123d._meshing import body_from_triangles, mesh_bodies, relative_tolerance
+from build123d._meshing import triangle_body, mesh_bodies, relative_tolerance
 from build123d.build_enums import MeshType, Unit
 from build123d.geometry import TOLERANCE, Color, Location
 from build123d.topology import _kernel as kernel
@@ -461,10 +461,8 @@ class Mesher:
     def _get_shape(self, mesh_3mf: Lib3MF.MeshObject) -> Shape:
         """Build build123d object from lib3mf mesh
 
-        A closed mesh becomes a Solid: the kernel fits planes, cylinders and
-        other analytic faces where it recognises them, and keeps flat
-        triangles elsewhere. A mesh that is not closed becomes a Shell of its
-        triangles.
+        Each triangle becomes a flat Face; they are sewn into a Solid where
+        the mesh is closed, else into a Shell.
         """
         positions = np.array(
             [p.Coordinates[0:3] for p in mesh_3mf.GetVertices()], dtype=np.float64
@@ -476,7 +474,7 @@ class Mesher:
             ],
             dtype=np.int64,
         ).reshape(-1, 3)
-        body, _how = body_from_triangles(positions, triangles)
+        body, _kind = triangle_body(positions, triangles)
         return Shape.cast(body)
 
     def read(self, file_name: PathLike | str | bytes) -> list[Shape]:

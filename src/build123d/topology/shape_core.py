@@ -1416,7 +1416,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             return self
         # The kernel's booleans and blends merge faces on one surface as they
-        # go, so their results are clean already
+        # go, so their results are clean already; faces made apart (a mesh's
+        # facets, say) are merged here
+        self.wrapped = _merged_faces(self.wrapped)
         return self
 
     def closest_points(self, other: Shape | VectorLike) -> tuple[Vector, Vector]:
@@ -4977,3 +4979,21 @@ class _TopologyHooks(TopologyHooks):
 
 
 set_topology_hooks(_TopologyHooks())
+
+
+def _merged_faces(value: Any) -> Any:
+    """A value with the faces of each of its bodies that lie on one surface
+    merged across the edges between them"""
+    if isinstance(value, kernel.Group):
+        items = tuple(_merged_faces(item) for item in value.items)
+        if all(a is b for a, b in zip(items, value.items)):
+            return value
+        return kernel.Group(items, value.placement)
+    if isinstance(value, Body) and value.kind in ("solid", "sheet"):
+        if len(value.faces()) < 2:
+            return value
+        try:
+            return sc.merge_faces(value)
+        except kernel.KernelError:
+            return value
+    return value

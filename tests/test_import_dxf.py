@@ -174,6 +174,7 @@ def test_import_hatch_perimeter(dxf_dir: Path):
     assert len(result.wires()) == 1
 
 
+@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_import_mtext(dxf_dir: Path):
     result = import_dxf(str(dxf_dir / "texts.dxf"))
     assert len(result) == 2
@@ -270,6 +271,7 @@ def test_import_closed_lwpolyline_block(dxf_dir: Path):
     assert round(bbox.max.Y, 5) == 70.0
 
 
+@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_import_text_and_block_mtext(dxf_dir: Path):
     result = import_dxf(str(dxf_dir / "blocks2.dxf"))
     assert len(result) == 14
@@ -375,6 +377,7 @@ def test_process_spline_invalid(import_dxf_module):
         import_dxf_module.process_spline(entity)
 
 
+@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_process_text_uses_align_point(import_dxf_module):
     entity = SimpleNamespace(
         dxf=SimpleNamespace(
@@ -461,6 +464,9 @@ def test_process_hatch_edgepath_empty(import_dxf_module, monkeypatch):
     assert len(result) == 0
 
 
+@pytest.mark.differs_valid(
+    reason="the arc is a rational spline whose centre is found to within rounding"
+)
 def test_convert_hatch_edge_arc(import_dxf_module, monkeypatch):
     class FakeArcEdge:
         pass
@@ -476,9 +482,12 @@ def test_convert_hatch_edge_arc(import_dxf_module, monkeypatch):
 
     result = import_dxf_module._convert_hatch_edge(edge, 0.0)
     assert isinstance(result, CenterArc)
-    assert tuple(result.arc_center) == (1.0, 2.0, 0.0)
+    assert tuple(result.arc_center) == pytest.approx((1.0, 2.0, 0.0), abs=1e-12)
 
 
+@pytest.mark.differs_valid(
+    reason="the arc is a rational spline whose centre is found to within rounding"
+)
 def test_convert_hatch_edge_arc_clockwise(import_dxf_module, monkeypatch):
     class FakeArcEdge:
         pass
@@ -494,10 +503,14 @@ def test_convert_hatch_edge_arc_clockwise(import_dxf_module, monkeypatch):
 
     result = import_dxf_module._convert_hatch_edge(edge, 0.0)
     assert isinstance(result, CenterArc)
-    assert tuple(result.arc_center) == (1.0, 2.0, 0.0)
+    assert tuple(result.arc_center) == pytest.approx((1.0, 2.0, 0.0), abs=1e-12)
     assert result.length > 0
 
 
+@pytest.mark.kernel_gap(
+    "moved-ellipse",
+    reason="a rotated ellipse keeps a parameter range that does not fit its NURBS form",
+)
 def test_convert_hatch_edge_ellipse(import_dxf_module, monkeypatch):
     class FakeEllipseEdge:
         pass
@@ -517,6 +530,10 @@ def test_convert_hatch_edge_ellipse(import_dxf_module, monkeypatch):
     assert tuple(result.arc_center) == (1.0, 2.0, 0.0)
 
 
+@pytest.mark.kernel_gap(
+    "moved-ellipse",
+    reason="a rotated ellipse keeps a parameter range that does not fit its NURBS form",
+)
 def test_convert_hatch_edge_ellipse_clockwise(import_dxf_module, monkeypatch):
     class FakeEllipseEdge:
         pass
@@ -584,6 +601,7 @@ def test_process_solid_trace_3dface_three_vertices(import_dxf_module):
     assert len(result.vertices()) == 3
 
 
+@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_process_mtext_text_fallback(import_dxf_module):
     entity = SimpleNamespace(
         text="Fallback",

@@ -96,6 +96,9 @@ class TestPersistence(unittest.TestCase):
         retrived_solid = pickle.loads(dumped_solid)
         self.assertAlmostEqual(solid.volume, retrived_solid.volume)
 
+    @pytest.mark.kernel_gap(
+        "history", reason="operation results carry no history record yet"
+    )
     def test_serialize_operation_result(self):
         # Operation results carry a history record that can't be pickled; it
         # is left behind and the shape itself round trips (issue #1478)

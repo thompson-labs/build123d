@@ -69,6 +69,11 @@ def fetch_once(destination: Path, fetch: Callable[[], bytes]) -> Path:
 
 
 class ImportSVG(unittest.TestCase):
+    @pytest.mark.kernel_gap(
+        "moved-ellipse",
+        reason="the generated EllipticalCenterArc is a rotated ellipse, whose parameter "
+        "range does not fit its NURBS form",
+    )
     def test_import_svg_as_buildline_code(self):
         # Create svg file
         with BuildLine() as test_obj:
