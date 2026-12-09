@@ -644,13 +644,16 @@ def _lies_on(points: tuple[Any, ...], sub: Any, tolerance: float) -> bool:
 def merged_faces(
     body: Body, tolerance: float = 1e-6
 ) -> tuple[Body, ShapeHistory] | None:
-    """A solid with the faces that lie on one surface merged, as the kernel's
+    """A solid or sheet with the faces that lie on one surface merged, as the kernel's
     ``merge_faces`` gives it, and the record of what became of its faces and
     edges, read from the geometry: each face or edge of the result comes from
     those of ``body`` that lie on it. None when nothing merges."""
-    if body.kind != "solid":
+    if body.kind not in ("solid", "sheet") or len(body.faces()) < 2:
         return None
-    result = sc.merge_faces(body)
+    try:
+        result = sc.merge_faces(body)
+    except kernel.KernelError:
+        return None
     old_faces, old_edges = body.faces(), body.edges()
     if len(result.faces()) == len(old_faces) and len(result.edges()) == len(old_edges):
         return None
