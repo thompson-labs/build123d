@@ -8,8 +8,8 @@
 //! no such curve, and trimming a spline is not an operation the kernel offers its callers.
 
 use pyo3::prelude::*;
-use solidcore_ops::eval_curve::ExactCurve;
 use solidcore_ops::datum::curve_circle;
+use solidcore_ops::eval_curve::ExactCurve;
 use solidcore_ops::sweep::{extrude as ops_extrude, Curve as SweepCurve, DraftCorner};
 use solidcore_record::brep::Curve as Record;
 
@@ -121,9 +121,16 @@ fn extrude(
             .iter()
             .map(|(c, i)| profile_curve(c, *i, "extrude"))
             .collect::<KResult<Vec<_>>>()?;
-        ops_extrude(&curves, direction, distance, 0.0, DraftCorner::Curvature, true)
-            .kernel("extrude")
-            .map(Body::from_ops)
+        ops_extrude(
+            &curves,
+            direction,
+            distance,
+            0.0,
+            DraftCorner::Curvature,
+            true,
+        )
+        .kernel("extrude")
+        .map(Body::from_ops)
     })
 }
 

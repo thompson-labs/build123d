@@ -200,7 +200,11 @@ impl Curve {
             match ops_curve::closest_point_over(&self.curve, self.interval, point, tolerance)
                 .kernel("curve_closest_point")?
             {
-                Some(c) => Ok(((c.point[0], c.point[1], c.point[2]), c.parameter, c.distance)),
+                Some(c) => Ok((
+                    (c.point[0], c.point[1], c.point[2]),
+                    c.parameter,
+                    c.distance,
+                )),
                 None => Err(no_value("curve_closest_point")),
             }
         })
@@ -218,7 +222,9 @@ impl Curve {
     /// What the curve is (decision by the kernel, within `tolerance`).
     #[pyo3(signature = (tolerance = 1e-6))]
     fn curve_type(&self, py: Python<'_>, tolerance: f64) -> PyResult<geomtype::CurveType> {
-        detach(py, || geomtype::curve_type(&self.curve, self.interval, tolerance))
+        detach(py, || {
+            geomtype::curve_type(&self.curve, self.interval, tolerance)
+        })
     }
 
     /// The record curve and interval as JSON: `{"curve": ..., "interval": [t0, t1]}`.
@@ -239,8 +245,8 @@ impl Curve {
                 curve: Record,
                 interval: [f64; 2],
             }
-            let h: Held =
-                serde_json::from_str(text).map_err(|e| record("from_record_json", e.to_string()))?;
+            let h: Held = serde_json::from_str(text)
+                .map_err(|e| record("from_record_json", e.to_string()))?;
             ExactCurve::new(&h.curve).map_err(|e| failure("from_record_json", e))?;
             Ok(Curve::new(h.curve, h.interval))
         })

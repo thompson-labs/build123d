@@ -31,6 +31,8 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+# a failure carries the kernel's whole description; it is built once, on the failing path
+result_large_err = "allow"
 
 [profile.release]
 debug = 0

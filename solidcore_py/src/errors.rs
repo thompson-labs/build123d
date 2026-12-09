@@ -195,7 +195,10 @@ impl Failure {
         let change = match remedy {
             Some(Remedy::ChangeInput { what }) => Some(match what {
                 InputChange::AlsoBlend { edge } => {
-                    format!("also_blend{}", edge.map_or(String::new(), |e| format!(":{e}")))
+                    format!(
+                        "also_blend{}",
+                        edge.map_or(String::new(), |e| format!(":{e}"))
+                    )
                 }
                 InputChange::PlanarSplitEndSupport => "planar_split_end_support".to_owned(),
                 InputChange::RegularSideEdge => "regular_side_edge".to_owned(),

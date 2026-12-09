@@ -231,7 +231,9 @@ fn accuracy_ok(accuracy: f64) -> PyResult<f64> {
     if accuracy.is_finite() && accuracy > 0.0 {
         Ok(accuracy)
     } else {
-        Err(crate::errors::value_error("accuracy must be finite and positive"))
+        Err(crate::errors::value_error(
+            "accuracy must be finite and positive",
+        ))
     }
 }
 
@@ -320,7 +322,10 @@ impl Body {
             Some(old) => affine::then(old, &m).map_err(|e| failure("moved", e).into_py(py))?,
             None => m,
         };
-        Ok(Body::with_placement(Arc::clone(&self.base), Some(placement)))
+        Ok(Body::with_placement(
+            Arc::clone(&self.base),
+            Some(placement),
+        ))
     }
 
     /// This body with its placement applied: a body with no pending placement, whose kernel
@@ -536,7 +541,12 @@ impl Body {
     /// A body from the bytes of a native `.smb` file.
     #[classmethod]
     #[pyo3(signature = (data, ascii = false))]
-    fn from_smb(_cls: &Bound<'_, PyType>, py: Python<'_>, data: Vec<u8>, ascii: bool) -> PyResult<Body> {
+    fn from_smb(
+        _cls: &Bound<'_, PyType>,
+        py: Python<'_>,
+        data: Vec<u8>,
+        ascii: bool,
+    ) -> PyResult<Body> {
         detach(py, || ops::Body::from_smb(data, ascii).kernel("from_smb")).map(Body::from_ops)
     }
 
@@ -559,14 +569,16 @@ impl Body {
         trusted: bool,
     ) -> PyResult<Body> {
         detach(py, || {
-            let rec: Record =
-                serde_json::from_str(text).map_err(|e| record("from_record_json", e.to_string()))?;
+            let rec: Record = serde_json::from_str(text)
+                .map_err(|e| record("from_record_json", e.to_string()))?;
             let (body, _) = ops::Body::from_record(&rec, trusted).kernel("from_record_json")?;
             Ok(Body::from_ops(body))
         })
     }
 
-    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
         let data = slf.get().to_smb(py, false)?;
         let ctor = slf.get_type().getattr("from_smb")?;
@@ -582,7 +594,11 @@ impl Body {
             r.faces.len(),
             r.edges.len(),
             r.vertices.len(),
-            if self.placement.is_some() { ", placed" } else { "" }
+            if self.placement.is_some() {
+                ", placed"
+            } else {
+                ""
+            }
         ))
     }
 }
@@ -742,10 +758,16 @@ fn fuse(py: Python<'_>, body: PyRef<'_, Body>, others: Vec<PyRef<'_, Body>>) -> 
 /// `body` less each of `tools` in turn. `None` when nothing remains.
 #[pyfunction]
 #[pyo3(signature = (body, *tools))]
-fn cut(py: Python<'_>, body: PyRef<'_, Body>, tools: Vec<PyRef<'_, Body>>) -> PyResult<Option<Body>> {
+fn cut(
+    py: Python<'_>,
+    body: PyRef<'_, Body>,
+    tools: Vec<PyRef<'_, Body>>,
+) -> PyResult<Option<Body>> {
     let first: &Body = &body;
     let rest: Vec<&Body> = tools.iter().map(|b| &**b).collect();
-    detach(py, || boolean_chain(first, &rest, BooleanOp::Subtract, "cut"))
+    detach(py, || {
+        boolean_chain(first, &rest, BooleanOp::Subtract, "cut")
+    })
 }
 
 /// What `body` and every one of `others` share. `None` when they share no material.
@@ -758,7 +780,9 @@ fn intersect(
 ) -> PyResult<Option<Body>> {
     let first: &Body = &body;
     let rest: Vec<&Body> = others.iter().map(|b| &**b).collect();
-    detach(py, || boolean_chain(first, &rest, BooleanOp::Intersect, "intersect"))
+    detach(py, || {
+        boolean_chain(first, &rest, BooleanOp::Intersect, "intersect")
+    })
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

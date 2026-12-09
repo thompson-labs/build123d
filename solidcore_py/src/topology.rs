@@ -286,7 +286,12 @@ impl Face {
     #[getter]
     fn is_forward(&self, py: Python<'_>) -> PyResult<bool> {
         let topo = topo_of(py, &self.body)?;
-        Ok(topo.forward.get(self.index).copied().flatten().unwrap_or(true))
+        Ok(topo
+            .forward
+            .get(self.index)
+            .copied()
+            .flatten()
+            .unwrap_or(true))
     }
 
     /// The face's area, integrated to `accuracy` (relative).
@@ -374,11 +379,7 @@ impl Face {
 
     /// The point of the face's surface nearest `point`, searched within the face's parameter
     /// box (not clipped to its trim loops): `(nearest, (u, v), distance)`.
-    fn closest_point(
-        &self,
-        py: Python<'_>,
-        point: [f64; 3],
-    ) -> PyResult<(Point, (f64, f64), f64)> {
+    fn closest_point(&self, py: Python<'_>, point: [f64; 3]) -> PyResult<(Point, (f64, f64), f64)> {
         let body = self.body.get();
         let index = self.index;
         detach(py, || {
@@ -435,7 +436,9 @@ impl Face {
     /// The face's axis-aligned bounding box (of the face extracted as a sheet).
     fn bounding_box(&self, py: Python<'_>) -> PyResult<([f64; 3], [f64; 3])> {
         let sheet = self.to_sheet(py)?;
-        detach(py, || sheet.resolved()?.body.bounds().kernel("face_bounding_box"))
+        detach(py, || {
+            sheet.resolved()?.body.bounds().kernel("face_bounding_box")
+        })
     }
 }
 

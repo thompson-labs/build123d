@@ -108,6 +108,20 @@ def test_placement_is_lazy_and_measures_follow():
     assert resolved.placement is None and not resolved.shares_kernel_body(b)
 
 
+def test_views_and_operations_of_a_placed_body():
+    base = sc.make_box(2, 2, 2)
+    moved = base.moved(translation(10, 0, 0))
+    assert all(v.point[0] >= 10 - 1e-9 for v in moved.vertices())
+    assert all(v.point[0] <= 2 + 1e-9 for v in base.vertices())
+    rounded = sc.fillet(moved, [moved.edges()[0]], 0.5)
+    assert rounded.bounding_box()[0][0] >= 10 - 1e-9
+    assert close(rounded.volume(), sc.fillet(base, [base.edges()[0]], 0.5).volume(), 1e-9)
+    # instances of one body fuse as separate lumps
+    row = sc.fuse(*(base.moved(translation(3 * i, 0, 0)) for i in range(4)))
+    assert row.solid_count() == 4 and close(row.volume(), 32)
+    assert base.placement is None and base.is_resolved
+
+
 def test_primitive_with_placement():
     b = sc.make_cylinder(2, 5, placement=translation(1, 2, 3))
     lo, hi = b.bounding_box()
@@ -307,35 +321,63 @@ def test_analytic_labels():
     assert line.kind == "line" and line.source == "label"
 
 
-def _as_stored_nurbs(body: sc.Body) -> sc.Body:
-    """The body with every analytic face and conic edge stored as its NURBS form."""
-    rec = json.loads(body.to_record_json())
-    for face in rec["faces"]:
-        if face.get("nurbs") is not None:
-            face["surface"] = face.pop("nurbs")
-    for edge in rec["edges"]:
-        if edge.get("nurbs") is not None:
-            edge["curve"] = edge.pop("nurbs")
-    return sc.Body.from_record_json(json.dumps(rec))
+def _rims(body: sc.Body) -> list[sc.Edge]:
+    return [e for e in body.edges() if e.curve_type().kind == "circle"]
 
 
-def test_recognition_of_stored_nurbs():
-    cyl = _as_stored_nurbs(sc.make_cylinder(2, 4))
-    assert close(cyl.volume(), math.pi * 16, 1e-6)
-    side = [f for f in cyl.faces() if f.surface_type().stored != "plane"]
-    assert len(side) == 1
-    st = side[0].surface_type()
-    assert st.stored in ("bspline", "rational_bspline")
-    assert st.kind == "cylinder" and st.source == "recognised" and st.exact
-    assert close(st.radius, 2, 1e-9)
-    circles = [e.curve_type() for e in cyl.edges() if e.curve_type().stored != "line"]
-    assert circles, "the rims are stored as splines"
-    assert all(c.kind == "circle" and c.source == "recognised" for c in circles)
-    assert all(close(c.radius, 2, 1e-9) for c in circles)
+def test_recognition_of_a_filleted_rim():
+    # the round of a circular rim is stored as a rational spline: recognised as its torus
+    c = sc.make_cylinder(5, 10)
+    top = next(e for e in _rims(c) if e.point_at(e.interval[0])[2] > 5)
+    rounded = sc.fillet(c, [top], 1.0)
+    stored = [f for f in rounded.faces() if f.surface_type().stored not in ("plane", "cylinder")]
+    assert len(stored) == 1
+    st = stored[0].surface_type()
+    assert st.kind == "torus" and st.source in ("recognised", "definition")
+    assert close(st.radius, 4, 1e-9) and close(st.minor_radius, 1, 1e-9)
+    assert close3(st.origin, (0, 0, 9), 1e-9)
+    assert close3([abs(x) for x in st.axis], (0, 0, 1), 1e-9)
+    # its edges (two rims and the seam), whatever their storage, are circles
+    edges = stored[0].edges()
+    assert len(edges) == 3
+    assert all(e.curve_type().kind == "circle" for e in edges)
+    radii = sorted(e.curve_type().radius for e in edges)
+    assert all(close(r, want, 1e-9) for r, want in zip(radii, (1, 4, 5), strict=True))
 
-    sphere = _as_stored_nurbs(sc.make_sphere(3))
-    st = sphere.faces()[0].surface_type()
-    assert st.kind == "sphere" and st.source == "recognised" and close(st.radius, 3, 1e-9)
+
+def test_recognition_of_an_extruded_circle():
+    circle = sc.Curve.circle((1, 2, 0), (0, 0, 1), (1, 0, 0), 3)
+    assert circle.curve_type().kind == "circle" and close(circle.curve_type().radius, 3, 1e-9)
+    b = sc.extrude([circle], (0, 0, 1), 5)
+    assert close(b.volume(), math.pi * 9 * 5)
+    kinds = sorted(f.surface_type().kind for f in b.faces())
+    assert kinds == ["cylinder", "plane", "plane"]
+    side = next(f for f in b.faces() if f.surface_type().kind == "cylinder")
+    st = side.surface_type()
+    assert close(st.radius, 3, 1e-9)
+    assert close3([abs(x) for x in st.axis], (0, 0, 1), 1e-9)
+    assert abs(st.origin[0] - 1) < 1e-9 and abs(st.origin[1] - 2) < 1e-9
+    assert sorted(e.curve_type().kind for e in b.edges()) == ["circle", "circle", "line"]
+    # an edge of a body extrudes too
+    rim = _rims(sc.make_cylinder(2, 1))[0].to_curve()
+    assert close(sc.extrude([rim], (0, 0, 1), 3).volume(), math.pi * 4 * 3)
+
+
+def test_recognition_of_a_chamfered_rim_needs_a_tolerance():
+    # the chamfer of a circular rim is a blend whose surface is a cone only to about 3e-5
+    c = sc.make_cylinder(5, 10)
+    cham = sc.chamfer(c, _rims(c)[:1], 1.0)
+    band = next(f for f in cham.faces() if f.surface_type().stored == "blend")
+    loose = band.surface_type(1e-4)
+    assert loose.kind == "cone" and loose.source == "recognised"
+    assert close(loose.half_angle, math.pi / 4, 1e-6)
+    strict = band.surface_type()
+    assert strict.kind == "cone" or (strict.kind == "blend" and strict.source == "storage")
+
+
+def test_recognition_tolerance_refused():
+    with pytest.raises(sc.KernelArgumentError):
+        sc.make_box(1, 1, 1).faces()[0].surface_type(-1)
 
 
 # --- exchange ---------------------------------------------------------------------------
@@ -366,6 +408,18 @@ def test_step_round_trip():
     assert kinds == sorted(f.surface_type().kind for f in b.faces())
 
 
+def test_step_and_smb_keep_recognised_types():
+    c = sc.make_cylinder(5, 10)
+    b = sc.fillet(c, _rims(c), 1.0)
+    kinds = sorted(f.surface_type().kind for f in b.faces())
+    assert kinds == ["cylinder", "plane", "plane", "torus", "torus"]
+    (_, step), = sc.import_step(sc.export_step([("rounded", b)]))
+    assert close(step.volume(), b.volume(), 1e-6)
+    assert sorted(f.surface_type().kind for f in step.faces()) == kinds
+    smb = sc.Body.from_smb(b.to_smb())
+    assert smb.to_record_json() == b.to_record_json()
+
+
 def test_step_several_bodies():
     a = sc.make_box(1, 1, 1)
     s = sc.make_sphere(1, placement=translation(5, 0, 0))
@@ -389,7 +443,7 @@ def test_tessellation():
     assert len(pos) == 24 * len(m.positions) and len(tri) == 12 * len(m.triangles)
 
 
-# --- extraction -------------------------------------------------------------------------
+# --- extraction ---------------------------------------------------------------------------
 
 
 def test_face_to_sheet():
@@ -400,10 +454,73 @@ def test_face_to_sheet():
         assert sheet.counts()[0] == 1
         assert close(sheet.area(), f.area(), 1e-6)
         assert sheet.faces()[0].surface_type().kind == f.surface_type().kind
+        assert sheet.check().valid
     top = next(f for f in b.faces() if f.surface_type().kind == "plane" and f.center()[2] > 1)
     n = top.to_sheet().faces()[0]
     (u0, u1), (v0, v1) = n.uv_bounds()
     assert close3(n.normal_at((u0 + u1) / 2, (v0 + v1) / 2), (0, 0, 1))
+
+
+def test_face_to_sheet_of_a_face_with_a_hole():
+    plate = sc.cut(sc.make_box(20, 20, 5), sc.make_cylinder(3, 5, placement=translation(10, 10, 0)))
+    for f in plate.faces():
+        sheet = f.to_sheet()
+        assert sheet.kind == "sheet" and sheet.check("all").valid
+        assert close(sheet.area(), f.area(), 1e-9)
+        # made once per face and shared
+        assert f.to_sheet().shares_kernel_body(sheet)
+    top = next(f for f in plate.faces() if len(f.loops()) == 2 and f.center()[2] > 1)
+    assert close(top.to_sheet().area(), 400 - 9 * math.pi)
+
+
+def test_only_face_of_a_closed_body_is_a_gap():
+    with pytest.raises(sc.KernelGapError) as info:
+        sc.make_sphere(1).faces()[0].to_sheet()
+    assert isinstance(info.value, NotImplementedError)
+    assert info.value.operation == "to_sheet"
+
+
+def test_edge_to_curve():
+    b = sc.make_box(2, 3, 4)
+    for e in b.edges():
+        c = e.to_curve()
+        assert close(c.length(), e.length(), 1e-9)
+        assert close3(c.start_point, e.vertices()[0].point, 1e-9)
+        assert close3(c.end_point, e.vertices()[1].point, 1e-9)
+        assert c.curve_type().kind == "line"
+
+
+# --- profiles ----------------------------------------------------------------------------
+
+
+def _square(side: float) -> list[sc.Curve]:
+    p = [(0, 0, 0), (side, 0, 0), (side, side, 0), (0, side, 0)]
+    return [sc.Curve.line(p[i], p[(i + 1) % 4]) for i in range(4)]
+
+
+def test_extrude_and_planar_face():
+    prism = sc.extrude(_square(4), (0, 0, 1), 2)
+    assert close(prism.volume(), 32) and prism.counts() == (6, 12, 8)
+    face = sc.planar_face(_square(4))
+    assert face.kind == "sheet" and close(face.area(), 16)
+    hole = sc.Curve.circle((2, 2, 0), (0, 0, 1), (1, 0, 0), 1)
+    holed = sc.planar_face(_square(4) + [hole])
+    assert close(holed.area(), 16 - math.pi)
+
+
+def test_extrude_refuses_a_trimmed_spline():
+    circle = json.loads(sc.Curve.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 1).to_record_json())
+    circle["interval"] = [0.0, 0.5]
+    half = sc.Curve.from_record_json(json.dumps(circle))
+    with pytest.raises(sc.KernelGapError):
+        sc.extrude([half, sc.Curve.line((-1, 0, 0), (1, 0, 0))], (0, 0, 1), 1)
+
+
+def test_extrude_arguments_refused():
+    with pytest.raises(sc.KernelArgumentError):
+        sc.extrude(_square(1), (0, 0, 1), -1)
+    with pytest.raises(sc.KernelArgumentError):
+        sc.Curve.line((0, 0, 0), (0, 0, 0))
 
 
 # --- blends and shell -------------------------------------------------------------------
@@ -433,11 +550,19 @@ def test_fillet_too_large_carries_fit():
     assert e.operation == "fillet"
     assert e.remedy == "resize"
     assert e.kind in ("TooLarge", "NoRoom", "RoomRunsOut", "RoundsCross")
-    if e.fit is not None:
-        assert e.fit["bound"] == "at_most"
-        assert 0 < e.fit["size"] < 6.0
-        # the size the kernel names builds
-        assert sc.fillet(b, list(b.edges()), e.fit["size"] * 0.99).volume() < 1000
+    assert e.fit is not None and e.fit["measure"] == "radius" and e.fit["bound"] == "at_most"
+    assert 0 < e.fit["size"] < 6.0
+    # the size the kernel names builds
+    assert sc.fillet(b, list(b.edges()), e.fit["size"]).check().valid
+
+
+def test_unblendable_edge_is_a_refusal_naming_the_edge():
+    c = sc.make_cylinder(2, 4)
+    seam = next(e for e in c.edges() if e.curve_type().kind == "line")
+    with pytest.raises(sc.KernelRefusalError) as info:
+        sc.fillet(c, [seam], 0.5)
+    assert info.value.kind == "EdgeNotBlendable"
+    assert info.value.edge == seam.index
 
 
 def test_fillet_needs_own_edges():
@@ -479,7 +604,15 @@ def _model() -> bytes:
     plate = sc.make_box(20, 20, 5)
     holes = [sc.make_cylinder(2, 5, placement=translation(5 + 10 * i, 5 + 10 * j, 0)) for i in range(2) for j in range(2)]
     r = sc.cut(plate, *holes)
-    r = sc.fillet(r, [e for e in r.edges() if e.curve_type().kind == "line" and close(e.length(), 5)], 1)
+    corners = [
+        e
+        for e in r.edges()
+        if e.curve_type().kind == "line"
+        and close(e.length(), 5)
+        and all(f.surface_type().kind == "plane" for f in e.faces())
+    ]
+    assert len(corners) == 4
+    r = sc.fillet(r, corners + _rims(r)[:2], 1)
     return r.to_smb()
 
 
