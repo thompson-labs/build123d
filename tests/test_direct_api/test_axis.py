@@ -31,9 +31,14 @@ import copy
 import unittest
 
 import numpy as np
-from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+import pytest
 from build123d.geometry import Axis, Location, Plane, Vector
-from build123d.topology import Edge, Vertex
+
+try:  # tests that need these are marked occt_only or kernel_gap("topology")
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+    from build123d.topology import Edge, Vertex
+except ImportError:
+    pass
 
 
 class AlwaysEqual:
@@ -65,14 +70,6 @@ class TestAxis(unittest.TestCase):
         self.assertAlmostEqual(test_axis.position, (1, 2, 3), 5)
         self.assertAlmostEqual(test_axis.direction, Vector(1, 1, 0).normalized(), 5)
 
-        test_axis = Axis(Edge.make_line((1, 2, 3), (1, 2, 4)))
-        self.assertAlmostEqual(test_axis.position, (1, 2, 3), 5)
-        self.assertAlmostEqual(test_axis.direction, (0, 0, 1), 5)
-
-        test_axis = Axis(edge=Edge.make_line((1, 2, 3), (1, 2, 4)))
-        self.assertAlmostEqual(test_axis.position, (1, 2, 3), 5)
-        self.assertAlmostEqual(test_axis.direction, (0, 0, 1), 5)
-
         with self.assertRaises(ValueError):
             Axis("one")
         with self.assertRaises(ValueError):
@@ -85,6 +82,17 @@ class TestAxis(unittest.TestCase):
             )  # pyright: ignore[reportCallIssue]
         with self.assertRaises(ValueError):
             Axis((1, 2, 3), end_point=(1, 2, 3))
+
+    @pytest.mark.kernel_gap("topology")
+    def test_axis_from_edge(self):
+        test_axis = Axis(Edge.make_line((1, 2, 3), (1, 2, 4)))
+        self.assertAlmostEqual(test_axis.position, (1, 2, 3), 5)
+        self.assertAlmostEqual(test_axis.direction, (0, 0, 1), 5)
+
+        test_axis = Axis(edge=Edge.make_line((1, 2, 3), (1, 2, 4)))
+        self.assertAlmostEqual(test_axis.position, (1, 2, 3), 5)
+        self.assertAlmostEqual(test_axis.direction, (0, 0, 1), 5)
+
         with self.assertRaises(ValueError):
             bad_edge = Edge()
             bad_edge.wrapped = Vertex(0, 1, 2).wrapped
@@ -92,6 +100,7 @@ class TestAxis(unittest.TestCase):
         with self.assertRaises(ValueError):
             Axis(gp_ax1=Edge.make_line((0, 0), (1, 0)))
 
+    @pytest.mark.occt_only
     def test_axis_from_occt(self):
         occt_axis = gp_Ax1(gp_Pnt(1, 1, 1), gp_Dir(0, 1, 0))
         test_axis = Axis(occt_axis)
@@ -188,6 +197,7 @@ class TestAxis(unittest.TestCase):
         axis = -Axis.X
         self.assertAlmostEqual(axis.direction, (-1, 0, 0), 5)
 
+    @pytest.mark.kernel_gap("topology")
     def test_axis_as_edge(self):
         edge = Edge(Axis.X)
         self.assertTrue(isinstance(edge, Edge))
@@ -195,12 +205,6 @@ class TestAxis(unittest.TestCase):
         self.assertAlmostEqual(common.length, 1, 5)
 
     def test_axis_intersect(self):
-        common = (Axis.X.intersect(Edge.make_line((0, 0, 0), (1, 0, 0)))).edge()
-        self.assertAlmostEqual(common.length, 1, 5)
-
-        common = (Axis.X & Edge.make_line((0, 0, 0), (1, 0, 0))).edge()
-        self.assertAlmostEqual(common.length, 1, 5)
-
         intersection = Axis.X & Axis((1, 0, 0), (0, 1, 0))
         self.assertAlmostEqual(intersection, (1, 0, 0), 5)
 
@@ -213,6 +217,19 @@ class TestAxis(unittest.TestCase):
         intersection = Axis((1, 2, 3), (0, 0, 1)) & Plane.XY
         self.assertAlmostEqual(intersection, (1, 2, 0), 5)
 
+        i = Axis((0, 0, 1), (1, 1, 1)) & Vector(0.5, 0.5, 1.5)
+        self.assertTrue(isinstance(i, Vector))
+        self.assertAlmostEqual(i, (0.5, 0.5, 1.5), 5)
+        self.assertIsNone(Axis.Y & Vector(2, 0, 0))
+
+    @pytest.mark.kernel_gap("topology")
+    def test_axis_intersect_shapes(self):
+        common = (Axis.X.intersect(Edge.make_line((0, 0, 0), (1, 0, 0)))).edge()
+        self.assertAlmostEqual(common.length, 1, 5)
+
+        common = (Axis.X & Edge.make_line((0, 0, 0), (1, 0, 0))).edge()
+        self.assertAlmostEqual(common.length, 1, 5)
+
         arc = Edge.make_circle(20, start_angle=0, end_angle=180)
         ax0 = Axis((-20, 30, 0), (4, -3, 0))
         intersections = arc.intersect(ax0).vertices().sort_by(Axis.X)
@@ -222,11 +239,6 @@ class TestAxis(unittest.TestCase):
         intersections = ax0.intersect(arc).vertices().sort_by(Axis.X)
         np.testing.assert_allclose(tuple(intersections[0]), (-5.6, 19.2, 0), 1e-5)
         np.testing.assert_allclose(tuple(intersections[1]), (20, 0, 0), 1e-5)
-
-        i = Axis((0, 0, 1), (1, 1, 1)) & Vector(0.5, 0.5, 1.5)
-        self.assertTrue(isinstance(i, Vector))
-        self.assertAlmostEqual(i, (0.5, 0.5, 1.5), 5)
-        self.assertIsNone(Axis.Y & Vector(2, 0, 0))
 
         l = Edge.make_line((0, 0, 1), (0, 0, 2)) ^ 1
         i: Location = Axis.Z & l
@@ -283,6 +295,10 @@ class TestAxis(unittest.TestCase):
         axis.position += 1, 2, 3
         self.assertAlmostEqual(axis.position, (2, 4, 6))
 
+    @pytest.mark.occt_only
+    def test_position_property_occt(self):
+        axis = Axis.X
+        axis.position = 2, 4, 6
         self.assertAlmostEqual(Axis(axis.wrapped).position, (2, 4, 6))
 
     def test_direction_property(self):
@@ -294,6 +310,11 @@ class TestAxis(unittest.TestCase):
         expected = (Vector(1, 2, 3).normalized() + Vector(5, 3, 1)).normalized()
         self.assertAlmostEqual(axis.direction, expected)
 
+    @pytest.mark.occt_only
+    def test_direction_property_occt(self):
+        axis = Axis.X
+        axis.direction = 5, 3, 1
+        expected = Vector(5, 3, 1).normalized()
         self.assertAlmostEqual(Axis(axis.wrapped).direction, expected)
 
 

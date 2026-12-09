@@ -1,8 +1,25 @@
 """Shared pytest configuration for the build123d test suite."""
 
+import importlib.util
+import sys
+
 import pytest
 
 import port_triage
+
+# OCP is the Python binding of the OpenCASCADE kernel.
+HAS_OCP = importlib.util.find_spec("OCP") is not None
+
+try:
+    import build123d  # pylint: disable=unused-import
+except ModuleNotFoundError:
+    # The package's __init__ imports the topology layer, which needs a kernel.
+    # Register the package without running __init__ so that the kernel-free
+    # modules, such as build123d.geometry, can still be imported and tested.
+    _spec = importlib.util.find_spec("build123d")
+    if _spec is None or _spec.submodule_search_locations is None:
+        raise
+    sys.modules["build123d"] = importlib.util.module_from_spec(_spec)
 
 
 def pytest_configure(config):

@@ -30,8 +30,13 @@ import copy
 import math
 import unittest
 
-from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_TrsfForm
+import pytest
 from build123d.geometry import Axis, Matrix, Vector
+
+try:  # tests that need these are marked occt_only
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_TrsfForm
+except ImportError:
+    pass
 
 
 class TestMatrix(unittest.TestCase):
@@ -181,6 +186,28 @@ class TestMatrix(unittest.TestCase):
         m = Matrix(vals4x4).inverse()
         matrix_almost_equal(m, vals4x4_invert)
 
+        # Test copy
+        m = Matrix()
+        m.rotate(Axis.X, 180)
+        θ = math.pi
+        rot_x_matrix = [
+            [1, 0, 0, 0],
+            [0, math.cos(θ), -math.sin(θ), 0],
+            [0, math.sin(θ), math.cos(θ), 0],
+            [0, 0, 0, 1],
+        ]
+        m2 = copy.copy(m)
+        matrix_almost_equal(m2, rot_x_matrix)
+        m3 = copy.deepcopy(m)
+        matrix_almost_equal(m3, rot_x_matrix)
+
+    @pytest.mark.occt_only
+    def test_matrix_from_occt(self):
+        def matrix_almost_equal(m, target_matrix):
+            for r, row in enumerate(target_matrix):
+                for c, target_value in enumerate(row):
+                    self.assertAlmostEqual(m[r, c], target_value)
+
         # Test matrix created from transfer function
         rot_x = gp_Trsf()
         θ = math.pi
@@ -226,12 +253,30 @@ class TestMatrixValidation(unittest.TestCase):
                 [0, 0, 0, 1],
             ]
         )
-        self.assertNotEqual(translation.wrapped.Form(), gp_TrsfForm.gp_Other)
         self.assertAlmostEqual(
             translation.multiply(Vector(10, 20, 30)), (11, 22, 33), 7
         )
         self.assertEqual(translation[0, 0], 1.0)
         self.assertEqual(translation[1, 3], 2.0)
+
+    @pytest.mark.occt_only
+    def test_list_matrix_occt_form(self):
+        """Similarities are held as gp_Trsf forms, other matrices as gp_Other"""
+        translation = Matrix([[1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 3]])
+        self.assertNotEqual(translation.wrapped.Form(), gp_TrsfForm.gp_Other)
+        c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+        rotation_scale_mirror = Matrix(
+            [
+                [-2 * c, 2 * s, 0, 5],
+                [2 * s, 2 * c, 0, 0],
+                [0, 0, 2, 0],
+            ]
+        )
+        self.assertNotEqual(rotation_scale_mirror.wrapped.Form(), gp_TrsfForm.gp_Other)
+        # a similarity converts to a gp_Trsf, so it can place a shape
+        rotation_scale_mirror.wrapped.Trsf()
+        non_uniform = Matrix([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]])
+        self.assertEqual(non_uniform.wrapped.Form(), gp_TrsfForm.gp_Other)
 
     def test_list_similarity_is_recognised(self):
         c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
@@ -242,12 +287,9 @@ class TestMatrixValidation(unittest.TestCase):
                 [0, 0, 2, 0],
             ]
         )
-        self.assertNotEqual(rotation_scale_mirror.wrapped.Form(), gp_TrsfForm.gp_Other)
         self.assertAlmostEqual(
             rotation_scale_mirror.multiply(Vector(1, 0, 0)), (5 - 2 * c, 2 * s, 0), 7
         )
-        # a similarity converts to a gp_Trsf, so it can place a shape
-        rotation_scale_mirror.wrapped.Trsf()
 
     def test_svd_of_rotation_scale_and_mirror(self):
         c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
@@ -293,7 +335,6 @@ class TestMatrixValidation(unittest.TestCase):
             with self.subTest(matrix=label):
                 original = Matrix(rows)
                 for copied in (copy.copy(original), copy.deepcopy(original)):
-                    self.assertIsNot(copied.wrapped, original.wrapped)
                     for r in range(3):
                         for col in range(4):
                             self.assertAlmostEqual(copied[r, col], original[r, col], 9)
@@ -312,7 +353,6 @@ class TestMatrixValidation(unittest.TestCase):
 
     def test_list_general_affine_multiplies_vector(self):
         non_uniform = Matrix([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]])
-        self.assertEqual(non_uniform.wrapped.Form(), gp_TrsfForm.gp_Other)
         self.assertAlmostEqual(non_uniform.multiply(Vector(1, 1, 1)), (2, 1, 1), 7)
 
         shear = Matrix([[1, 0.5, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]])

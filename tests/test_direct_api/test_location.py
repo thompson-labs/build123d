@@ -32,19 +32,24 @@ import os
 import unittest
 from random import uniform
 
-from OCP.gp import (
-    gp_Ax1,
-    gp_Dir,
-    gp_EulerSequence,
-    gp_Pnt,
-    gp_Quaternion,
-    gp_Trsf,
-    gp_Vec,
-)
-from build123d.build_common import GridLocations
+import pytest
 from build123d.build_enums import Extrinsic, Intrinsic
 from build123d.geometry import Axis, Location, Plane, Pos, Vector
-from build123d.topology import Edge, Solid, Vertex
+
+try:  # tests that need these are marked occt_only or kernel_gap("topology")
+    from OCP.gp import (
+        gp_Ax1,
+        gp_Dir,
+        gp_EulerSequence,
+        gp_Pnt,
+        gp_Quaternion,
+        gp_Trsf,
+        gp_Vec,
+    )
+    from build123d.build_common import GridLocations
+    from build123d.topology import Edge, Solid, Vertex
+except ImportError:
+    pass
 
 
 class AlwaysEqual:
@@ -55,6 +60,7 @@ class AlwaysEqual:
 
 
 class TestLocation(unittest.TestCase):
+    @pytest.mark.occt_only
     def test_location(self):
         loc0 = Location()
         T = loc0.wrapped.Transformation().TranslationPart()
@@ -161,6 +167,42 @@ class TestLocation(unittest.TestCase):
 
         self.assertAlmostEqual(tuple(loc1)[0], tuple(loc2)[0], 5)
         self.assertAlmostEqual(tuple(loc1)[1], tuple(loc2)[1], 5)
+
+    def test_location_composition(self):
+        """test_location without OCCT objects"""
+        self.assertAlmostEqual(Location().position, (0, 0, 0), 5)
+        self.assertAlmostEqual(Location().orientation, (0, 0, 0), 5)
+        for loc in (
+            Location((0, 0, 1)),
+            Location([0, 0, 1]),
+            Location(Vector(0, 0, 1)),
+        ):
+            self.assertAlmostEqual(loc.position, (0, 0, 1), 5)
+
+        loc2 = Location(Vector(0, 0, 1), Vector(0, 0, 1), 45)
+        self.assertAlmostEqual(loc2.orientation, (0, 0, 45), 5)
+
+        loc1 = Location(Vector(0, 0, 1))
+        loc4 = Location((0, 0, 0), Vector(0, 0, 1), 15)
+        loc5 = loc1 * loc4
+        self.assertAlmostEqual(loc5.position, (0, 0, 1), 5)
+        self.assertAlmostEqual(loc5.orientation, (0, 0, 15), 5)
+        self.assertAlmostEqual((loc4 * loc4).orientation, (0, 0, 30), 5)
+        self.assertAlmostEqual((loc4**2).orientation, (0, 0, 30), 5)
+        self.assertAlmostEqual((loc4**-2).orientation, (0, 0, -30), 5)
+        self.assertEqual(loc4**0, Location())
+        with self.assertRaises(TypeError):
+            loc4**1.5
+
+        # rotations about X, Y and Z in turn are the intrinsic XYZ angles
+        about = [uniform(-180, 180) for _ in range(3)]
+        rotations = [
+            Location((0, 0, 0), direction, angle)
+            for direction, angle in zip(((1, 0, 0), (0, 1, 0), (0, 0, 1)), about)
+        ]
+        loc1 = rotations[0] * rotations[1] * rotations[2]
+        loc2 = Location((0, 0, 0), about, Intrinsic.XYZ)
+        self.assertEqual(loc1, loc2)
 
         loc1 = Location((1, 2), 34)
         self.assertAlmostEqual(tuple(loc1)[0], (1, 2, 0), 5)
@@ -310,11 +352,35 @@ class TestLocation(unittest.TestCase):
         self.assertAlmostEqual(n_loc.position, (1, 2, 3), 5)
         self.assertAlmostEqual(n_loc.orientation, (180, -35, -127), 5)
 
+    @pytest.mark.kernel_gap("topology")
     def test_mult_iterable(self):
         locs = Location((1, 2, 0)) * GridLocations(4, 4, 2, 1)
         self.assertAlmostEqual(locs[0].position, (-1, 2, 0), 5)
         self.assertAlmostEqual(locs[1].position, (3, 2, 0), 5)
 
+    def test_intersection_geometry(self):
+        """The geometric part of test_intersection, without shapes"""
+        l0 = Location(Plane((0, 0, 0), z_dir=(1, 1, 1)))
+        l1 = Location(Plane((1, 1, 1), z_dir=(1, 1, 1)))
+        self.assertIsNone(l0 & l1)
+        self.assertEqual(l1 & l1, l1)
+
+        i = l1 & Vector(1, 1, 1)
+        self.assertTrue(isinstance(i, Vector))
+        self.assertAlmostEqual(i, (1, 1, 1), 5)
+
+        i = l1 & Axis((0.5, 0.5, 0.5), (1, 1, 1))
+        self.assertTrue(isinstance(i, Location))
+        self.assertEqual(i, l1)
+
+        p = Plane.XY.rotated((45, 0, 0)).shift_origin((1, 0, 0))
+        l = Location((1, 0, 0), (1, 0, 0), 45)
+        i = l & p
+        self.assertTrue(isinstance(i, Location))
+        self.assertAlmostEqual(i.position, (1, 0, 0), 5)
+        self.assertAlmostEqual(i.orientation, l.orientation, 5)
+
+    @pytest.mark.kernel_gap("topology")
     def test_intersection(self):
         e = Edge.make_line((0, 0, 0), (1, 1, 1))
         l0 = e.location_at(0)

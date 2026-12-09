@@ -28,11 +28,19 @@ license:
 
 import unittest
 
-from OCP.Bnd import Bnd_Box
+import pytest
 from build123d.geometry import BoundBox, Vector
-from build123d.topology import Solid, Vertex
 
-from OCP.TopoDS import TopoDS_Shape
+try:  # tests that need these are marked kernel_gap or occt_only
+    from build123d.topology import Solid, Vertex
+    from OCP.TopoDS import TopoDS_Shape
+except ImportError:
+    pass
+
+try:
+    from OCP.Bnd import Bnd_Box
+except ImportError:
+    Bnd_Box = None
 
 
 class TestBoundBox(unittest.TestCase):
@@ -41,10 +49,44 @@ class TestBoundBox(unittest.TestCase):
         min_corner: tuple[float, float, float], max_corner: tuple[float, float, float]
     ):
         """Create an exact axis-aligned bounding box for predicate tests."""
-        bounding_box = Bnd_Box()
-        bounding_box.Update(*min_corner, *max_corner)
-        return BoundBox(bounding_box)
+        if Bnd_Box is not None:  # a box held by OCCT
+            bounding_box = Bnd_Box()
+            bounding_box.Update(*min_corner, *max_corner)
+            return BoundBox(bounding_box)
+        return BoundBox().add(min_corner, 0.0).add(max_corner, 0.0)
 
+    @staticmethod
+    def _empty():
+        """The empty bounding box"""
+        return BoundBox(Solid()) if Bnd_Box is not None else BoundBox()
+
+    def test_empty_box_add(self):
+        empty = self._empty()
+        self.assertTrue(empty.is_empty)
+        self.assertEqual(empty.min, Vector(0, 0, 0))
+        self.assertEqual(empty.max, Vector(0, 0, 0))
+        self.assertEqual(empty.size, Vector(0, 0, 0))
+        box = empty.add((1, 2, 3), 0.0).add((4, 6, 8), 0.0)
+        self.assertFalse(box.is_empty)
+        self.assertEqual(box.size, Vector(3, 4, 5))
+        self.assertTrue(empty.is_empty)
+
+    def test_constructor_argument_errors(self):
+        with self.assertRaises(TypeError) as ctx:
+            BoundBox(unexpected_kw="Unknown")
+        self.assertEqual(
+            "Unexpected keyword arguments: unexpected_kw", str(ctx.exception)
+        )
+        with self.assertRaises(TypeError) as ctx:
+            BoundBox("TopoDS_Shape")
+        self.assertEqual(
+            "Invalid positional arguments: TopoDS_Shape", str(ctx.exception)
+        )
+        with self.assertRaises(TypeError) as ctx:
+            BoundBox(shape="not a shape")
+        self.assertEqual("Invalid argument for shape: not a shape", str(ctx.exception))
+
+    @pytest.mark.occt_only
     def test_constructor_errors(self):
         topo_ds = TopoDS_Shape()
 
@@ -87,6 +129,7 @@ class TestBoundBox(unittest.TestCase):
             "Invalid argument for shape: not a shape", str(ctx.exception)
         )
 
+    @pytest.mark.kernel_gap("topology")
     def test_shape_constructor(self):
         shape = Solid.make_box(1, 2, 3)
 
@@ -100,16 +143,18 @@ class TestBoundBox(unittest.TestCase):
         self.assertAlmostEqual(bbox_nonoptimal.min, expected_nonoptimal.min, 7)
         self.assertAlmostEqual(bbox_nonoptimal.max, expected_nonoptimal.max, 7)
 
+    @pytest.mark.kernel_gap("topology")
     def test_empty_shape_constructor(self):
         empty_shape = Solid()
         expected = empty_shape.bounding_box()
 
         for bbox in (BoundBox(empty_shape), BoundBox(shape=empty_shape)):
-            self.assertIsNone(bbox.wrapped)
+            self.assertTrue(bbox.is_empty)
             self.assertEqual(bbox.min, expected.min)
             self.assertEqual(bbox.max, expected.max)
             self.assertEqual(bbox.size, expected.size)
 
+    @pytest.mark.kernel_gap("topology")
     def test_empty_box_predicates(self):
         empty = BoundBox(Solid())
         box = self._box((0, 0, 0), (1, 1, 1))
@@ -124,6 +169,7 @@ class TestBoundBox(unittest.TestCase):
         self.assertFalse(empty.touches(box))
         self.assertFalse(empty.overlaps(box))
 
+    @pytest.mark.kernel_gap("topology")
     def test_basic_bounding_box(self):
         v = Vertex(1, 1, 1)
         v2 = Vertex(2, 2, 2)
@@ -172,6 +218,44 @@ class TestBoundBox(unittest.TestCase):
             Solid.make_cylinder(0.5, 0.5).translate((0, 0, 0.1)).wrapped, optimal=False
         )
         self.assertTrue(bb2.within(bb1))
+
+    def test_empty_box_predicates_without_shape(self):
+        empty = self._empty()
+        box = self._box((0, 0, 0), (1, 1, 1))
+        for a, b in ((empty, box), (box, empty)):
+            self.assertFalse(a.covers(b))
+            self.assertFalse(a.contains(b))
+            self.assertFalse(a.intersects(b))
+            self.assertTrue(a.disjoint(b))
+            self.assertFalse(a.touches(b))
+            self.assertFalse(a.overlaps(b))
+
+    def test_points_bounding_box(self):
+        """Adding points and boxes, as the vertex test below does with shapes"""
+        bb1 = self._box((1, 1, 1), (2, 2, 2))
+        self.assertAlmostEqual(bb1.size.X, 1.0, 7)
+        self.assertAlmostEqual(bb1.measure, 1.0, 7)
+        bb2 = self._box((0, 0, 0), (1, 1, 1))
+        bb3 = bb1.add(bb2)
+        self.assertAlmostEqual(bb3.size, (2, 2, 2), 7)
+        self.assertAlmostEqual(bb3.measure, 8, 7)
+        self.assertAlmostEqual(bb2.add((3, 3, 3)).size, (3, 3, 3), 7)
+        self.assertAlmostEqual(bb2.add(Vector(3, 3, 3)).size, (3, 3, 3), 7)
+        with self.assertRaises(TypeError):
+            bb2.add((3, 3, 3), "0.1")
+        self.assertAlmostEqual(bb2.center(), (0.5, 0.5, 0.5), 7)
+        self.assertEqual(
+            repr(bb2), "bbox: 0.0 <= x <= 1.0, 0.0 <= y <= 1.0, 0.0 <= z <= 1.0"
+        )
+        flat1 = self._box((1, 1, 0), (2, 2, 0))
+        flat2 = self._box((0, 0, 0), (3, 3, 0))
+        flat3 = self._box((0, 0, 0), (1.5, 1.5, 0))
+        self.assertAlmostEqual(flat2.measure, 9, 7)
+        with self.assertWarns(DeprecationWarning):
+            self.assertEqual(flat2, BoundBox.find_outside_box_2d(flat1, flat2))
+            self.assertEqual(flat2, BoundBox.find_outside_box_2d(flat2, flat1))
+        with self.assertWarns(DeprecationWarning):
+            self.assertIsNone(BoundBox.find_outside_box_2d(flat1, flat3))
 
     def test_spatial_predicates(self):
         outer = self._box((0, 0, 0), (3, 3, 3))
@@ -243,12 +327,14 @@ class TestBoundBox(unittest.TestCase):
         self.assertTrue(outer_line.overlaps(partial_line))
         self.assertTrue(outer_line.touches(touching_line))
 
+    @pytest.mark.kernel_gap("topology")
     def test_bounding_box_repr(self):
         bb = Solid.make_box(1, 1, 1).bounding_box()
         self.assertEqual(
             repr(bb), "bbox: 0.0 <= x <= 1.0, 0.0 <= y <= 1.0, 0.0 <= z <= 1.0"
         )
 
+    @pytest.mark.kernel_gap("topology")
     def test_center_of_boundbox(self):
         self.assertAlmostEqual(
             Solid.make_box(1, 1, 1).bounding_box().center(),
@@ -259,6 +345,7 @@ class TestBoundBox(unittest.TestCase):
     def test_combined_center_of_boundbox(self):
         pass
 
+    @pytest.mark.kernel_gap("topology")
     def test_clean_boundbox(self):
         s = Solid.make_sphere(3)
         self.assertAlmostEqual(s.bounding_box().size, (6, 6, 6), 5)

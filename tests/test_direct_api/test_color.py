@@ -32,9 +32,18 @@ import math
 
 import numpy as np
 import pytest
-from OCP.Quantity import Quantity_ColorRGBA
+
+try:
+    from OCP.Quantity import Quantity_ColorRGBA
+except ImportError:
+    Quantity_ColorRGBA = None
 
 from build123d.geometry import Color
+
+
+def _occt_color(*rgba):
+    """An OCCT color, or None where OCCT is not installed (the test is skipped)"""
+    return None if Quantity_ColorRGBA is None else Quantity_ColorRGBA(*rgba)
 
 
 # Overloads
@@ -123,7 +132,11 @@ def test_overload_tuple(color, expected):
 @pytest.mark.parametrize(
     "color_like",
     [
-        pytest.param(Quantity_ColorRGBA(1, 0, 0, 1), id="Quantity_ColorRGBA"),
+        pytest.param(
+            _occt_color(1, 0, 0, 1),
+            id="Quantity_ColorRGBA",
+            marks=pytest.mark.occt_only,
+        ),
         pytest.param("red", id="name str"),
         pytest.param("red ", id="name str whitespace"),
         pytest.param(("red",), id="tuple name str"),
@@ -178,7 +191,11 @@ def test_color_likes_incomplete(color_like, expected):
 @pytest.mark.parametrize(
     "color_like",
     [
-        pytest.param(Quantity_ColorRGBA(1, 0, 0, 0.6), id="Quantity_ColorRGBA"),
+        pytest.param(
+            _occt_color(1, 0, 0, 0.6),
+            id="Quantity_ColorRGBA",
+            marks=pytest.mark.occt_only,
+        ),
         pytest.param(("red", 0.6), id="tuple name str + alpha"),
         pytest.param(("#ff0000", 0.6), id="tuple hex str rgb 24bit + alpha"),
         pytest.param(("#ff000099"), id="tuple hex str rgba 24bit"),
@@ -236,6 +253,7 @@ def test_exceptions_color_type(color_type):
 
 
 # Methods
+@pytest.mark.occt_only
 def test_rgba_wrapped():
     c = Color(1.0, 1.0, 0.0, 0.5)
     assert c.wrapped.GetRGB().Red() == 1.0

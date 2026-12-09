@@ -31,9 +31,14 @@ import copy
 import math
 import unittest
 
-from OCP.gp import gp_Vec, gp_XYZ
+import pytest
 from build123d.geometry import Axis, Location, Matrix, Plane, Pos, Vector
-from build123d.topology import Solid, Vertex
+
+try:  # tests that need these are marked occt_only or kernel_gap("topology")
+    from OCP.gp import gp_Vec, gp_XYZ
+    from build123d.topology import Solid, Vertex
+except ImportError:
+    pass
 
 
 class AlwaysEqual:
@@ -47,13 +52,10 @@ class TestVector(unittest.TestCase):
     def test_vector_constructors(self):
         v1 = Vector(1, 2, 3)
         v2 = Vector((1, 2, 3))
-        v3 = Vector(gp_Vec(1, 2, 3))
         v4 = Vector([1, 2, 3])
-        v5 = Vector(gp_XYZ(1, 2, 3))
         v5b = Vector(X=1, Y=2, Z=3)
-        v5c = Vector(v=gp_XYZ(1, 2, 3))
 
-        for v in [v1, v2, v3, v4, v5, v5b, v5c]:
+        for v in [v1, v2, v4, v5b]:
             self.assertAlmostEqual(v, (1, 2, 3), 4)
 
         v6 = Vector((1, 2))
@@ -80,13 +82,34 @@ class TestVector(unittest.TestCase):
         for v in [v10, v11, v12, v13]:
             self.assertAlmostEqual(v, (1, 0, 0), 4)
 
-        vertex = Vertex(0, 0, 0).moved(Pos(0, 0, 10))
-        self.assertAlmostEqual(Vector(vertex), (0, 0, 10), 4)
-
         with self.assertRaises(TypeError):
             Vector("vector")
         with self.assertRaises(ValueError):
             Vector(x=1)
+        with self.assertRaises(TypeError):
+            Vector(X="1")
+
+    def test_vector_scale_must_be_a_number(self):
+        v = Vector(1, 2, 3)
+        self.assertAlmostEqual(v * 2, (2, 4, 6), 7)
+        self.assertAlmostEqual(v * True, (1, 2, 3), 7)
+        for scale in (Vector(1, 1, 1), "2", None, (1, 2, 3)):
+            with self.subTest(scale=scale), self.assertRaises(TypeError):
+                v * scale
+
+    @pytest.mark.occt_only
+    def test_vector_from_occt(self):
+        v3 = Vector(gp_Vec(1, 2, 3))
+        v5 = Vector(gp_XYZ(1, 2, 3))
+        v5c = Vector(v=gp_XYZ(1, 2, 3))
+
+        for v in [v3, v5, v5c]:
+            self.assertAlmostEqual(v, (1, 2, 3), 4)
+
+    @pytest.mark.kernel_gap("topology")
+    def test_vector_from_vertex(self):
+        vertex = Vertex(0, 0, 0).moved(Pos(0, 0, 10))
+        self.assertAlmostEqual(Vector(vertex), (0, 0, 10), 4)
 
     def test_vector_rotate(self):
         """Validate vector rotate methods"""
@@ -341,6 +364,9 @@ class TestVector(unittest.TestCase):
         self.assertAlmostEqual(v1 & Plane((1, 2, 3)), (1, 2, 3), 5)
         self.assertIsNone(v1 & Plane.XY)
 
+    @pytest.mark.kernel_gap("topology")
+    def test_intersect_shape(self):
+        v1 = Vector(1, 2, 3)
         self.assertAlmostEqual(
             Vector((v1 & Solid.make_box(2, 4, 5)).vertex()), (1, 2, 3), 5
         )
