@@ -1,0 +1,288 @@
+"""
+Evaluation of edge, wire and face values
+
+name: _evaluate.py
+
+desc:
+    Positions, tangents, lengths and normals of the kernel values Edge, Wire
+    and Face wrap. Edges are the kernel's edge views and free curves, which
+    share an evaluation interface; a wire is a ``Chain`` of edges, oriented by
+    how they connect. Positions are given either as a fraction of the
+    shape (``"parameter"``) or as a distance along it (``"length"``), the two
+    modes of build123d's ``PositionMode``.
+
+license:
+
+    Copyright 2025 Gumyr
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from . import _kernel as kernel
+from ._kernel import Chain
+
+# how close two points are to be the same point of a wire
+JOIN_TOLERANCE = 1e-6
+
+
+# ---- edges ----
+
+
+def edge_length(edge: Any) -> float:
+    """Length of an edge view or curve"""
+    return float(edge.length())
+
+
+def edge_parameter(edge: Any, fraction: float) -> float:
+    """The curve parameter a fraction of the way through an edge's interval"""
+    start, end = edge.interval
+    return start + fraction * (end - start)
+
+
+def edge_fraction(edge: Any, parameter: float) -> float:
+    """The fraction of an edge's interval a curve parameter is at"""
+    start, end = edge.interval
+    return (parameter - start) / (end - start) if end != start else 0.0
+
+
+def edge_parameter_at_length(edge: Any, distance: float) -> float:
+    """The curve parameter ``distance`` along an edge from its start"""
+    length = edge_length(edge)
+    if length <= 0.0:
+        return edge.interval[0]
+    if distance <= 0.0 or distance >= length:
+        # outside the edge: carry on along the interval in proportion
+        return edge_parameter(edge, distance / length)
+    curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
+    kind = kernel.curve_type(edge).kind
+    if kind in ("line", "circle"):
+        # constant speed: the parameter is proportional to length
+        return edge_parameter(edge, distance / length)
+    return float(curve.point_at_length(distance)[1])
+
+
+def edge_point(edge: Any, parameter: float) -> np.ndarray:
+    return np.asarray(edge.point_at(parameter), dtype=float)
+
+
+def edge_derivative(edge: Any, parameter: float, order: int = 1) -> np.ndarray:
+    """The ``order``th derivative of an edge's curve at a parameter"""
+    if order == 1:
+        return np.asarray(edge.derivative_at(parameter), dtype=float)
+    start, end = edge.interval
+    step = max(abs(end - start), 1.0) * 1e-4
+    ahead = edge_derivative(edge, parameter + step, order - 1)
+    behind = edge_derivative(edge, parameter - step, order - 1)
+    return (ahead - behind) / (2.0 * step)
+
+
+# ---- wires ----
+
+
+def segments(value: Any) -> list[tuple[Any, bool]]:
+    """The edges of an edge or wire value, each with whether it runs forward
+    along the wire"""
+    if not isinstance(value, Chain):
+        return [(value, True)]
+    edges = list(value)
+    if len(edges) == 1:
+        return [(edges[0], True)]
+    ends = [
+        (edge_point(e, e.interval[0]), edge_point(e, e.interval[1])) for e in edges
+    ]
+
+    def near(a: np.ndarray, b: np.ndarray) -> bool:
+        return float(np.linalg.norm(a - b)) <= JOIN_TOLERANCE * max(
+            1.0, float(np.linalg.norm(a))
+        )
+
+    first_start, first_end = ends[0]
+    second_start, second_end = ends[1]
+    forward = [
+        near(first_end, second_start)
+        or near(first_end, second_end)
+        or not (near(first_start, second_start) or near(first_start, second_end))
+    ]
+    position = first_end if forward[0] else first_start
+    for start, end in ends[1:]:
+        ahead = near(start, position) or not near(end, position)
+        forward.append(ahead)
+        position = end if ahead else start
+    return list(zip(edges, forward))
+
+
+def length(value: Any) -> float:
+    """Length of an edge or wire value"""
+    return sum(edge_length(e) for e, _ in segments(value))
+
+
+def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bool]:
+    """The edge, curve parameter and direction at a position along a value
+
+    ``position`` is a fraction of the shape, or a distance along it when
+    ``by_length``. A single edge extrapolates beyond its ends where its
+    curve can; a wire is clamped to its ends.
+    """
+    parts = segments(value)
+    if len(parts) == 1:
+        edge = parts[0][0]
+        if by_length:
+            return edge, edge_parameter_at_length(edge, position), True
+        if kernel.curve_type(edge).kind in ("line", "circle") or position in (0, 1):
+            return edge, edge_parameter(edge, position), True
+        # a fraction of the length, as position_at measures it
+        return edge, edge_parameter_at_length(edge, position * edge_length(edge)), True
+    lengths = [edge_length(e) for e, _ in parts]
+    total = sum(lengths)
+    distance = position if by_length else position * total
+    distance = min(max(distance, 0.0), total)
+    for (edge, forward), size in zip(parts, lengths):
+        if distance <= size or edge is parts[-1][0]:
+            along = distance if forward else size - distance
+            along = min(max(along, 0.0), size)
+            return edge, edge_parameter_at_length(edge, along), forward
+        distance -= size
+    raise AssertionError("unreachable")
+
+
+def position(value: Any, where: float, by_length: bool = False) -> np.ndarray:
+    edge, parameter, _ = locate(value, where, by_length)
+    return edge_point(edge, parameter)
+
+
+def derivative(
+    value: Any, where: float, by_length: bool = False, order: int = 1
+) -> np.ndarray:
+    edge, parameter, forward = locate(value, where, by_length)
+    found = edge_derivative(edge, parameter, order)
+    return found if forward or order % 2 == 0 else -found
+
+
+def end_points(value: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The start and end of an edge or wire value, as it is oriented"""
+    parts = segments(value)
+    first, first_forward = parts[0]
+    last, last_forward = parts[-1]
+    start = edge_point(first, first.interval[0 if first_forward else 1])
+    end = edge_point(last, last.interval[1 if last_forward else 0])
+    return start, end
+
+
+def is_closed(value: Any) -> bool:
+    """Do the start and end of an edge or wire value meet"""
+    if isinstance(value, kernel.EdgeView):
+        return bool(value.is_closed)
+    start, end = end_points(value)
+    return float(np.linalg.norm(start - end)) <= JOIN_TOLERANCE * max(
+        1.0, float(np.linalg.norm(start))
+    )
+
+
+def closest(value: Any, point: Any) -> tuple[Any, float, float]:
+    """The edge, its curve parameter, and the distance of the point of a value
+    nearest ``point``"""
+    best = None
+    for edge, _ in segments(value):
+        found, parameter, distance = edge.closest_point(tuple(point))
+        if best is None or distance < best[2]:
+            best = (edge, float(parameter), float(distance))
+    assert best is not None
+    return best
+
+
+def fraction_at_point(value: Any, point: Any) -> float:
+    """The fraction of length along a value of the point nearest ``point``"""
+    parts = segments(value)
+    edge, parameter, _ = closest(value, point)
+    before = 0.0
+    for candidate, forward in parts:
+        if candidate == edge:
+            along = _length_to(candidate, parameter)
+            size = edge_length(candidate)
+            before += along if forward else size - along
+            break
+        before += edge_length(candidate)
+    total = length(value)
+    return before / total if total > 0 else 0.0
+
+
+def _length_to(edge: Any, parameter: float) -> float:
+    """The length of an edge from its start to a curve parameter"""
+    start, _end = edge.interval
+    if parameter == start:
+        return 0.0
+    kind = kernel.curve_type(edge).kind
+    if kind in ("line", "circle"):
+        return edge_fraction(edge, parameter) * edge_length(edge)
+    nodes, weights = np.polynomial.legendre.leggauss(16)
+    pieces = 8
+    step = (parameter - start) / pieces
+    total = 0.0
+    for piece in range(pieces):
+        low = start + piece * step
+        for node, weight in zip(nodes, weights):
+            t = low + (node + 1.0) * step / 2.0
+            total += weight * float(np.linalg.norm(edge.derivative_at(t))) * step / 2.0
+    return abs(total)
+
+
+def plane_normal(points: np.ndarray, tolerance: float) -> np.ndarray | None:
+    """The normal of the plane through points, if they lie in one"""
+    centred = points - points.mean(axis=0)
+    _, singular, vectors = np.linalg.svd(centred)
+    if singular[1] <= tolerance:
+        return None  # collinear: no single plane
+    if singular[2] > tolerance * max(1.0, np.sqrt(len(points))):
+        return None
+    return vectors[2]
+
+
+def samples(value: Any, count: int = 16) -> np.ndarray:
+    """Points spread along each edge of a value"""
+    points = []
+    for edge, _ in segments(value):
+        start, end = edge.interval
+        for t in np.linspace(start, end, count):
+            points.append(edge.point_at(float(t)))
+    return np.asarray(points, dtype=float)
+
+
+# ---- faces ----
+
+
+def face_parameters(face: Any, u: float, v: float) -> tuple[float, float]:
+    """Surface parameters a fraction of the way through a face's ranges"""
+    (u0, u1), (v0, v1) = kernel.face_view(face).uv_bounds()
+    return u0 + u * (u1 - u0), v0 + v * (v1 - v0)
+
+
+def face_point(face: Any, u: float, v: float) -> np.ndarray:
+    view = kernel.face_view(face)
+    return np.asarray(view.point_at(*face_parameters(view, u, v)), dtype=float)
+
+
+def face_normal(face: Any, u: float, v: float) -> np.ndarray:
+    view = kernel.face_view(face)
+    return np.asarray(view.normal_at(*face_parameters(view, u, v)), dtype=float)
+
+
+def face_normal_at_point(face: Any, point: Any) -> np.ndarray:
+    view = kernel.face_view(face)
+    _found, (u, v), _distance = view.closest_point(tuple(point))
+    return np.asarray(view.normal_at(u, v), dtype=float)
