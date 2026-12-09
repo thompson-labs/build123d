@@ -339,7 +339,16 @@ def intersect(body: Body, *others: Body) -> Body | None: ...
 def fillet(body: Body, edges: Sequence[Edge], radius: float) -> Body: ...
 def chamfer(body: Body, edges: Sequence[Edge], distance: float) -> Body: ...
 def shell(body: Body, open_faces: Sequence[Face], thickness: float) -> Body: ...
-def extrude(profile: Sequence[Curve], direction: Vec3, distance: float) -> Body: ...
+def extrude(
+    profile: Sequence[Curve],
+    direction: Vec3,
+    distance: float,
+    *,
+    taper: float = 0.0,
+    corner: Literal["curvature", "tangent", "round"] = "curvature",
+    cap: bool = True,
+    both: bool = False,
+) -> Body: ...
 def planar_face(loops: Sequence[Curve]) -> Body: ...
 def tessellate(
     body: Body, tolerance: float | None = None, angular_tolerance: float | None = None
@@ -645,3 +654,229 @@ def tangent_circles(
         ]
     ],
 ]: ...
+
+# --- Solid modelling: solids from profiles, booleans with options, blends, history, repair ---
+# Angles are radians. A profile or section is a sequence of curves end to end (closed loops,
+# the outer loop and its holes together). Operations given `history=True` return
+# `(result, History)` instead of the result alone.
+
+Plane3 = tuple[Point, Vec3, Vec3]
+LoftEnd = (
+    None
+    | tuple[Literal["free"]]
+    | tuple[Literal["square"], float, int]
+    | tuple[Literal["drafted"], float, float, int]
+    | tuple[Literal["leave"], float, float]
+)
+Helix = tuple[Literal["helix"], Point, Vec3, Point, float, float]
+Origin = tuple[int, str, int]
+
+@final
+class History:
+    """Which faces and edges of an operation's result came from which of its operands.
+
+    Indices are record indices of the result (`body.faces()[i]`) and of each operand (operand 0
+    the body operated on, then the tools in order). A change is `"kept"` (the operand face or
+    edge, number for number), `"modified"`, `"split"`, `"merged"` or `"generated"`.
+    """
+
+    @property
+    def face_changes(self) -> list[str]: ...
+    @property
+    def edge_changes(self) -> list[str]: ...
+    @property
+    def face_origins(self) -> list[list[Origin]]:
+        """Per result face: `(operand, relation, index)`, relation `"face"`, `"offset_of"`,
+        `"along_edge"`, `"swept_from"` (a profile curve), `"start_cap"` or `"end_cap"`."""
+    @property
+    def edge_origins(self) -> list[list[Origin]]: ...
+    @property
+    def operands(self) -> list[tuple[int, int]]: ...
+    def new_faces(self) -> list[int]: ...
+    def new_edges(self) -> list[int]: ...
+    def generated_faces(self) -> list[int]: ...
+    def generated_edges(self) -> list[int]: ...
+    def deleted_faces(self, operand: int) -> list[int]: ...
+    def deleted_edges(self, operand: int) -> list[int]: ...
+    def faces_from_face(self, operand: int, face: int) -> list[int]: ...
+    def faces_from_edge(self, operand: int, edge: int) -> list[int]: ...
+    def edges_from_edge(self, operand: int, edge: int) -> list[int]: ...
+    def vertex_changes(self) -> None:
+        """Always raises `KernelGapError`: the kernel carries no history on vertices."""
+
+def revolve(
+    profile: Sequence[Curve], origin: Point, axis: Vec3, angle: float = ..., *, cap: bool = True
+) -> Body: ...
+def loft(
+    sections: Sequence[Sequence[Curve]],
+    *,
+    ruled: bool = False,
+    cap: bool = True,
+    start: LoftEnd = None,
+    end: LoftEnd = None,
+) -> Body: ...
+def loft_to_point(
+    section: Sequence[Curve],
+    apex: Point,
+    *,
+    stations: Sequence[Sequence[Curve]] | None = None,
+    params: Sequence[float] | None = None,
+) -> Body: ...
+def loft_rails(
+    sections: Sequence[tuple[Point, Vec3, Sequence[Curve]]],
+    rails: Sequence[Sequence[Curve]],
+    *,
+    tolerance: float = 1e-4,
+    relative: bool = True,
+    fit: Literal["scale", "stretch"] = "scale",
+    cap: bool = True,
+) -> Body: ...
+def sweep(
+    profile: Sequence[Curve],
+    path: Sequence[Curve],
+    *,
+    frame: Literal["follow", "translate"] | Vec3 | None = None,
+    cap: bool = True,
+) -> Body: ...
+def sweep_controlled(
+    profile: Sequence[Curve],
+    normal: Vec3,
+    path: Sequence[Curve | Helix],
+    *,
+    orientation: Literal["perpendicular", "parallel"] | Vec3 | None = None,
+    twist: float = 0.0,
+    end_scale: float = 1.0,
+    rails: Sequence[Curve] | None = None,
+    rail_fit: Literal["scale", "stretch"] = "scale",
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def sweep_stations(
+    profile: Sequence[Curve],
+    stations: Sequence[Matrix],
+    *,
+    ends: Literal["capped", "open", "joined"] = "capped",
+) -> Body: ...
+def screw_sweep(
+    profile: Sequence[Curve],
+    origin: Point,
+    axis: Vec3,
+    pitch: float,
+    turns: float,
+    *,
+    tolerance: float = 1e-6,
+) -> Body: ...
+def thicken(
+    body: Body,
+    thickness: float,
+    *,
+    symmetric: bool = False,
+    closed: bool = False,
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def offset_solid(
+    body: Body, distance: float, *, round: bool = True, history: bool = False
+) -> Body | tuple[Body, History]: ...
+def offset_sheet(
+    body: Body, distance: float, *, history: bool = False
+) -> Body | tuple[Body, History]: ...
+def hollow(
+    body: Body,
+    open_faces: Sequence[Face],
+    thickness: float,
+    *,
+    proved: bool = True,
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def offset_faces(
+    body: Body, faces: Sequence[Face], distance: float, *, history: bool = False
+) -> Body | tuple[Body, History]: ...
+def draft(
+    body: Body,
+    faces: Sequence[Face],
+    neutral_origin: Point,
+    neutral_normal: Vec3,
+    pull: Vec3,
+    angle: float,
+    *,
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def split(
+    body: Body, origin: Point, x_dir: Vec3, y_dir: Vec3, *, history: bool = False
+) -> tuple[Any, Any] | None:
+    """`(behind, front)` of the plane (normal `x_dir × y_dir`); each a Body, or with history
+    a `(Body, History)`. A plane that misses the body gives the whole body on both sides."""
+def split_by_sheet(
+    body: Body, sheet: Body, face: int = 0, *, history: bool = False
+) -> tuple[Any, Any] | None: ...
+def section(
+    body: Body, origin: Point, x_dir: Vec3, y_dir: Vec3, *, tolerance: float = 1e-6
+) -> Body | None: ...
+def section_curves(
+    body: Body, origin: Point, normal: Vec3, *, tolerance: float = 1e-6
+) -> list[Curve]: ...
+def imprint(
+    body: Body, tool: Body, *, edges_only: bool = False, history: bool = False
+) -> tuple[Body | tuple[Body, History], bool]: ...
+def boolean(
+    operation: Literal["fuse", "cut", "intersect"],
+    body: Body,
+    tools: Sequence[Body],
+    *,
+    proved: bool = False,
+    history: bool = False,
+) -> Body | None | tuple[Body | None, History]: ...
+def mirror(body: Body, origin: Point, normal: Vec3) -> Body: ...
+def scale(body: Body, factor: float | Vec3, center: Point = (0.0, 0.0, 0.0)) -> Body: ...
+def transformed(body: Body, matrix: Matrix) -> Body: ...
+def blend(
+    body: Body,
+    edges: Sequence[Edge],
+    sizes: float | Sequence[float],
+    *,
+    kind: Literal["round", "curvature", "chord", "chamfer"] = "round",
+    turn: Literal["mitre", "swept", "auto", "mitre_first"] = "mitre",
+    chamfer_corner: Literal["mitre", "facet"] = "mitre",
+    setbacks: Sequence[tuple[Vertex, float]] | None = None,
+    proved: bool = False,
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def chamfer_sides(
+    body: Body,
+    edges: Sequence[Edge],
+    faces: Sequence[Face],
+    distance: float,
+    *,
+    distance2: float | None = None,
+    angle: float | None = None,
+    proved: bool = False,
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def fillet_variable(
+    body: Body,
+    edge: Edge,
+    start: Point,
+    radii: Sequence[float],
+    *,
+    degree: int = 1,
+    knots: Sequence[float] | None = None,
+    proved: bool = False,
+    history: bool = False,
+) -> Body | tuple[Body, History]: ...
+def largest_blend(
+    body: Body,
+    edges: Sequence[Edge],
+    size: float,
+    *,
+    kind: Literal["round", "curvature", "chord", "chamfer"] = "round",
+    budget: int = 22,
+) -> tuple[float, Body] | None: ...
+def sew(bodies: Sequence[Body], tolerance: float = 1e-6) -> tuple[Body, bool, list[int]]: ...
+def gather(bodies: Sequence[Body]) -> Body: ...
+def stitch_faces(body: Body, tolerance: float = 1e-6) -> tuple[Body, bool]: ...
+def open_edges(body: Body) -> list[int]: ...
+def merge_faces(body: Body) -> Body: ...
+def heal_body(body: Body, max_gap: float | None = None) -> tuple[Body, dict[str, Any]]: ...
+def boundary_distance(
+    body: Body, other: Body, width: float = 1e-6
+) -> tuple[float, float, tuple[Point, Point] | None]: ...
+def meets(body: Body, other: Body, tolerance: float = 1e-6) -> bool: ...
