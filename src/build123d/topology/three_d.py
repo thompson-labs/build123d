@@ -89,6 +89,7 @@ from build123d.geometry import (
 from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
 from . import _kernel as kernel
+from . import _hidden_lines
 from ._kernel import (
     Body,
     Group,
@@ -671,7 +672,9 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             DrawingViewOutput: visible and hidden edges
         """
-        raise gap("hlr", "a hidden-line drawing")
+        if self.is_empty:
+            raise ValueError("Can't project an empty shape")
+        return _hidden_lines.drawing_view(self, viewpoint, up, look_at, focus)
 
     @deprecated("project_to_viewport is deprecated; use drawing_view instead.")
     def project_to_viewport(

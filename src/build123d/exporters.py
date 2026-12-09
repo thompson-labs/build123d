@@ -61,8 +61,9 @@ from build123d.topology import (
     Shape,
 )
 from build123d.topology import _evaluate
+from build123d.topology._hidden_lines import view_lines
 from build123d.topology import _kernel as kernel
-from build123d.topology._kernel import KernelGapError, gap, sc
+from build123d.topology._kernel import KernelGapError, sc
 from build123d.build_constants import UNITS_PER_METER
 
 PathSegment: TypeAlias = PT.Line | PT.Arc | PT.QuadraticBezier | PT.CubicBezier
@@ -95,135 +96,11 @@ class Drawing:
         with_hidden: bool = True,
         focus: float | None = None,
     ):
-        if focus is not None:
-            raise gap("perspective-drawing", "a perspective hidden-line drawing")
-
-        projection_origin = Vector(look_at) if look_at else shape.center()
-        projection_dir = Vector(look_from).normalized()
-
-        bodies = kernel.bodies(shape.wrapped, "a hidden-line drawing")
-        drawing = sc.hidden_lines(
-            bodies,
-            tuple(-projection_dir),
-            tuple(Vector(look_up).normalized()),
-            tangent_edges=True,
-            freeform=True,
-        )
-        if drawing.unsupported:
-            warn(
-                f"{len(drawing.unsupported)} faces could not be drawn exactly; "
-                "their outlines may be missing",
-                stacklevel=2,
-            )
-        offset = (
-            projection_origin.dot(Vector(drawing.x_axis)),
-            projection_origin.dot(Vector(drawing.y_axis)),
-        )
-
-        visible: list[Edge] = []
-        hidden: list[Edge] = []
-        for line in drawing.lines:
-            for piece in line.pieces:
-                if piece.covered:
-                    # drawn by another piece already
-                    continue
-                if piece.visibility == "hidden":
-                    # hidden smooth edges are left out of a drawing
-                    if not with_hidden or line.tangent:
-                        continue
-                    found = hidden
-                else:
-                    # an uncertain piece is drawn as visible
-                    found = visible
-                found.extend(_screen_edges(piece.segments, piece.accuracy, offset))
+        lines = view_lines(shape, look_from, look_up, look_at, focus)
 
         # Convert and store the results.
-        self.visible_lines = Compound(visible)
-        self.hidden_lines = Compound(hidden)
-
-
-def _screen_edges(
-    segments: list[tuple], accuracy: tuple[str, float], offset: tuple[float, float]
-) -> list[Edge]:
-    """Edges in the XY plane for the segments of a drawn piece"""
-    ox, oy = offset
-
-    def point(xy) -> tuple[float, float, float]:
-        return (xy[0] - ox, xy[1] - oy, 0.0)
-
-    if (
-        accuracy[0] != "analytic"
-        and len(segments) > 1
-        and all(segment[0] == "line" for segment in segments)
-    ):
-        # a curve drawn as the polyline through samples of it: one edge
-        points = [point(segments[0][1])] + [point(segment[2]) for segment in segments]
-        curve = _through_samples(points, accuracy[1])
-        return [] if curve is None else [Edge(curve)]
-
-    edges = []
-    for segment in segments:
-        kind = segment[0]
-        try:
-            if kind == "line":
-                a, b = point(segment[1]), point(segment[2])
-                if math.dist(a, b) <= 1e-9:
-                    continue
-                curve = sc.Curve.line(a, b)
-            elif kind == "arc":
-                _, centre, radius, start, sweep = segment
-                c = point(centre)
-                normal = (0.0, 0.0, 1.0 if sweep > 0 else -1.0)
-                begin = (
-                    c[0] + radius * math.cos(start),
-                    c[1] + radius * math.sin(start),
-                )
-                if abs(sweep) >= 2 * math.pi - 1e-9:
-                    x_dir = (math.cos(start), math.sin(start), 0.0)
-                    curve = sc.Curve.circle(c, normal, x_dir, radius)
-                else:
-                    end = start + sweep
-                    finish = (
-                        c[0] + radius * math.cos(end),
-                        c[1] + radius * math.sin(end),
-                    )
-                    curve = sc.Curve.arc_about(c, normal, (*begin, 0.0), (*finish, 0.0))
-            elif kind == "cubic":
-                curve = sc.Curve.bezier([point(p) for p in segment[1:5]])
-            elif kind == "conic":
-                _, a, apex, b, weight = segment
-                curve = sc.Curve.bezier(
-                    [point(a), point(apex), point(b)], [1.0, weight, 1.0]
-                )
-            elif kind == "bezier":
-                curve = sc.Curve.bezier([point(p) for p in segment[1]])
-            else:
-                raise ValueError(f"Unknown drawing segment {kind}")
-        except kernel.KernelError:
-            # a piece too small to make an edge of
-            continue
-        edges.append(Edge(curve))
-    return edges
-
-
-def _through_samples(points: list[tuple], deviation: float) -> Any:
-    """A curve through a drawn curve's samples: a line where they are in
-    line, otherwise a smooth spline within a small tolerance of them"""
-    ring = np.array(points, dtype=float)
-    chord = ring[-1] - ring[0]
-    size = float(np.linalg.norm(np.ptp(ring, axis=0)))
-    if size <= 1e-9:
-        return None
-    length = float(np.linalg.norm(chord))
-    if length > 1e-9:
-        across = np.cross(ring - ring[0], chord / length)
-        if float(np.abs(across).max()) <= 1e-9 * max(1.0, size):
-            return sc.Curve.line(points[0], points[-1])
-    tolerance = max(1e-5 * max(1.0, size), 2 * deviation)
-    try:
-        return sc.Curve.approximate(points, tolerance, 3)[0]
-    except kernel.KernelError:
-        return sc.Curve.polyline(points)
+        self.visible_lines = Compound(lines.visible)
+        self.hidden_lines = Compound(lines.hidden if with_hidden else [])
 
 
 # ---------------------------------------------------------------------------

@@ -104,6 +104,7 @@ from .constrained_lines import (
 )
 from . import _evaluate as _ev
 from . import _kernel as kernel
+from . import _hidden_lines
 from ._kernel import Chain, gap
 from .shape_core import (
     TOPODS,
@@ -441,6 +442,17 @@ def _extended_to(
             return None
         if span >= period - slack:
             return whole
+        if start + span > high and kind == GeomType.CIRCLE:
+            # the circle's parameter does not run on past its period: start
+            # the circle at the start of the merged arc
+            first = Vector(*whole.point_at(start))
+            whole = kernel.Curve.circle(
+                _xyz(center),
+                _xyz(normal),
+                _xyz((first - center).normalized()),
+                float(found.radius),
+            )
+            start = whole.interval[0]
         return whole.trimmed(start, start + span)
     # any other curve: join the two end to end where they touch
     first, second = _curve_of(base.wrapped), _curve_of(extra.wrapped)
@@ -1852,7 +1864,9 @@ class Mixin1D(Shape[TOPODS]):
             DrawingViewOutput: visible and hidden edges
         """
 
-        raise gap("hlr", "a hidden-line drawing")
+        if self.is_empty:
+            raise ValueError("Can't project an empty shape")
+        return _hidden_lines.drawing_view(self, viewpoint, up, look_at, focus)
 
     @deprecated("project_to_viewport is deprecated; use drawing_view instead.")
     def project_to_viewport(
