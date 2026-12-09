@@ -88,3 +88,54 @@ __all__ = [
     "shell",
     "tessellate",
 ]
+
+# Files and exchange
+import copyreg as _copyreg  # noqa: E402
+
+from ._core import (  # noqa: E402
+    DrawnLine,
+    DrawnPiece,
+    HiddenLines,
+    MeshBuffers,
+    Silhouette,
+    StepBody,
+    StepNode,
+    body_from_mesh,
+    curve_from_bytes,
+    curve_to_bytes,
+    dxf_entities,
+    export_step_assembly,
+    hidden_lines,
+    import_step_assembly,
+    mesh,
+    mesh_many,
+    silhouettes,
+)
+
+
+def _reduce_curve(curve: Curve) -> tuple:
+    """Pickle a free curve as its compact bytes."""
+    return (curve_from_bytes, (curve_to_bytes(curve),))
+
+
+_copyreg.pickle(Curve, _reduce_curve)
+
+__all__ += [
+    "DrawnLine",
+    "DrawnPiece",
+    "HiddenLines",
+    "MeshBuffers",
+    "Silhouette",
+    "StepBody",
+    "StepNode",
+    "body_from_mesh",
+    "curve_from_bytes",
+    "curve_to_bytes",
+    "dxf_entities",
+    "export_step_assembly",
+    "hidden_lines",
+    "import_step_assembly",
+    "mesh",
+    "mesh_many",
+    "silhouettes",
+]

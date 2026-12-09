@@ -19,6 +19,13 @@ mod step;
 mod sweep;
 mod topology;
 
+// Files and exchange
+mod assembly;
+mod dxf;
+mod hlr;
+mod meshing;
+mod persist;
+
 /// The solidcore commit this binding is built against.
 const SOLIDCORE_REVISION: &str = "a9c4f93bac9a09b7b94494b8a0db81f254e613d8";
 
@@ -33,5 +40,11 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mesh::register(m)?;
     step::register(m)?;
     sweep::register(m)?;
+    // Files and exchange
+    assembly::register(m)?;
+    meshing::register(m)?;
+    hlr::register(m)?;
+    persist::register(m)?;
+    dxf::register(m)?;
     Ok(())
 }
