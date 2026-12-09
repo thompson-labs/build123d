@@ -2340,7 +2340,8 @@ def _frenet_axis(curves: list[kernel.Curve]) -> Vector | None:
                 break
     if axis is None:
         return None
-    if all(abs(n.dot(axis)) < 1e-6 for n in normals):
+    # within what the kernel's helices, stored as splines, keep to
+    if all(abs(n.dot(axis)) < 1e-4 for n in normals):
         return axis
     return None
 
@@ -2493,12 +2494,64 @@ def _sweep(
     if frame == "follow" or isinstance(frame, tuple):
         loops, curves = _section_at_path_start(loops, curves, frame)
     profile = [c for loop in loops for c in loop]
-    body = _build(
-        "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
-    )
+    screw = _helix_motion(curves, frame) if is_frenet and make_solid else None
+    if screw is not None:
+        # along a helix the Frenet frame turns with the helix: the sweep is a
+        # screw motion, which the kernel builds exactly
+        body = _build("sweep", ValueError, sc.screw_sweep, profile, *screw)
+    else:
+        body = _build(
+            "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
+        )
     if make_solid:
         return _as_solid(body, "sweep")
     return Shell(body)
+
+
+def _helix_motion(
+    curves: list[kernel.Curve], frame: Any
+) -> tuple[tuple, tuple, float, float] | None:
+    """The screw motion (origin, axis, pitch, turns) that carries a point
+    along the path, if the path is a helix about ``frame``'s direction"""
+    if not isinstance(frame, tuple):
+        return None
+    axis = np.asarray(frame, dtype=float)
+    axis /= np.linalg.norm(axis)
+    x_dir = np.cross(axis, (1.0, 0.0, 0.0))
+    if np.linalg.norm(x_dir) < 0.1:
+        x_dir = np.cross(axis, (0.0, 1.0, 0.0))
+    x_dir /= np.linalg.norm(x_dir)
+    y_dir = np.cross(axis, x_dir)
+    points = np.array(
+        [p for c in curves for p in _curve_samples(c, 512)]
+        + [np.asarray(curves[-1].end_point, dtype=float)]
+    )
+    u, v, height = points @ x_dir, points @ y_dir, points @ axis
+    # the circle the path winds round, fitted to its plan
+    fit = np.linalg.lstsq(np.c_[u, v, np.ones_like(u)], -(u**2 + v**2), rcond=None)
+    d, e, f = fit[0]
+    cu, cv = -d / 2, -e / 2
+    squared = cu**2 + cv**2 - f
+    if squared <= 0:
+        return None
+    radius = math.sqrt(squared)
+    tolerance = 1e-6 * max(1.0, radius)
+    if np.abs(np.hypot(u - cu, v - cv) - radius).max() > tolerance:
+        return None
+    angle = np.unwrap(np.arctan2(v - cv, u - cu))
+    turns = (angle[-1] - angle[0]) / (2 * math.pi)
+    rise, base = np.polyfit(angle, height, 1)
+    if abs(turns) < 1e-6 or abs(rise) * 2 * math.pi < tolerance:
+        return None  # a planar arc, not a helix
+    if np.abs(height - (base + rise * angle)).max() > tolerance:
+        return None
+    pitch = rise * 2 * math.pi
+    if turns < 0:
+        # the kernel turns about its axis one way: wind the other way about
+        # the reversed axis, rising by the same pitch along it
+        axis, turns = -axis, -turns
+    origin = cu * x_dir + cv * y_dir
+    return tuple(origin), tuple(axis), float(pitch), float(turns)
 
 
 def _section_at_path_start(

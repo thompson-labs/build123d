@@ -319,6 +319,19 @@ class TestSolid(unittest.TestCase):
         self.assertAlmostEqual(bbox.max.X, 20, 5)
         self.assertAlmostEqual(bbox.min.Y, -5, 5)
 
+    def test_frenet_sweep_along_a_helix(self):
+        for lefthand in (False, True):
+            path = Edge.make_helix(
+                2, 6, 5, center=(1, 2, 3), normal=(1, 1, 1), lefthand=lefthand
+            )
+            section = Plane(path @ 0, z_dir=path % 0) * Face.make_rect(1, 0.5)
+            swept = Solid.sweep(section, path, is_frenet=True)
+            self.assertTrue(swept.is_valid)
+            self.assertAlmostEqual(swept.volume, 0.5 * path.length, 3)
+            # the end cap is the section carried to the end of the helix
+            end = swept.faces().sort_by(lambda f: (f.center() - path @ 1).length)[0]
+            self.assertAlmostEqual((end.center() - path @ 1).length, 0, 4)
+
     def test_hollow_sweep(self):
         path = Edge.make_line((0, 0, 0), (0, 0, 5))
         section = (Rectangle(1, 1) - Rectangle(0.1, 0.1)).faces()[0]
