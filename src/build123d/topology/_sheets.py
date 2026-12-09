@@ -383,7 +383,7 @@ def plane_frame(plane: Any) -> Frame:
 def face_frame(value: Any) -> Frame | None:
     """The frame a planar face's surface is parameterised in, None for a
     face that is not planar"""
-    view = kernel.face_view(kernel.to_free(value) if isinstance(value, sc.Face) else value)
+    view = value if isinstance(value, sc.Face) else kernel.face_view(value)
     found = view.surface_type(kernel.GEOM_TYPE_TOLERANCE)
     if found.kind != "plane" or found.axis is None:
         return None
@@ -629,7 +629,7 @@ def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
     Raises:
         RuntimeError: the kernel could not offset the face
     """
-    view = kernel.face_view(kernel.to_free(face) if isinstance(face, sc.Face) else face)
+    view = face if isinstance(face, sc.Face) else kernel.face_view(face)
     loops = [loop_wire(loop) for loop in view.loops()]
     # the loops run with the face's material on their left
     side = "right" if amount > 0 else "left"
@@ -651,3 +651,29 @@ def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
             part = reversed_sheet(part)
         found.append(part)
     return found
+
+
+def like_first(results: list[Any], operands: Sequence[Any]) -> list[Any]:
+    """Planar one-face sheets of a boolean put on the frame of the first
+    operand's face, as a boolean keeps the surface of the face it trims"""
+    if not any(isinstance(r, Body) and r.kind == "sheet" for r in results):
+        return results
+    first = next(
+        (b for b in operands if isinstance(b, Body) and b.kind == "sheet"), None
+    )
+    frame = face_frame(first.faces()[0]) if first is not None else None
+    if frame is None:
+        return results
+    normal = np.cross(frame[1], frame[2])
+    placed = []
+    for result in results:
+        if isinstance(result, Body) and result.kind == "sheet":
+            found = face_frame(result.faces()[0])
+            if (
+                found is not None
+                and abs(np.dot(np.cross(found[1], found[2]), normal)) > 1 - 1e-9
+                and abs(np.dot(found[0] - frame[0], normal)) < 1e-7
+            ):
+                result = reframe(result, frame)
+        placed.append(result)
+    return placed
