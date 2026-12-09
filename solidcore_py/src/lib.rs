@@ -18,6 +18,7 @@ mod history;
 mod mesh;
 mod place;
 mod profile;
+mod repair;
 mod solids;
 mod step;
 mod sweep;
@@ -37,9 +38,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mesh::register(m)?;
     step::register(m)?;
     sweep::register(m)?;
-    // solids from profiles, solid modelling, blends, history
+    // solids from profiles, solid modelling, blends, history, repair
     solids::register(m)?;
     blends::register(m)?;
     history::register(m)?;
+    repair::register(m)?;
     Ok(())
 }
