@@ -30,8 +30,6 @@ import platform
 from itertools import permutations
 
 import pytest
-from OCP.BRep import BRep_Tool
-from OCP.gp import gp_Ax2d, gp_Circ2d, gp_Dir2d, gp_Pnt2d
 
 from build123d.build_enums import GeomType, LengthMode, Sagitta, Tangency
 from build123d.build_line import BuildLine
@@ -53,14 +51,28 @@ from build123d.topology import (
     Wire,
     topo_explore_common_vertex,
 )
-from build123d.topology.constrained_lines import (
-    _as_gcc_arg,
-    _edge_to_qualified_2d,
-    _param_in_trim,
-    _two_arc_edges_from_params,
-)
+
+try:  # tests that need these are marked occt_only
+    from OCP.BRep import BRep_Tool
+    from OCP.gp import gp_Ax2d, gp_Circ2d, gp_Dir2d, gp_Pnt2d
+    from build123d.topology.constrained_lines import (
+        _as_gcc_arg,
+        _edge_to_qualified_2d,
+        _param_in_trim,
+        _two_arc_edges_from_params,
+    )
+except ImportError:
+    pass
 
 
+def has_curve(edge: Edge) -> bool:
+    """Does an edge carry a 3D curve"""
+    if type(edge.wrapped).__module__.startswith("OCP"):
+        return bool(BRep_Tool.Curve_s(edge.wrapped, float(), float()))
+    return not edge.is_empty and edge.length > 0
+
+
+@pytest.mark.occt_only(reason="tests a helper converting to OpenCASCADE's 2D solver arguments")
 def test_edge_to_qualified_2d():
     e = Line((0, 0), (1, 0))
     e.position += (1, 1, 1)
@@ -70,18 +82,21 @@ def test_edge_to_qualified_2d():
     assert first < last
 
 
+@pytest.mark.occt_only(reason="tests a helper taking an OpenCASCADE 2D circle")
 def test_two_arc_edges_from_params():
     circle = gp_Circ2d(gp_Ax2d(gp_Pnt2d(0, 0), gp_Dir2d(1.0, 0.0)), 1)
     arcs = _two_arc_edges_from_params(circle, 0, TOLERANCE / 10)
     assert len(arcs) == 0
 
 
+@pytest.mark.occt_only(reason="tests a helper of OpenCASCADE's 2D curve parameters")
 def test_param_in_trim():
     with pytest.raises(TypeError) as excinfo:
         _param_in_trim(None, 0.0, 1.0, None)
     assert "Invalid parameters to _param_in_trim" in str(excinfo.value)
 
 
+@pytest.mark.occt_only(reason="tests a helper converting to OpenCASCADE's 2D solver arguments")
 def test_as_gcc_arg():
     e = Line((0, 0), (1, 0))
     e.wrapped = None
@@ -126,7 +141,7 @@ def test_tan2_rad_arcs_1():
     )
     assert len(tan2_rad_edges) == 4
 
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_rad_edges)
+    assert all(has_curve(e) for e in tan2_rad_edges)
 
 
 def test_tan2_rad_arcs_2():
@@ -136,7 +151,7 @@ def test_tan2_rad_arcs_2():
 
     tan2_rad_edges = Edge.make_constrained_arcs(e1, e2, radius=0.5)
     assert len(tan2_rad_edges) == 1
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_rad_edges)
+    assert all(has_curve(e) for e in tan2_rad_edges)
 
 
 def test_tan2_rad_arcs_3():
@@ -154,7 +169,7 @@ def test_tan2_rad_arcs_3():
     )
     assert len(tan2_rad_edges) == 2
 
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_rad_edges)
+    assert all(has_curve(e) for e in tan2_rad_edges)
 
 
 def test_tan2_rad_arcs_4():
@@ -164,7 +179,7 @@ def test_tan2_rad_arcs_4():
     tan2_rad_edges = Edge.make_constrained_arcs((0, 0.5), e1, radius=0.5)
     assert len(tan2_rad_edges) == 1
 
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_rad_edges)
+    assert all(has_curve(e) for e in tan2_rad_edges)
 
 
 def test_tan2_rad_arcs_5():
@@ -185,7 +200,7 @@ def test_tan2_center_on_1():
         center_on=c3_center_on,
     )
     assert len(tan2_on_edge) == 1
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_on_edge)
+    assert all(has_curve(e) for e in tan2_on_edge)
 
 
 def test_tan2_center_on_2():
@@ -194,7 +209,7 @@ def test_tan2_center_on_2():
         (0, 3), (5, 0), center_on=Line((0, -5), (0, 5))
     )
     assert len(tan2_on_edge) == 1
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_on_edge)
+    assert all(has_curve(e) for e in tan2_on_edge)
 
 
 def test_tan2_center_on_3():
@@ -203,7 +218,7 @@ def test_tan2_center_on_3():
         Line((-5, 3), (5, 3)), (5, 0), center_on=Line((0, -5), (0, 5))
     )
     assert len(tan2_on_edge) == 1
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_on_edge)
+    assert all(has_curve(e) for e in tan2_on_edge)
 
 
 def test_tan2_center_on_4():
@@ -212,7 +227,7 @@ def test_tan2_center_on_4():
         Line((-5, 3), (5, 3)), (5, 0), center_on=Axis.Y
     )
     assert len(tan2_on_edge) == 1
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan2_on_edge)
+    assert all(has_curve(e) for e in tan2_on_edge)
 
 
 def test_tan2_center_on_5():
@@ -228,16 +243,22 @@ def test_tan2_center_on_5():
     )
 
 
+@pytest.mark.differs_valid(
+    reason="the circle about (21, 21) touches the lines the edges lie on, "
+    "beyond the edges: it is found and dropped, leaving no arcs, where "
+    "OpenCASCADE's solver finds nothing and raises"
+)
 def test_tan2_center_on_6():
     """2 tangents & center on"""
     l1 = Line((0, 0), (5, 0))
     l2 = Line((0, 0), (0, 5))
     l3 = Line((20, 20), (22, 22))
-    with pytest.raises(RuntimeError) as excinfo:
-        Edge.make_constrained_arcs(l1, l2, center_on=l3)
-    assert "Unable to find a tangent arc with center_on constraint" in str(
-        excinfo.value
-    )
+    try:
+        arcs = Edge.make_constrained_arcs(l1, l2, center_on=l3)
+    except RuntimeError as exc:
+        assert "Unable to find a tangent arc with center_on constraint" in str(exc)
+    else:
+        assert len(arcs) == 0
 
 
 # --- Sagitta selection branches ---
@@ -263,7 +284,7 @@ def test_tan2_center_on_sagitta_both_returns_two_arcs():
     assert len(arcs) >= 2  # be permissive across kernels; typically 4
     # At least confirms BOTH path is covered and multiple solutions iterate
 
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in arcs)
+    assert all(has_curve(e) for e in arcs)
 
 
 def test_tan2_center_on_sagitta_long_is_longer_than_short():
@@ -290,7 +311,7 @@ def test_tan2_center_on_sagitta_long_is_longer_than_short():
     assert len(long_arc) == 2
     assert long_arc[0].length > short_arc[0].length
     assert all(
-        BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in short_arc + long_arc
+        has_curve(e) for e in short_arc + long_arc
     )
 
 
@@ -368,7 +389,7 @@ def test_tan2_center_on_multiple_solutions_both_counts():
     # Expect at least 2 arcs (often 4); asserts loop over multiple i values
     assert len(arcs) >= 2
 
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in arcs)
+    assert all(has_curve(e) for e in arcs)
 
 
 def test_tan_center_on_1():
@@ -377,7 +398,7 @@ def test_tan_center_on_1():
     tan_center = Edge.make_constrained_arcs((c5, Tangency.UNQUALIFIED), center=(2, 1))
     assert len(tan_center) == 1
     assert tan_center[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan_center)
+    assert all(has_curve(e) for e in tan_center)
 
 
 def test_tan_center_on_2():
@@ -385,7 +406,7 @@ def test_tan_center_on_2():
     tan_center = Edge.make_constrained_arcs(Axis.X, center=(2, 1, 5))
     assert len(tan_center) == 1
     assert tan_center[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan_center)
+    assert all(has_curve(e) for e in tan_center)
 
 
 def test_tan_center_on_3():
@@ -394,7 +415,7 @@ def test_tan_center_on_3():
     tan_center = Edge.make_constrained_arcs(l1, center=(2, 0))
     assert len(tan_center) == 1
     assert tan_center[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan_center)
+    assert all(has_curve(e) for e in tan_center)
 
 
 def test_pnt_center_1():
@@ -402,12 +423,12 @@ def test_pnt_center_1():
     pnt_center = Edge.make_constrained_arcs((-2.5, 1.5), center=(-2, 1))
     assert len(pnt_center) == 1
     assert pnt_center[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in pnt_center)
+    assert all(has_curve(e) for e in pnt_center)
 
     pnt_center = Edge.make_constrained_arcs((-2.5, 1.5), center=Vertex(-2, 1))
     assert len(pnt_center) == 1
     assert pnt_center[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in pnt_center)
+    assert all(has_curve(e) for e in pnt_center)
 
 
 def test_tan_cen_arcs_center_equals_point_returns_empty():
@@ -434,7 +455,7 @@ def test_tan_rad_center_on_1():
     )
     assert len(tan_rad_on) == 1
     assert tan_rad_on[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan_rad_on)
+    assert all(has_curve(e) for e in tan_rad_on)
 
 
 def test_tan_rad_center_on_2():
@@ -443,9 +464,10 @@ def test_tan_rad_center_on_2():
     tan_rad_on = Edge.make_constrained_arcs(c1, radius=1, center_on=Axis.X)
     assert len(tan_rad_on) == 1
     assert tan_rad_on[0].is_closed
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan_rad_on)
+    assert all(has_curve(e) for e in tan_rad_on)
 
 
+@pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
 def test_tan_rad_center_on_3():
     """tangent, radius, center on"""
     c1 = PolarLine((0, 0), 4, -20, length_mode=LengthMode.HORIZONTAL)
@@ -475,7 +497,7 @@ def test_tan3_1():
 
     tan3b = Edge.make_constrained_arcs(c5, c6, c7, sagitta=Sagitta.BOTH)
     assert len(tan3b) == 2
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in tan3b)
+    assert all(has_curve(e) for e in tan3b)
 
 
 def test_tan3_2():
@@ -560,6 +582,7 @@ def test_arcs_run_from_first_to_second_tangency_mixed(
         assert edge.distance_to(end) < TOLERANCE
 
 
+@pytest.mark.kernel_gap("infinite-curve", reason="compares with an edge along an infinite axis")
 def test_axis_with_tangency_qualifier():
     """an Axis in a (Axis, Tangency) tuple acts as the Edge would"""
     circle = CenterArc((0, 3), 1, 0, 360)
@@ -652,9 +675,15 @@ def test_2tan_on_arcs_end_on_tangencies(tangencies, center_on):
             CenterArc((1, 1), 1, 0, 360),
             Vector(-1, -1),
             CenterArc((1, -1), 9, 0, 360),
-            4,
+            # OpenCASCADE finds the two circles outside the small one, solidcore
+            # also the two that enclose it
+            (4, 8),
         ),
     ],
+)
+@pytest.mark.differs_valid(
+    reason="more of the circles that meet the constraints are found; each is "
+    "checked against them"
 )
 def test_2tan_on_arcs_pass_through_point(circle, point, center_on, count):
     """with a circular center_on, circles the solver returns that miss the point
@@ -663,7 +692,7 @@ def test_2tan_on_arcs_pass_through_point(circle, point, center_on, count):
         arcs = Edge.make_constrained_arcs(
             *ordered, center_on=center_on, sagitta=Sagitta.BOTH
         )
-        assert len(arcs) == count
+        assert len(arcs) in (count if isinstance(count, tuple) else (count,))
         for arc in arcs:
             assert abs((arc.arc_center - point).length - arc.radius) < TOLERANCE
             assert center_on.distance_to(arc.arc_center) < TOLERANCE
@@ -674,6 +703,7 @@ def test_2tan_on_arcs_pass_through_point(circle, point, center_on, count):
             assert (end - point).length < TOLERANCE
 
 
+@pytest.mark.occt_only(reason="OpenCASCADE's solver fails here, though circles inside the large one and outside the small one exist")
 def test_2tan_on_arcs_solver_failure():
     """a failure inside the solver is reported as no arc being found"""
     with pytest.raises(RuntimeError, match="Unable to find a tangent arc"):
@@ -762,7 +792,7 @@ def test_eggplant():
         for i in range(4)
     )
     assert all(
-        BRep_Tool.Curve_s(e.wrapped, float(), float())
+        has_curve(e)
         for e in [egg_bottom, egg_top, egg_right, egg_left]
     )
 

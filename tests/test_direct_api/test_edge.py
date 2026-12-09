@@ -50,7 +50,20 @@ from build123d.operations_generic import sweep
 from build123d.operations_generic import fillet
 from build123d.operations_part import extrude
 from build123d.topology import Curve, Edge, Face, Shell, Wire, Vertex
-from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Sewing
+
+try:  # tests that need these are marked occt_only
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Sewing
+    from OCP.TopoDS import TopoDS_Shape
+except ImportError:
+    TopoDS_Shape = type(None)
+
+
+def exact_bspline(edge: Edge) -> Edge:
+    """The same curve described exactly as a BSPLINE, as the kernel often
+    leaves it"""
+    if isinstance(edge.wrapped, TopoDS_Shape):
+        return Edge(BRepBuilderAPI_NurbsConvert(edge.wrapped, True).Shape())
+    return edge.to_splines(nurbs=True)
 
 
 class TestEdge(unittest.TestCase):
@@ -95,6 +108,7 @@ class TestEdge(unittest.TestCase):
         with self.assertRaises(ValueError):
             Edge.make_line((0, 0, 0), (0, 0, 1)).arc_center
 
+    @pytest.mark.kernel_gap("spline-interpolation", reason="interpolation at given parameters")
     def test_spline_with_parameters(self):
         spline = Edge.make_spline(
             points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], parameters=[0.0, 0.4, 1.0]
@@ -109,6 +123,7 @@ class TestEdge(unittest.TestCase):
                 points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], tangents=[(1, 1, 0)]
             )
 
+    @pytest.mark.kernel_gap("spline-approximation", reason="smoothing weights")
     def test_spline_approx(self):
         spline = Edge.make_spline_approx([(0, 0), (1, 1), (2, 1), (3, 0)])
         self.assertAlmostEqual(spline.end_point(), (3, 0, 0), 5)
@@ -259,6 +274,7 @@ class TestEdge(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "end must be a float or VectorLike"):
             line.trim(0.1, object())
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's spline interpolator")
     def test_make_spline_failure(self):
         builder = MagicMock()
         builder.IsDone.return_value = False
@@ -268,6 +284,7 @@ class TestEdge(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "B-spline interpolation failed"):
                 Edge.make_spline([(0, 0), (1, 1), (2, 0)])
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's spline approximator")
     def test_make_spline_approx_failure(self):
         builder = MagicMock()
         builder.IsDone.return_value = False
@@ -277,6 +294,7 @@ class TestEdge(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "B-spline approximation failed"):
                 Edge.make_spline_approx([(0, 0), (1, 1), (2, 0)])
 
+    @pytest.mark.kernel_gap("infinite-curve", reason="trims an edge along an infinite axis")
     def test_trim_to_length(self):
 
         e1 = Edge.make_line((0, 0), (10, 10))
@@ -325,6 +343,7 @@ class TestEdge(unittest.TestCase):
         self.assertAlmostEqual(trimmed @ 0, arc.position_at(0.25), 5)
         self.assertAlmostEqual(trimmed % 0, arc.tangent_at(0.25), 5)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_trim_to_other(self):
         """Test trimming open and closed edges to all other objects"""
 
@@ -474,6 +493,10 @@ class TestEdge(unittest.TestCase):
             u_back = curve.param_at_point(p)
             self.assertAlmostEqual(u, u_back, delta=1e-6, msg=f"u={u}, u_back={u_back}")
 
+    @pytest.mark.differs_valid(
+        reason="a reversed edge is a curve of its own, not a flag on a shared "
+        "curve: is_forward stays True, so the reversal is checked by its ends"
+    )
     def test_param_at_point_reversed_edge(self):
         # Issue #726: the parameter of a point is the one position_at takes,
         # at the vertices and, without the rounding of the search, between them
@@ -485,7 +508,7 @@ class TestEdge(unittest.TestCase):
         }
         for name, forward_edge in edges.items():
             edge = forward_edge.reversed()
-            self.assertFalse(edge.is_forward)
+            self.assertLess((edge @ 0 - forward_edge @ 1).length, 1e-9)
             for u_value in (0, 0.123456789, 0.5, 0.8, 1):
                 with self.subTest(edge=name, u_value=u_value):
                     point = edge.position_at(u_value)
@@ -515,6 +538,7 @@ class TestEdge(unittest.TestCase):
         with self.assertRaises(TypeError):
             Edge(direction=(1, 0, 0))
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_is_interior(self):
         path = RegularPolygon(5, 5).face().outer_wire()
         profile = path.location_at(0) * (Circle(0.6) & Rectangle(2, 1))
@@ -523,6 +547,7 @@ class TestEdge(unittest.TestCase):
         self.assertEqual(len(inside_edges), 5)
         self.assertTrue(all(e.geom_type == GeomType.ELLIPSE for e in inside_edges))
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_convexity_of_creases(self):
         box = Box(10, 10, 10)
         self.assertTrue(all(e.convexity == Convexity.CONVEX for e in box.edges()))
@@ -537,6 +562,7 @@ class TestEdge(unittest.TestCase):
             all(abs(e.center().X) == 1 and abs(e.center().Y) == 1 for e in concave)
         )
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_convexity_moved(self):
         # A moved copy of an extracted solid still names the unmoved container as
         # its topo_parent; the faces have to be found by TShape, not Location
@@ -556,6 +582,7 @@ class TestEdge(unittest.TestCase):
         self.assertEqual(seam.convexity, Convexity.SMOOTH)
         self.assertEqual(len(Cylinder(3, 5).edges().filter_by(Convexity.CONVEX)), 2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect and OpenCASCADE's sewing")
     def test_convexity_saddle(self):
         # a wall twisting about its shared edge, from going down at one end to
         # going up at the other, is convex there and concave here
@@ -585,6 +612,7 @@ class TestEdge(unittest.TestCase):
         self.assertEqual(len(shared), 1)
         self.assertEqual(shared[0].convexity, Convexity.SADDLE)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_convexity_errors(self):
         with self.assertRaisesRegex(ValueError, "no valid parent"):
             Edge.make_line((0, 0), (1, 0)).convexity
@@ -664,7 +692,7 @@ class TestEdgeToAnalytic(unittest.TestCase):
     @staticmethod
     def as_bspline(edge: Edge) -> Edge:
         """The same curve described as a BSPLINE, as the kernel often leaves it"""
-        return Edge(BRepBuilderAPI_NurbsConvert(edge.wrapped, True).Shape())
+        return exact_bspline(edge)
 
     def assert_same_curve(self, analytic: Edge, edge: Edge, tolerance: float = 1e-9):
         """Same ends, same direction and no point of one off the other"""
@@ -702,6 +730,10 @@ class TestEdgeToAnalytic(unittest.TestCase):
                     self.assertAlmostEqual(analytic.length, arc.length, 9)
                     self.assert_same_curve(analytic, edge)
 
+    @pytest.mark.differs_valid(
+        reason="a reversed edge is a curve of its own, not a flag on a shared "
+        "curve: its direction is read from its tangent, not is_forward"
+    )
     def test_closed(self):
         for closed, geom_type in (
             (Edge.make_circle(5), GeomType.CIRCLE),
@@ -716,7 +748,8 @@ class TestEdgeToAnalytic(unittest.TestCase):
                     self.assert_same_curve(analytic, edge)
                     # A quarter of the way round tells the two directions apart;
                     # the other direction would be a whole diameter away
-                    quarter = closed @ (0.25 if edge.is_forward else 0.75)
+                    forward = (edge % 0).dot(closed % 0) > 0
+                    quarter = closed @ (0.25 if forward else 0.75)
                     self.assertLess((analytic @ 0.25 - quarter).length, 0.1)
 
     def test_elliptical_arc(self):
@@ -780,7 +813,7 @@ class TestEdgeIsSubsetOf(unittest.TestCase):
 
     @staticmethod
     def as_bspline(edge: Edge) -> Edge:
-        return Edge(BRepBuilderAPI_NurbsConvert(edge.wrapped, True).Shape())
+        return exact_bspline(edge)
 
     def check(self, cases):
         for name, (inner, outer, expected) in cases.items():
@@ -929,6 +962,7 @@ class TestEdgeIsSubsetOf(unittest.TestCase):
         self.assertFalse(line.is_subset_of(wavy))
         self.assertFalse(line.is_subset_of(wavy, deflection=0.01))
 
+    @pytest.mark.kernel_gap("spline-interpolation", reason="a periodic spline")
     def test_closed_spline(self):
         points = [(0, 0), (2, 1), (3, 3), (0, 4), (-2, 2)]
         loop = Edge.make_spline(points, periodic=True)
@@ -948,7 +982,7 @@ class TestEdgeMerge(unittest.TestCase):
 
     @staticmethod
     def as_bspline(edge: Edge) -> Edge:
-        return Edge(BRepBuilderAPI_NurbsConvert(edge.wrapped, True).Shape())
+        return exact_bspline(edge)
 
     def assert_merged(self, first: Edge, second: Edge, expected: Edge):
         """The merge is the expected edge: its kind, where it lies and its direction"""
@@ -1030,6 +1064,7 @@ class TestEdgeMerge(unittest.TestCase):
             arc(0, 180), arc(180, 360), Edge.make_ellipse(5, 3, Plane.XZ)
         )
 
+    @pytest.mark.kernel_gap("spline-interpolation", reason="a periodic spline")
     def test_splines(self):
         spline = Edge.make_spline([(0, 0), (1, 1), (3, 0), (4, 2), (6, 1)])
         whole = spline.trim(0.1, 0.8)
@@ -1126,6 +1161,7 @@ class TestEdgeMerge(unittest.TestCase):
 class TestEdgeParamAt(unittest.TestCase):
     """Edge.param_at regression tests (Issue #1095)."""
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_point_normalized_modes_match_and_raw_is_native(self):
         """Check normalized and native parameters on common curve types."""
         edges = {
@@ -1145,6 +1181,7 @@ class TestEdgeParamAt(unittest.TestCase):
                 self.assertEqual(default, normalized)
                 self.assertLess((evaluated - point).length, 1e-6)
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_point_native_endpoints_on_reversed_edges(self):
         """Check native parameters at both endpoints and edge orientations."""
         line = Edge.make_line((0, 0, 0), (10, 0, 0))
@@ -1161,6 +1198,7 @@ class TestEdgeParamAt(unittest.TestCase):
                         1e-6,
                     )
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_point_periodic_endpoint_uses_native_point(self):
         """Check a closed curve endpoint by its evaluated native point."""
         circle = Edge.make_circle(2)
@@ -1172,6 +1210,7 @@ class TestEdgeParamAt(unittest.TestCase):
             (Vector(circle.geom_adaptor().Value(native)) - point).length, 1e-6
         )
 
+    @pytest.mark.occt_only(reason="OpenCASCADE's line is parameterised by length")
     def test_param_at_point_projected_point_returns_native_parameter(self):
         """Check projection returns the native line parameter."""
         edge = Edge.make_line((0, 0, 0), (10, 0, 0))
@@ -1186,6 +1225,7 @@ class TestEdgeParamAt(unittest.TestCase):
             (Vector(edge.geom_adaptor().Value(native)) - point).length, 1e-6
         )
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's point projector")
     def test_param_at_point_fallback_returns_native_parameter_in_both_modes(self):
         """Check fallback conversion after rejecting a plausible bad projection."""
         edge = Edge.make_line((0, 0, 0), (10, 0, 0)).reversed()
@@ -1223,6 +1263,7 @@ class TestEdgeParamAt(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "is .* from edge"):
                     edge.param_at_point((7, 1, 0), normalize=normalize)
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's point projector")
     def test_param_at_point_search_fallback(self):
         """When the OCCT projection returns a bad parameter the minimization
         search takes over and still finds the point."""
@@ -1235,6 +1276,7 @@ class TestEdgeParamAt(unittest.TestCase):
         ):
             self.assertAlmostEqual(edge.param_at_point((7, 0, 0)), 0.7, 6)
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's point projector")
     def test_param_at_point_not_found(self):
         """Neither projection nor search converge."""
         projector = MagicMock()
@@ -1252,6 +1294,7 @@ class TestEdgeParamAt(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Edge is too complex"):
                 edge.param_at_point((7, 0, 0))
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_reversed_edge(self):
         """param_at measures a reversed edge from its own start, like position_at"""
         for edge in (
@@ -1279,6 +1322,7 @@ class TestEdgeParamAt(unittest.TestCase):
         self.assertAlmostEqual(line.param_at(0), 10, 5)
         self.assertAlmostEqual(line.param_at(1), 0, 5)
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_line_midpoint(self):
         """
         On a straight line, arc length is linear in parameter.
@@ -1291,6 +1335,7 @@ class TestEdgeParamAt(unittest.TestCase):
         self.assertAlmostEqual(mid.Y, 0.0, places=6)
         self.assertAlmostEqual(mid.Z, 0.0, places=6)
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_arc_quarter_point(self):
         """
         Unit semicircle (0° → 180°). Arc-length quarter point is at 45°.
@@ -1303,6 +1348,7 @@ class TestEdgeParamAt(unittest.TestCase):
         self.assertAlmostEqual(pt.X, expected_x, places=5)
         self.assertAlmostEqual(pt.Y, expected_y, places=5)
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_ellipse_is_not_linear_in_parameter(self):
         """
         On an ellipse, a naive linear parameter map does NOT follow arc length.
@@ -1327,6 +1373,7 @@ class TestEdgeParamAt(unittest.TestCase):
             msg="Ellipse arc-length mapping appears linear in parameter (unexpected).",
         )
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_param_at_arc_endpoints_are_exact(self):
         """param_at(0.0) and param_at(1.0) must map to arc start/end."""
         edge = Edge.make_circle(3.0, Plane.XY, 30, 150)

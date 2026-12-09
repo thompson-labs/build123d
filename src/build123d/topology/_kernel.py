@@ -474,6 +474,35 @@ def _lump_with_shell(lump: Body, shell: sc.Shell) -> Body | None:
     return None
 
 
+def _moved_ellipse(curve: Any, matrix: Matrix4) -> Any:
+    """An ellipse moved by a rigid ``matrix``, rebuilt as an ellipse on the
+    same interval; None for any other curve or matrix
+
+    The binding's own move of an ellipse turns it into a NURBS whose knots run
+    in degrees while its interval stays in radians, so it no longer starts
+    and ends where it did.
+    """
+    record = json.loads(curve.to_record_json())
+    if record.get("curve", {}).get("kind") != "ellipse":
+        return None
+    m = np.asarray(matrix, dtype=float)
+    rotation = m[:3, :3]
+    if not np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-12):
+        return None
+    frame = record["curve"]["frame"]
+    origin = rotation @ np.asarray(frame["origin"]) + m[:3, 3]
+    x_axis = rotation @ np.asarray(frame["x_axis"])
+    y_axis = rotation @ np.asarray(frame["y_axis"])
+    major, minor = record["curve"]["radii"]
+    whole = Curve.ellipse(
+        tuple(origin), tuple(x_axis), tuple(y_axis), float(major), float(minor)
+    )
+    start, end = record["interval"]
+    if (start, end) == tuple(whole.interval):
+        return whole
+    return whole.trimmed(start, end)
+
+
 def moved(value: Any, matrix: Matrix4) -> Any:
     """A value placed by ``matrix`` on top of where it is
 
@@ -485,13 +514,13 @@ def moved(value: Any, matrix: Matrix4) -> Any:
     if isinstance(value, VIEWS):
         return moved(to_free(value), matrix)
     if isinstance(value, Curve):
-        return value.moved(matrix)
+        return _moved_ellipse(value, matrix) or value.moved(matrix)
     if isinstance(value, Chain):
         if any(isinstance(e, sc.Edge) for e in value):
             return moved(to_free(value), matrix)
         return Chain(moved(e, matrix) for e in value)
     if isinstance(value, sc.Wire):
-        return free_wire([c.moved(matrix) for c in value.curves])
+        return free_wire([moved(c, matrix) for c in value.curves])
     if isinstance(value, Point):
         return value.moved(matrix)
     raise ValueError(f"Unable to move {type(value).__name__}")

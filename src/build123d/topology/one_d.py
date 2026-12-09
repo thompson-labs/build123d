@@ -52,6 +52,7 @@ license:
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import combinations
@@ -355,7 +356,9 @@ def _joined_wire(
         try:
             value = kernel.sc.Wire(curves, sequence=True)
         except kernel.KernelError as exc:
-            raise ValueError("The edges do not make one wire") from exc
+            if not _branches(curves):
+                raise ValueError("The edges do not make one wire") from exc
+            value = Chain(curves)  # a branching wire
     return Wire(value)
 
 
@@ -419,16 +422,23 @@ def _extended_to(
                 float(found.radius),
                 float(found.minor_radius),
             )
-        low, high = whole.interval
-        period = high - low
+        period = 2 * pi
+
+        def angle_of(point: Vector) -> float | None:
+            """The angle of a point round the conic, if it is on it"""
+            _p, t, distance = whole.closest_point(_xyz(point))
+            if distance > tolerance:
+                return None
+            if kind == GeomType.ELLIPSE:  # its parameter is the angle
+                return t
+            local = point - center
+            return atan2(local.dot(frame.y_dir), local.dot(frame.x_dir)) % period
+
         params = []
         for edge in (base, extra):
-            ends = []
-            for u in (0, 0.5, 1):
-                _p, t, distance = whole.closest_point(_xyz(edge @ u))
-                if distance > tolerance:
-                    return None
-                ends.append(t)
+            ends = [angle_of(edge @ u) for u in (0, 0.5, 1)]
+            if any(t is None for t in ends):
+                return None
             params.append(_periodic_range(*ends, period))
         (b_start, b_span), (e_start, e_span) = params
         slack = tolerance * period / max(whole.length(), tolerance)
@@ -442,29 +452,43 @@ def _extended_to(
             return None
         if span >= period - slack:
             return whole
-        if start + span > high and kind == GeomType.CIRCLE:
-            # the circle's parameter does not run on past its period: start
-            # the circle at the start of the merged arc
-            first = Vector(*whole.point_at(start))
-            whole = kernel.Curve.circle(
-                _xyz(center),
-                _xyz(normal),
-                _xyz((first - center).normalized()),
-                float(found.radius),
+        if kind == GeomType.CIRCLE:
+            radius = float(found.radius)
+
+            def at(angle: float) -> tuple[float, float, float]:
+                return _xyz(frame.from_local_coords((radius * cos(angle), radius * sin(angle))))
+
+            return kernel.Curve.arc_about(
+                _xyz(center), _xyz(normal), at(start), at(start + span)
             )
-            start = whole.interval[0]
         return whole.trimmed(start, start + span)
-    # any other curve: join the two end to end where they touch
-    first, second = _curve_of(base.wrapped), _curve_of(extra.wrapped)
-    for a, b in ((first, second), (second, first)):
-        for b_curve in (b, b.reversed()):
-            if np.linalg.norm(np.subtract(a.end_point, b_curve.start_point)) <= tolerance:
-                try:
-                    joined = a.joined(b_curve, tolerance)
-                except kernel.KernelError:
-                    continue
-                return joined
-    return None
+    # any other curve: extend base along the curve it was cut from
+    base_curve = _curve_of(base.wrapped)
+    record = json.loads(base_curve.to_record_json())
+    knots = record.get("curve", {}).get("knots")
+    basis = base_curve
+    if knots:
+        record["interval"] = [knots[0], knots[-1]]
+        try:
+            basis = kernel.Curve.from_record_json(json.dumps(record))
+        except kernel.KernelError:
+            pass
+    first, last = base_curve.interval
+    params = []
+    for u in (0, 0.5, 1):
+        _p, t, distance = basis.closest_point(_xyz(extra @ u))
+        if distance > tolerance:
+            return None
+        params.append(t)
+    slack = tolerance * (last - first) / max(base.length, tolerance)
+    low, high = sorted((params[0], params[2]))
+    if low > last + slack or high < first - slack:
+        return None
+    low, high = min(low, first), max(high, last)
+    try:
+        return basis.trimmed(low, high)
+    except kernel.KernelError:
+        return None
 
 
 def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
@@ -487,9 +511,11 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
                 return False
         return True
     outer_curve = _curve_of(outer.wrapped)
+    if inner.is_closed and not outer.is_closed:
+        return False
     return all(_on_curve(_xyz(p), outer_curve, tolerance) for p in points) and all(
-        _on_curve(_xyz(inner.position_at(i / 16)), outer_curve, tolerance)
-        for i in range(1, 16, 2)
+        _on_curve(_xyz(inner.position_at(i / 128)), outer_curve, tolerance)
+        for i in range(1, 128, 2)
     )
 
 
@@ -583,6 +609,83 @@ def _ellipse_arc(edge: Edge, found: Any) -> kernel.Curve | None:
     return whole.trimmed(t0, t0 + (t1 - t0) % period)
 
 
+def _fitted_conic(edge: Edge, tolerance: float) -> kernel.Curve | None:
+    """The arc of a circle or an ellipse an edge lies on, found by fitting a
+    conic to points along it, if every point of each lies within
+    ``tolerance`` of the other"""
+    count = 40
+    points = np.array([_xyz(edge.position_at(i / count)) for i in range(count + 1)])
+    centroid = points.mean(axis=0)
+    _u, sizes, axes = np.linalg.svd(points - centroid)
+    scale = float(sizes[0]) / np.sqrt(len(points))
+    if scale <= 0 or sizes[1] <= 1e-9 * sizes[0]:
+        return None  # a point or a line
+    normal = axes[2]
+    if np.max(np.abs((points - centroid) @ normal)) > tolerance:
+        return None  # not flat
+    flat = (points - centroid) @ axes[:2].T / scale
+    x, y = flat[:, 0], flat[:, 1]
+    design = np.column_stack([x * x, x * y, y * y, x, y, np.ones_like(x)])
+    a, b, c, d, e, f = np.linalg.svd(design)[2][-1]
+    if b * b - 4 * a * c >= 0:
+        return None  # a parabola or a hyperbola
+    x0, y0 = np.linalg.solve([[2 * a, b], [b, 2 * c]], [-d, -e])
+    constant = a * x0 * x0 + b * x0 * y0 + c * y0 * y0 + d * x0 + e * y0 + f
+    values, vectors = np.linalg.eigh(np.array([[a, b / 2], [b / 2, c]]))
+    if constant == 0 or np.any(-constant / values <= 0):
+        return None
+    radii = np.sqrt(-constant / values) * scale  # eigh sorts: major radius first
+    center = centroid + scale * (x0 * axes[0] + y0 * axes[1])
+    major_dir = vectors[0, 0] * axes[0] + vectors[1, 0] * axes[1]
+    edge_curve = _curve_of(edge.wrapped)
+
+    def fits(curve: kernel.Curve) -> bool:
+        """Is every point of each close to the other"""
+        if any(curve.closest_point(tuple(p))[2] > tolerance for p in points):
+            return False
+        return all(
+            edge_curve.closest_point(
+                curve.point_at(_param_at_fraction(curve, i / count))
+            )[2]
+            <= tolerance
+            for i in range(count + 1)
+        )
+
+    candidates: list[Callable[[], kernel.Curve | None]] = []
+    start, middle, end = (edge.position_at(u) for u in (0, 0.5, 1))
+    if edge.is_closed:
+        origin = Vector(*center)
+        turn = (start - origin).cross(edge.position_at(0.25) - origin).normalized()
+        candidates.append(
+            lambda: kernel.Curve.circle(
+                _xyz(origin),
+                _xyz(turn),
+                _xyz((start - origin).normalized()),
+                (start - origin).length,
+            )
+        )
+    else:
+        candidates.append(
+            lambda: kernel.Curve.arc_through(_xyz(start), _xyz(middle), _xyz(end))
+        )
+    recognised = SimpleNamespace(
+        origin=tuple(center),
+        axis=tuple(normal),
+        x_axis=tuple(major_dir),
+        radius=float(radii[0]),
+        minor_radius=float(radii[1]),
+    )
+    candidates.append(lambda: _ellipse_arc(edge, recognised))
+    for candidate in candidates:
+        try:
+            curve = candidate()
+            if curve is not None and fits(curve):
+                return curve
+        except kernel.KernelError:
+            continue
+    return None
+
+
 def _with_ends(
     curve: kernel.Curve, start: Sequence[float], end: Sequence[float]
 ) -> kernel.Curve:
@@ -658,6 +761,24 @@ def _self_crossings(
                 continue
             found.append(Vector(*point))
     return found
+
+
+def _plane_crossings(
+    curve: Any, plane: Plane
+) -> tuple[bool, list[tuple[float, tuple]], list[tuple[float, float]]]:
+    """Where a curve meets a plane: whether it lies in it, the isolated
+    crossings as (curve parameter, point) and the parameter stretches in it"""
+    origin, x_dir, y_dir = plane.origin, plane.x_dir, plane.y_dir
+    lies_in, found, stretches = curve.plane_intersections(
+        _xyz(origin), _xyz(x_dir), _xyz(y_dir)
+    )
+    crossings = []
+    for x, y in found:
+        # the kernel gives crossings in the plane's own coordinates
+        point = origin + x_dir * x + y_dir * y
+        _closest, t, _distance = curve.closest_point(_xyz(point))
+        crossings.append((t, _xyz(point)))
+    return lies_in, crossings, stretches
 
 
 def _axis_edge(axis: Axis, reach: Shape) -> Edge:
@@ -941,7 +1062,11 @@ class Mixin1D(Shape[TOPODS]):
             raise TypeError(
                 f"{name} must be a float or VectorLike, not {value!r}"
             ) from exc
-        return edge_wire.param_at_point(point)
+        param = edge_wire.param_at_point(point)
+        if edge_wire.is_closed and min(param, 1.0 - param) < 1e-9:
+            # The seam of a closed edge or wire is both its start and its end
+            return 1.0 if name == "end" else 0.0
+        return param
 
     # ---- Instance Methods ----
 
@@ -1192,12 +1317,15 @@ class Mixin1D(Shape[TOPODS]):
         kappas = []
         tangents, curvatures = [], []
         for u in u_values:
-            tangent = self.derivative_at(u, 1)
-            curvature = self.derivative_at(u, 2)
+            tangent = self.tangent_at(u)
+            # the kernel's own curvature, exact across the knots of a spline
+            edge, parameter, _forward = _ev.locate(self.wrapped, float(u), False)
+            curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
+            curvature = Vector(*curve.curvature_at(parameter))
             tangents.append(tangent)
             curvatures.append(curvature)
             cross = tangent.cross(curvature)
-            kappa = cross.length / (tangent.length**3 + TOLERANCE)
+            kappa = curvature.length
             # signed for XY:
             sign = 1.0 if cross.Z >= 0 else -1.0
             kappas.append(sign * kappa)
@@ -1254,7 +1382,7 @@ class Mixin1D(Shape[TOPODS]):
                 point_on_curve = Vector(position)
             except Exception as exc:
                 raise ValueError("position must be a float or a point") from exc
-            where = _ev.fraction_at_point(self.wrapped, tuple(point_on_curve))
+            where = self.param_at_point(point_on_curve)
             by_length = False
         found = _ev.derivative(self.wrapped, where, by_length, order)
         if not np.any(found):
@@ -1304,22 +1432,15 @@ class Mixin1D(Shape[TOPODS]):
             )
 
         if isinstance(other, Plane):
-            origin, x_dir, y_dir = (
-                _xyz(other.origin),
-                _xyz(other.x_dir),
-                _xyz(other.y_dir),
-            )
             for curve in _oriented_curves(self.wrapped):
-                lies_in, crossings, stretches = curve.plane_intersections(
-                    origin, x_dir, y_dir
-                )
+                lies_in, crossings, stretches = _plane_crossings(curve, other)
                 if lies_in:
                     results.append(Edge(curve))
                     continue
                 for low, high in stretches:
                     results.append(Edge(curve.trimmed(min(low, high), max(low, high))))
-                for t, *_rest in crossings:
-                    results.append(Vertex(*curve.point_at(t)))
+                for _t, point in crossings:
+                    results.append(Vertex(*point))
 
         # 1D + 1D: the stretches they share and the points where they cross
         elif isinstance(other, (Edge, Wire)):
@@ -1373,10 +1494,8 @@ class Mixin1D(Shape[TOPODS]):
         tops: list[kernel.Curve] = []
         bottoms: list[kernel.Curve] = []
         for curve in _oriented_curves(self.wrapped):
-            _lies_in, crossings, _stretches = curve.plane_intersections(
-                _xyz(origin), _xyz(plane.x_dir), _xyz(plane.y_dir)
-            )
-            for piece in _split_curve(curve, [t for t, *_rest in crossings]):
+            _lies_in, crossings, _stretches = _plane_crossings(curve, plane)
+            for piece in _split_curve(curve, [t for t, _point in crossings]):
                 low, high = piece.interval
                 middle = Vector(*piece.point_at((low + high) / 2))
                 (tops if (middle - origin).dot(normal) >= 0 else bottoms).append(piece)
@@ -1439,6 +1558,12 @@ class Mixin1D(Shape[TOPODS]):
             Location: A Location object representing local coordinate system
                 at the specified distance.
         """
+        if (
+            frame_method == FrameMethod.CONTINUOUS
+            and isinstance(self, Wire)
+            and x_dir is None
+        ):
+            return self._continuous_location(distance, position_mode)
         by_length = position_mode == PositionMode.LENGTH
         origin = _ev.position(self.wrapped, distance, by_length)
         tangent = _ev.derivative(self.wrapped, distance, by_length, 1)
@@ -1451,6 +1576,20 @@ class Mixin1D(Shape[TOPODS]):
                     f"x_dir must be perpendicular to shape's tangent "
                     f"{tuple(Vector(*tangent))}."
                 )
+        elif frame_method == FrameMethod.CORRECTED:
+            if len(_ev.segments(self.wrapped)) > 1:
+                # worked out on the edge of the wire the location is on
+                edge_value, parameter, forward = _ev.locate(
+                    self.wrapped, distance, by_length
+                )
+                piece = Edge(edge_value)
+                along = _ev._length_to(edge_value, parameter)
+                if not forward:
+                    piece = piece.reversed(reconstruct=True)
+                    along = _ev.edge_length(edge_value) - along
+                x_axis = piece._corrected_normal(along, True, tangent)
+            else:
+                x_axis = self._corrected_normal(distance, by_length, tangent)
         else:
             x_axis = _frame_normal(self.wrapped, distance, by_length, tangent)
         return Plane(
@@ -1458,6 +1597,59 @@ class Mixin1D(Shape[TOPODS]):
             x_dir=None if x_axis is None else Vector(*x_axis),
             z_dir=Vector(*tangent),
         ).location
+
+    def _corrected_normal(
+        self, distance: float, by_length: bool, tangent: np.ndarray
+    ) -> np.ndarray:
+        """The x direction of the corrected (rotation minimizing) frame
+
+        The frame starts as the Frenet frame where the shape starts curved,
+        else with its x direction square to the plane the shape lies in, and
+        is carried along by double reflection, so it neither twists about
+        the tangent nor flips where the curvature vanishes or a wire turns a
+        corner.
+        """
+        total = self.length
+        target = distance if by_length else distance * total
+        target = min(max(target, 0.0), total)
+
+        def frame_at(at: float) -> tuple[np.ndarray, np.ndarray]:
+            point = np.asarray(_ev.position(self.wrapped, at, True), dtype=float)
+            direction = np.asarray(_ev.derivative(self.wrapped, at, True, 1), dtype=float)
+            return point, direction / np.linalg.norm(direction)
+
+        point, along = frame_at(0.0)
+        normal = _frame_normal(self.wrapped, 0.0, True, along)
+        if normal is None:
+            plane = self.common_plane()
+            if plane is not None and abs(plane.z_dir.dot(Vector(*along))) < 1e-9:
+                axis = plane.z_dir
+                for reference in (Vector(0, 0, 1), Vector(0, -1, 0), Vector(1, 0, 0)):
+                    if abs(axis.dot(reference)) > TOLERANCE:
+                        axis = axis if axis.dot(reference) > 0 else -axis
+                        break
+                normal = np.asarray(tuple(axis), dtype=float)
+            else:
+                normal = np.asarray(
+                    tuple(Plane((0, 0, 0), z_dir=Vector(*along)).x_dir), dtype=float
+                )
+        steps = max(1, int(np.ceil(256 * target / total))) if total > 0 else 1
+        for i in range(1, steps + 1):
+            next_point, next_along = frame_at(target * i / steps)
+            v1 = next_point - point
+            c1 = float(v1 @ v1)
+            if c1 > 1e-24:
+                normal = normal - (2 / c1) * (v1 @ normal) * v1
+                reflected = along - (2 / c1) * (v1 @ along) * v1
+            else:
+                reflected = along
+            v2 = next_along - reflected
+            c2 = float(v2 @ v2)
+            if c2 > 1e-24:
+                normal = normal - (2 / c2) * (v2 @ normal) * v2
+            point, along = next_point, next_along
+        normal = normal - float(normal @ tangent) * tangent
+        return normal / np.linalg.norm(normal)
 
     def locations(
         self,
@@ -1527,6 +1719,49 @@ class Mixin1D(Shape[TOPODS]):
             raise ValueError("Normal not defined")
         return Vector(*normal)
 
+    def to_splines(
+        self, degree: int = 3, tolerance: float = 1e-3, nurbs: bool = False
+    ) -> Self:
+        """to_splines
+
+        A copy of this edge or wire with every curve a B-spline: converted
+        exactly where it can be, else approximated.
+
+        Args:
+            degree (int, optional): Maximum degree of an approximation.
+                Defaults to 3.
+            tolerance (float, optional): Approximation tolerance. Defaults to 1e-3.
+            nurbs (bool, optional): Allow rational splines, which describe
+                conics exactly. Defaults to False.
+
+        Returns:
+            Self: the shape with B-spline curves
+        """
+        if self.is_empty:
+            raise ValueError("Cannot approximate an empty shape")
+
+        def as_spline(curve: kernel.Curve) -> kernel.Curve:
+            converted = curve.to_nurbs()
+            if nurbs or converted.curve_type(TOLERANCE).stored == "bspline":
+                return converted
+            count = min(2000, max(32, int(curve.length() / max(tolerance, 1e-12) ** 0.5)))
+            points = [
+                curve.point_at(_param_at_fraction(curve, i / count))
+                for i in range(count + 1)
+            ]
+            fitted, _bound = kernel.sc.Curve.approximate(
+                points, tolerance, min(degree, len(points) - 1)
+            )
+            return fitted
+
+        if isinstance(self.wrapped, (kernel.Curve, kernel.EdgeView)):
+            value = as_spline(_curve_of(self.wrapped))
+        else:
+            value = _wire_value(
+                [as_spline(c) for c in _oriented_curves(self.wrapped)], True
+            )
+        return self._copied(lambda _: value, keep_history=False)
+
     def offset_2d(
         self,
         distance: float,
@@ -1595,10 +1830,15 @@ class Mixin1D(Shape[TOPODS]):
         # but not which way its normal points, and a straight one doesn't fix
         # the plane either, so both are settled by the location the edge/wire
         # carries from the plane it was made on, or failing that by Plane.XY.
+        # Free curves carry no location, so failing that the normal is the
+        # one of Plane.XY, Plane.XZ or Plane.YZ the edge/wire lies in, or
+        # that the plane's normal leans most towards
         references = [
             self.location.z_axis.direction,
             line_edges[0].location.z_axis.direction,
             Vector(0, 0, 1),
+            Vector(0, -1, 0),
+            Vector(1, 0, 0),
         ]
         normal: Vector | None = None
         if plane is not None:
@@ -1616,6 +1856,12 @@ class Mixin1D(Shape[TOPODS]):
                     if abs(normal.dot(reference)) > 1 - TOLERANCE:
                         normal = reference
                         break
+                else:
+                    for reference in references[2:]:
+                        if abs(normal.dot(reference)) > TOLERANCE:
+                            if normal.dot(reference) < 0:
+                                normal = -normal
+                            break
         if normal is None:
             raise RuntimeError(
                 "2D offset failed: the edge/wire is not planar, or its plane "
@@ -1631,6 +1877,8 @@ class Mixin1D(Shape[TOPODS]):
                 found = wire_value.offset_2d(
                     amount, side_name, corner, normal=_xyz(normal)
                 )
+            except kernel.sc.EmptyResultError:
+                found = []  # the offset collapses away on this side
             except kernel.KernelError as exc:
                 raise RuntimeError(
                     f"2D offset failed with distance {distance}"
@@ -1639,7 +1887,16 @@ class Mixin1D(Shape[TOPODS]):
 
         if line.is_closed:
             if side == Side.BOTH:
-                side_name = "outside" if distance >= 0 else "inside"
+                # outside is to the right of a wire running anticlockwise
+                # about the normal
+                ring = [line.position_at(i / 64) for i in range(64)]
+                turning = sum(
+                    (a.cross(b) for a, b in zip(ring, ring[1:] + ring[:1])),
+                    Vector(),
+                ).dot(normal)
+                outward = "right" if turning > 0 else "left"
+                inward = "left" if turning > 0 else "right"
+                side_name = outward if distance >= 0 else inward
             else:
                 side_name = "left" if side == Side.LEFT else "right"
             found = offsets(side_name, abs(distance))
@@ -2259,14 +2516,14 @@ class Edge(Mixin1D[Any]):
         tangencies: list[tuple[Edge, Tangency] | Edge | Vector] = []
         for tangency_arg in tangency_args:
             if isinstance(tangency_arg, Axis):
-                tangencies.append(Edge(tangency_arg))
+                tangencies.append(tangency_arg)  # an infinite line
                 continue
             if isinstance(tangency_arg, Edge):
                 tangencies.append(tangency_arg)
                 continue
             if isinstance(tangency_arg, tuple):
                 if isinstance(tangency_arg[0], Axis):
-                    tangencies.append((Edge(tangency_arg[0]), tangency_arg[1]))
+                    tangencies.append(tangency_arg)
                     continue
                 if isinstance(tangency_arg[0], Edge):
                     tangencies.append(tangency_arg)
@@ -2297,8 +2554,6 @@ class Edge(Mixin1D[Any]):
         if radius is not None and radius <= 0:
             raise ValueError("radius must be > 0.0")
 
-        if center_on is not None and isinstance(center_on, Axis):
-            center_on = Edge(center_on)
 
         # --- decide problem kind ---
         if (
@@ -2448,10 +2703,7 @@ class Edge(Mixin1D[Any]):
         tangencies: list[tuple[Edge, Tangency] | Axis | Edge | Vector] = []
         for i, tangency_arg in enumerate(tangency_args):
             if isinstance(tangency_arg, Axis):
-                if i == 1 and is_ref:
-                    tangencies.append(tangency_arg)
-                else:
-                    tangencies.append(Edge(tangency_arg))
+                tangencies.append(tangency_arg)  # an infinite line
                 continue
             if isinstance(tangency_arg, Edge):
                 tangencies.append(tangency_arg)
@@ -2491,12 +2743,10 @@ class Edge(Mixin1D[Any]):
             )
 
         assert not isinstance(
-            tangencies[0], (Axis, Vector)
-        ), "Internal error - 1st tangency can't be an Axis | Vector"
-        assert not isinstance(
-            tangencies[1], Axis
-        ), "Internal error - 2nd tangency can't be an Axis"
+            tangencies[0], Vector
+        ), "Internal error - 1st tangency can't be a Vector"
 
+        # an Axis is a line, which no other line touches
         return _make_2tan_lines(tangencies[0], tangencies[1], edge_factory=cls)
 
     @classmethod
@@ -3433,6 +3683,8 @@ class Edge(Mixin1D[Any]):
             float: Normalized arc-length fraction or native OCCT curve parameter for
             the point's closest location on the edge.
         """
+        if self.is_empty:
+            raise ValueError("Can't find param on empty edge")
         edge, parameter, distance = _ev.closest(self.wrapped, tuple(Vector(point)))
         if distance > TOLERANCE * 10:
             raise ValueError(f"point ({point}) is {distance} from edge")
@@ -3554,6 +3806,8 @@ class Edge(Mixin1D[Any]):
                 curve = kernel.Curve.arc_through(_xyz(start), _xyz(middle), _xyz(end))
         elif found.kind == "ellipse" and found.origin is not None:
             curve = _ellipse_arc(self, found)
+        else:
+            curve = _fitted_conic(self, tolerance)
         if curve is None:
             return self
         return self._copied(lambda _: curve, keep_history=False)
@@ -4236,12 +4490,16 @@ class Wire(Mixin1D[Any]):
                 raise ValueError(f"Unable to chamfer the wire: {exc}") from exc
         return Wire(result)
 
-    def _corners(self, vertices: Iterable[Vertex]) -> tuple[Any, list[int]]:
+    def _corners(
+        self, vertices: Iterable[Vertex], operation: str = "chamfer"
+    ) -> tuple[Any, list[int]]:
         """This wire as the binding's wire, and the indices of its corners at
-        ``vertices``; the ends of an open wire are not corners
+        ``vertices``; the ends of an open wire are not corners, and are passed
+        over by a chamfer but refused by a fillet
 
         Raises:
             ValueError: a vertex is not on the wire
+            ValueError: a fillet at an end of an open wire
         """
         wire_value = _wire_value(_oriented_curves(self.wrapped), sequenced=True)
         if not isinstance(wire_value, kernel.sc.Wire):
@@ -4256,8 +4514,10 @@ class Wire(Mixin1D[Any]):
             distances = [(p - target).length for p in points]
             index = int(np.argmin(distances))
             if distances[index] > TOLERANCE:
-                raise ValueError(f"Could not find vertex on wire: {vertex}")
+                raise ValueError(f"Could not find {operation} vertex on wire: {vertex}")
             if not closed and index in (0, len(points) - 1):
+                if operation == "fillet":
+                    raise ValueError(f"Vertex must connect exactly two edges: {vertex}")
                 continue
             if index not in corners:
                 corners.append(index)
@@ -4306,7 +4566,22 @@ class Wire(Mixin1D[Any]):
         wire_pln = self.common_plane()
         if wire_pln is None:
             raise ValueError(f"Wire is not planar {self}")
-        wire_value, corners = self._corners(vertices)
+        vertices = list(vertices)
+        wire_value, corners = self._corners(vertices, "fillet")
+        # a corner where the wire runs straight on has nothing to round
+        curves = list(wire_value.curves)
+        count = len(curves)
+        corners = [
+            i
+            for i in corners
+            if np.linalg.norm(
+                np.cross(
+                    curves[(i - 1) % count].tangent_at(curves[(i - 1) % count].interval[1]),
+                    curves[i % count].tangent_at(curves[i % count].interval[0]),
+                )
+            )
+            > 1e-9
+        ]
         if not corners:
             return self
         try:
@@ -4314,7 +4589,14 @@ class Wire(Mixin1D[Any]):
                 radius, corners, normal=_xyz(wire_pln.z_dir)
             )
         except kernel.KernelError as exc:
-            raise ValueError(f"Unable to fillet the wire: {exc}") from exc
+            points = wire_value.vertices()
+            named = ", ".join(
+                str(next(v for v in vertices if (Vector(v) - Vector(*points[i])).length <= TOLERANCE))
+                for i in corners
+            )
+            raise ValueError(
+                f"Fillet algorithm failed for {named} with radius {radius}: {exc}"
+            ) from exc
         return Wire(result)
 
     def fix_degenerate_edges(self, precision: float) -> Wire:
@@ -4491,8 +4773,24 @@ class Wire(Mixin1D[Any]):
             the projected point.
         """
         if self.is_empty:
-            raise ValueError("Can't find param on empty wire")
-        fraction = _ev.fraction_at_point(self.wrapped, tuple(Vector(point)))
+            raise ValueError("Can't find point on empty wire")
+        target = _xyz(Vector(point))
+        curves = _oriented_curves(self.wrapped)
+        nearest = [curve.closest_point(target) for curve in curves]
+        index = min(range(len(curves)), key=lambda i: nearest[i][2])
+        separation = nearest[index][2]
+        if separation > TOLERANCE:
+            raise ValueError(f"point ({point}) is {separation} from wire")
+        curve, parameter = curves[index], nearest[index][1]
+        start, _end = curve.interval
+        along = (
+            float(curve.trimmed(start, parameter).length())
+            if parameter > start + 1e-15
+            else 0.0
+        )
+        before = sum(c.length() for c in curves[:index]) + along
+        total = sum(c.length() for c in curves)
+        fraction = before / total if total > 0 else 0.0
         return fraction if normalize else fraction * self.length
 
     def project_to_shape(
@@ -4922,9 +5220,3 @@ Shape.register_shape_constructor("Edge", Edge)
 Shape.register_shape_constructor("Wire", Wire)
 Shape.register_geometry_constructor(Axis, Edge)
 
-# Methods still written for another kernel's objects refuse with a gap
-kernel.guard_unported(
-    Edge,
-    "tangent-constructions",
-    ported=set(vars(Edge)) - {"make_constrained_arcs", "make_constrained_lines"},
-)

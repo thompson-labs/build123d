@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from itertools import product
-from math import asinh, atan2, copysign, cos, degrees, radians, sin, sqrt
+from math import asinh, atan2, copysign, cos, degrees, pi, radians, sin, sqrt, tan
 from typing import overload
 
 import numpy as np
@@ -41,7 +41,6 @@ from build123d.build_common import BaseObject, flatten_sequence
 from build123d.build_enums import (
     AngularDirection,
     ContinuityLevel,
-    GeomType,
     Keep,
     LengthMode,
     Mode,
@@ -50,7 +49,7 @@ from build123d.build_enums import (
 )
 from build123d.build_line import BuildLine
 from build123d.geometry import TOLERANCE, Axis, Location, Plane, Vector, VectorLike
-from build123d.topology import Curve, Edge, Face, Vertex, Wire
+from build123d.topology import Curve, Edge, Vertex, Wire
 from build123d.topology.shape_core import Shape, ShapeList
 
 
@@ -105,17 +104,27 @@ def _open_conic_to_limit(
         anchor = limit.position if isinstance(limit, Axis) else limit.origin
         base_extent = 10 * ((anchor - origin).length + size)
         for extent in (base_extent, 100 * base_extent):
-            stand_in: Shape
             if isinstance(limit, Axis):
-                stand_in = Edge.make_line(
-                    anchor - limit.direction * extent,
-                    anchor + limit.direction * extent,
+                trimmed = _open_conic_to_limit(
+                    make_arc,
+                    angle_range,
+                    origin,
+                    size,
+                    start_angle,
+                    Edge.make_line(
+                        anchor - limit.direction * extent,
+                        anchor + limit.direction * extent,
+                    ),
                 )
             else:
-                stand_in = Face.make_rect(2 * extent, 2 * extent, limit)
-            trimmed = _open_conic_to_limit(
-                make_arc, angle_range, origin, size, start_angle, stand_in
-            )
+                # The plane itself is the limit, searched over a square of it
+                corners = [
+                    anchor + limit.x_dir * (sx * extent) + limit.y_dir * (sy * extent)
+                    for sx, sy in product((-1, 1), (-1, 1))
+                ]
+                trimmed = _arc_to_limit(
+                    make_arc, angle_range, origin, size, start_angle, limit, corners
+                )
             if trimmed is not None:
                 return trimmed
         return None
@@ -130,7 +139,22 @@ def _open_conic_to_limit(
         ]
     else:
         limit_points = [limit.position if isinstance(limit, Location) else limit]
+    return _arc_to_limit(
+        make_arc, angle_range, origin, size, start_angle, limit, limit_points
+    )
 
+
+def _arc_to_limit(
+    make_arc: Callable[[float, float], Edge],
+    angle_range: Callable[[float], tuple[float, float]],
+    origin: Vector,
+    size: float,
+    start_angle: float,
+    limit: Shape | Location | Plane | Vector,
+    limit_points: list[Vector],
+) -> Edge | None:
+    """The shorter of the arcs from the start each way to a limit whose
+    relevant part lies within limit_points, see _open_conic_to_limit"""
     # No part of the limit is further than this from the origin of the curve
     reach = max((point - origin).length for point in limit_points) + size
     low_angle, high_angle = angle_range(reach)
@@ -143,8 +167,12 @@ def _open_conic_to_limit(
         candidates.append(make_arc(start_angle, low_angle).reversed(reconstruct=True))
 
     trimmed_arcs = [arc.trim_to_other(limit) for arc in candidates]
-    reaching = ShapeList(arc for arc in trimmed_arcs if arc)
-    return reaching.sort_by(Edge.length)[0] if reaching else None
+    reaching = [arc for arc in trimmed_arcs if arc]
+    if not reaching:
+        return None
+    # Arcs of equal length (a symmetric limit) keep the increasing direction
+    shortest = min(arc.length for arc in reaching)
+    return next(arc for arc in reaching if arc.length <= shortest + TOLERANCE)
 
 
 class BaseCurveObject(Curve, BaseObject):
@@ -1654,114 +1682,51 @@ class FilletPolyline(BaseLineObject):
 
         # Create the polyline
 
-        new_edges = [
-            Edge.make_line(lines_pts[i], lines_pts[i + 1])
-            for i in range(len(lines_pts) - 1)
-        ]
-
-        if close and (new_edges[0] @ 0 - new_edges[-1] @ 1).length > 1e-5:
-            new_edges.append(Edge.make_line(new_edges[-1] @ 1, new_edges[0] @ 0))
-
-        wire_of_lines = Wire(new_edges)
-
-        # Create a list of vertices from wire_of_lines in the same order as
-        # the original points so the resulting fillet edges are ordered
-        ordered_vertices: list[Vertex] = []
-
-        for pnts in lines_pts:
-            distance = {
-                v: (Vector(pnts) - Vector(*v)).length for v in wire_of_lines.vertices()
-            }
-            ordered_vertices.append(sorted(distance.items(), key=lambda x: x[1])[0][0])
-
-        # Fillet the corners
-        # Create a map of vertices to edges containing that vertex
-        vertex_to_edges = {
-            v: [e for e in wire_of_lines.edges() if v in e.vertices()]
-            for v in ordered_vertices
-        }
-
-        # For each corner vertex create a new fillet Edge (or keep as vertex if radius is 0)
-        fillets: list[None | Edge] = []
-
-        for i, (vertex, edges) in enumerate(vertex_to_edges.items()):
-            if len(edges) != 2:
-                continue
+        # Round each corner in the plane of its two lines, a polyline need not
+        # be flat. The ends of an open polyline are not corners.
+        points_v = [Vector(p) for p in lines_pts]
+        count = len(points_v)
+        corners = range(count) if close else range(1, count - 1)
+        rounds: dict[int, tuple[Vector, Vector, Edge]] = {}
+        for i in corners:
             current_radius = radius_list[i - int(not close)]
-
             if current_radius == 0:
-                # For 0 radius, store the vertex as a marker for a sharp corner
-                fillets.append(None)
-
-            else:
-                other_vertices = dict.fromkeys(
-                    ve for e in edges for ve in e.vertices() if ve != vertex
+                continue  # a sharp corner
+            corner = points_v[i]
+            back = (points_v[i - 1] - corner).normalized()
+            ahead = (points_v[(i + 1) % count] - corner).normalized()
+            angle = back.get_angle(ahead) * pi / 180
+            if angle >= pi - 1e-9:
+                continue  # straight on: nothing to round
+            reach = current_radius / tan(angle / 2)
+            if reach > min(
+                (points_v[i - 1] - corner).length,
+                (points_v[(i + 1) % count] - corner).length,
+            ):
+                raise ValueError(
+                    f"radius {current_radius} is too large for the corner at {corner}"
                 )
-                third_edge = Edge.make_line(*other_vertices)
-                fillet_face = Face(Wire(edges + [third_edge])).fillet_2d(
-                    current_radius, [vertex]
-                )
-                fillets.append(fillet_face.edges().filter_by(GeomType.CIRCLE)[0])
+            bisector = (back + ahead).normalized()
+            center = corner + bisector * (current_radius / sin(angle / 2))
+            start, end = corner + back * reach, corner + ahead * reach
+            rounds[i] = (
+                start,
+                end,
+                Edge.make_three_point_arc(
+                    start, center - bisector * current_radius, end
+                ),
+            )
 
-        # Create the Edges that join the fillets
-        if close:
-            interior_edges = []
-
-            for i in range(len(fillets)):  # pylint: disable=consider-using-enumerate
-                prev_fillet = fillets[i - 1]
-                curr_fillet = fillets[i]
-                prev_idx = i - 1
-                curr_idx = i
-                # Determine start and end points
-                if prev_fillet is None:
-                    start_pt: Vertex | Vector = ordered_vertices[prev_idx]
-                else:
-                    start_pt = prev_fillet @ 1
-
-                if curr_fillet is None:
-                    end_pt: Vertex | Vector = ordered_vertices[curr_idx]
-                else:
-                    end_pt = curr_fillet @ 0
-                interior_edges.append(Edge.make_line(start_pt, end_pt))
-
-            end_edges = []
-
-        else:
-            interior_edges = []
-            for i in range(len(fillets) - 1):
-                next_fillet = fillets[i + 1]
-                curr_fillet = fillets[i]
-                curr_idx = i
-                next_idx = i + 1
-                # Determine start and end points
-                if curr_fillet is None:
-                    start_pt = ordered_vertices[
-                        curr_idx + 1
-                    ]  # +1 because first vertex has no fillet
-                else:
-                    start_pt = curr_fillet @ 1
-
-                if next_fillet is None:
-                    end_pt = ordered_vertices[next_idx + 1]
-                else:
-                    end_pt = next_fillet @ 0
-                interior_edges.append(Edge.make_line(start_pt, end_pt))
-
-            # Handle end edges
-            if fillets[0] is None:
-                start_edge = Edge.make_line(wire_of_lines @ 0, ordered_vertices[1])
-            else:
-                start_edge = Edge.make_line(wire_of_lines @ 0, fillets[0] @ 0)
-
-            if fillets[-1] is None:
-                end_edge = Edge.make_line(ordered_vertices[-2], wire_of_lines @ 1)
-            else:
-                end_edge = Edge.make_line(fillets[-1] @ 1, wire_of_lines @ 1)
-            end_edges = [start_edge, end_edge]
-
-        # Filter out None values from fillets (these are 0-radius corners)
-        actual_fillets = [f for f in fillets if f is not None]
-        new_wire = Wire(end_edges + interior_edges + actual_fillets)
+        new_edges = []
+        for i in range(count if close else count - 1):
+            following = (i + 1) % count
+            line_start = rounds[i][1] if i in rounds else points_v[i]
+            line_end = rounds[following][0] if following in rounds else points_v[following]
+            if (line_end - line_start).length > TOLERANCE:
+                new_edges.append(Edge.make_line(line_start, line_end))
+            if following in rounds:
+                new_edges.append(rounds[following][2])
+        new_wire = Wire(new_edges)
 
         super().__init__(new_wire, mode=mode)
 
