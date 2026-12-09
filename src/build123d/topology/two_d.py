@@ -115,17 +115,12 @@ from .shape_core import (
     SkipClean,
     _mass_properties,
 )
-from .silhouette import (
-    Viewer,
-    _project_profile_by_extrusion,
-    visible_regions,
-)
-from .uv_write import UVFrame
 from .zero_d import Vertex
 
 if TYPE_CHECKING:  # pragma: no cover
     from .composite import Compound, Curve  # pylint: disable=R0801
     from .three_d import Solid  # pylint: disable=R0801
+    from .uv_write import UVFrame  # pylint: disable=R0801
 
 
 class Mixin2D(ABC, Shape[TOPODS]):
@@ -2320,7 +2315,7 @@ class Face(Mixin2D[Any]):
         if self.is_planar is None:
             raise gap("offset-2d", "offsetting a curved face within its surface")
         if amount == 0:
-            return ShapeList([copy.deepcopy(self)])
+            return ShapeList([self])
         return ShapeList(
             Face(face)
             for face in _sheets.offset_planar_face(self.wrapped, amount, kind.name)
@@ -2426,27 +2421,9 @@ class Face(Mixin2D[Any]):
         Returns:
             ShapeList[Face]: Face(s) projected on target object ordered by distance
         """
+        if isinstance(target_object, Vertex):
+            raise TypeError("projection to a vertex is not supported")
         raise gap("projection", "projecting a face onto a shape")
-        # pylint: disable=unreachable
-        if hit == Hit.VISIBLE:
-            return ShapeList(visible_regions(self, target_object, direction))
-        regions = _project_profile_by_extrusion(self, target_object, direction)
-        if callable(hit):
-            faces = ShapeList(face for region in regions for face in region.faces())
-            return ShapeList(hit(faces.sort_by(Axis(self.center(), direction))))
-        if hit == Hit.NEAREST:
-            regions = regions[:1]
-        elif hit == Hit.FARTHEST:
-            regions = regions[-1:]
-        projected_shapes: ShapeList[Face | Shell] = ShapeList()
-        for region in regions:
-            if len(region.faces()) == 1:
-                region_face = region.face()
-                if region_face is not None:
-                    projected_shapes.append(region_face)
-            else:
-                projected_shapes.append(region)
-        return projected_shapes
 
     def without_holes(self) -> Face:
         """without_holes
@@ -2496,13 +2473,10 @@ class Face(Mixin2D[Any]):
         Returns:
             ShapeList[Edge]: the silhouette edges, empty if the face has none
         """
-        if direction is not None and eye is None:
-            viewer = Viewer.along(direction)
-        elif eye is not None and direction is None:
-            viewer = Viewer.at(eye)
-        else:
+        if (direction is None) == (eye is None):
             raise ValueError("one of direction or eye must be given")
-        del viewer  # validated; the kernel's silhouettes are not ported yet
+        if direction is not None and Vector(direction).length == 0:
+            raise ValueError("the viewing direction can't be zero")
         raise gap("silhouette", "the silhouette edges of a face")
 
     def uv_frame(self, location: Location, tolerance: float = 1e-4) -> UVFrame:

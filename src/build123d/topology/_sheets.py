@@ -701,8 +701,8 @@ def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
     Args:
         face: a planar face value
         amount: how far the boundary moves, outwards for a positive amount
-        kind: the name of the corner ``Kind``: ARC or TANGENT rounds the
-            corners, INTERSECTION extends the sides to meet
+        kind: the name of the corner ``Kind``: ARC rounds the
+            corners, INTERSECTION and TANGENT extend the sides to meet
 
     Raises:
         RuntimeError: the kernel could not offset the face
@@ -712,7 +712,7 @@ def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
     # the loops run with the face's material on their left
     side = "right" if amount > 0 else "left"
     try:
-        body = sc.offset_profile(loops, abs(amount), side, kind != "INTERSECTION")
+        body = sc.offset_profile(loops, abs(amount), side, kind == "ARC")
         body = sc.merge_faces(body)
     except KernelGapError:
         raise
