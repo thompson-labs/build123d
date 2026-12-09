@@ -116,9 +116,7 @@ def mesh_bodies(
     bodies = list(bodies)
     if not bodies:
         return []
-    meshed = sc.mesh_many(
-        bodies, tolerance, angular_tolerance, uvs=uvs, welded=welded
-    )
+    meshed = sc.mesh_many(bodies, tolerance, angular_tolerance, uvs=uvs, welded=welded)
     return [_to_arrays(body, buffers) for body, buffers in zip(bodies, meshed)]
 
 

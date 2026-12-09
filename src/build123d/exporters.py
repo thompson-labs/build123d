@@ -174,13 +174,19 @@ def _screen_edges(
                 _, centre, radius, start, sweep = segment
                 c = point(centre)
                 normal = (0.0, 0.0, 1.0 if sweep > 0 else -1.0)
-                begin = (c[0] + radius * math.cos(start), c[1] + radius * math.sin(start))
+                begin = (
+                    c[0] + radius * math.cos(start),
+                    c[1] + radius * math.sin(start),
+                )
                 if abs(sweep) >= 2 * math.pi - 1e-9:
                     x_dir = (math.cos(start), math.sin(start), 0.0)
                     curve = sc.Curve.circle(c, normal, x_dir, radius)
                 else:
                     end = start + sweep
-                    finish = (c[0] + radius * math.cos(end), c[1] + radius * math.sin(end))
+                    finish = (
+                        c[0] + radius * math.cos(end),
+                        c[1] + radius * math.sin(end),
+                    )
                     curve = sc.Curve.arc_about(c, normal, (*begin, 0.0), (*finish, 0.0))
             elif kind == "cubic":
                 curve = sc.Curve.bezier([point(p) for p in segment[1:5]])
@@ -291,7 +297,7 @@ def _nurbs(curve: Any) -> tuple[int, list[float], np.ndarray, np.ndarray | None]
 def _cubic_curve(curve: Any) -> Any:
     """A curve as a polynomial spline of degree 3 or less: the curve itself
     where it is one, otherwise a close approximation"""
-    degree, knots, poles, weights = _nurbs(curve)
+    degree, knots, _poles, weights = _nurbs(curve)
     rational = weights is not None and np.ptp(weights) > 1e-12
     if degree <= 3 and not rational:
         return curve
@@ -329,13 +335,13 @@ def _bezier_pieces(
             points = inserted
             knots.insert(span + 1, knot)
     pieces = (len(points) - 1) // degree if degree > 0 else 0
-    return [np.array(points[i * degree : i * degree + degree + 1]) for i in range(pieces)]
+    return [
+        np.array(points[i * degree : i * degree + degree + 1]) for i in range(pieces)
+    ]
 
 
 def _is_clamped(degree: int, knots: list[float]) -> bool:
-    return (
-        len(set(knots[: degree + 1])) == 1 and len(set(knots[-degree - 1 :])) == 1
-    )
+    return len(set(knots[: degree + 1])) == 1 and len(set(knots[-degree - 1 :])) == 1
 
 
 def _spline_edge(edge: Edge) -> tuple[Edge, bool]:

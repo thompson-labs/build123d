@@ -62,7 +62,6 @@ from build123d.objects_part import Box, Cone, Cylinder, Sphere
 from build123d.objects_sketch import Circle, Rectangle
 from build123d.topology import Compound
 
-
 # OpenCASCADE names the colors STEP predefines; another writer may give the
 # same color by its RGB values
 PREDEFINED_COLORS = {

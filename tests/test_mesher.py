@@ -351,7 +351,9 @@ class TestHollowImport(unittest.TestCase):
         self.assertTrue(stl[0].is_valid)
         # the kernel's mesh at OCCT's relative deflection cuts 0.1% of the
         # volume off the cylinder, where OCCT's cuts 0.05%
-        self.assertAlmostEqual(test_shape.volume, stl[0].volume, delta=1.5e-3 * test_shape.volume)
+        self.assertAlmostEqual(
+            test_shape.volume, stl[0].volume, delta=1.5e-3 * test_shape.volume
+        )
 
 
 class TestImportDegenerateTriangles(unittest.TestCase):

@@ -497,7 +497,7 @@ class Mesher:
         reader.ReadFromFile(file_name)
         self.unit = Mesher._map_3mf_to_b3d_unit[self.model.GetUnit()]
 
-        # Extract 3MF meshes and translate to OCP meshes
+        # Extract 3MF meshes and translate them to shapes
         mesh_iterator: Lib3MF.MeshObjectIterator = self.model.GetMeshObjects()
         for _i in range(mesh_iterator.Count()):
             mesh_iterator.MoveNext()

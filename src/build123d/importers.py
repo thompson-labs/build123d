@@ -225,9 +225,7 @@ def _read_stl(path: str) -> tuple[np.ndarray, np.ndarray]:
     text = data.decode("ascii", errors="replace")
     if not text.lstrip().lower().startswith("solid"):
         raise ValueError(f"Could not import {path}: not an STL file")
-    numbers = re.findall(
-        r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", text, flags=re.IGNORECASE
-    )
+    numbers = re.findall(r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", text, flags=re.IGNORECASE)
     if len(numbers) % 3:
         raise ValueError(f"Could not import {path}: a facet without three vertices")
     corners = np.array(numbers, dtype=np.float64).reshape(-1, 3, 3)
