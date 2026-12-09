@@ -165,11 +165,13 @@ class OutcomeReport:
 
     @pytest.hookimpl
     def pytest_collectreport(self, report):
-        if report.failed:  # a module that cannot be imported
+        # A module that cannot be imported, or that skips itself as a whole
+        # (pytest.importorskip at the top, e.g. for an optional dependency).
+        if report.failed or report.skipped:
             path = report.nodeid.split("::")[0]
             self.tests[report.nodeid or path] = {
                 "module": path,
-                "outcome": "collection_error",
+                "outcome": "collection_error" if report.failed else "skipped",
                 "duration": 0.0,
                 "triage": [],
                 "message": _message(report),
