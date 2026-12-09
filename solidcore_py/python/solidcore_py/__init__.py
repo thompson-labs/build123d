@@ -166,3 +166,20 @@ __all__ += [
     "ruled_surface",
     "tangent_circles",
 ]
+
+# Offsets of bodies and faces
+from ._core import (  # noqa: E402
+    draft,
+    offset_faces,
+    offset_sheet,
+    offset_solid,
+    thicken,
+)
+
+__all__ += [
+    "draft",
+    "offset_faces",
+    "offset_sheet",
+    "offset_solid",
+    "thicken",
+]

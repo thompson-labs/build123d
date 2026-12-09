@@ -29,6 +29,7 @@ mod assembly;
 mod dxf;
 mod hlr;
 mod meshing;
+mod offset;
 mod persist;
 
 /// The solidcore commit this binding is built against.
@@ -55,5 +56,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     wire::register(m)?;
     profile::register(m)?;
     tangent::register(m)?;
+    offset::register(m)?;
     Ok(())
 }
