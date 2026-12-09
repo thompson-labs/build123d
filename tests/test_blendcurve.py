@@ -69,6 +69,7 @@ def test_c0_positions_match_endpoints():
     assert bc.geom_type == GeomType.LINE
 
 
+@pytest.mark.kernel_gap("curve-type", reason="the kernel keeps no record that a B-spline was made as a Bezier")
 @pytest.mark.parametrize("continuity", [ContinuityLevel.C1, ContinuityLevel.C2])
 def test_c1_c2_tangent_matches_with_scalars(continuity):
     m1, m2 = make_edges()

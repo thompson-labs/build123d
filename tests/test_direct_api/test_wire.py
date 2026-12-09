@@ -31,6 +31,7 @@ import os
 import random
 import tempfile
 import unittest
+import pytest
 from unittest.mock import patch, MagicMock
 
 import numpy as np
@@ -46,13 +47,17 @@ from build123d.operations_generic import fillet
 from build123d.exporters3d import export_step
 from build123d.importers import import_step
 from build123d.topology import Edge, Face, Solid, Vertex, Wire
-from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-from OCP.BRepBuilderAPI import (
-    BRepBuilderAPI_EmptyWire,
-    BRepBuilderAPI_NonManifoldWire,
-)
-from OCP.gp import gp_Pnt
-from OCP.TopoDS import TopoDS
+
+try:  # tests that need these are marked occt_only
+    from OCP.BRepAdaptor import BRepAdaptor_CompCurve
+    from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_EmptyWire,
+        BRepBuilderAPI_NonManifoldWire,
+    )
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS
+except ImportError:
+    pass
 
 
 class TestWire(unittest.TestCase):
@@ -104,11 +109,13 @@ class TestWire(unittest.TestCase):
         with self.assertRaises(ValueError):
             wire.fillet_2d(0.1, wire.vertices()[1])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_bad_vertex(self):
         rect = Face.make_rect(2, 2).wire()
         with self.assertRaises(ValueError):
             rect.fillet_2d(0.2, Vertex(0, 0, 0))
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_fillet_non_plane_xy(self):
         wire_loc: Wire = (Plane.XZ * Pos(1, 2) * Rectangle(2, 2)).wire()
         f_wire_loc = wire_loc.fillet_2d(0.2, wire_loc.vertices())
@@ -146,6 +153,7 @@ class TestWire(unittest.TestCase):
         )
         self.assertAlmostEqual(square.edges().sort_by(Axis.Y)[0].length, 0.9)
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_make_convex_hull(self):
         # overlapping_edges = [
         #     Edge.make_circle(10, end_angle=60),
@@ -206,6 +214,7 @@ class TestWire(unittest.TestCase):
     #     fixed_wire = wire.fix_degenerate_edges(1e-6)
     #     self.assertEqual(len(fixed_wire.edges()), 2)
 
+    @pytest.mark.kernel_gap("spline-interpolation", reason="a spline with tangents of a given magnitude")
     def test_trim(self):
         e0 = Edge.make_line((0, 0), (1, 0))
         e1 = Edge.make_line((2, 0), (1, 0))
@@ -294,6 +303,7 @@ class TestWire(unittest.TestCase):
         with self.assertRaises(ValueError):
             w1.param_at_point((0, 0))
 
+    @pytest.mark.occt_only(reason="reverses the wire with OpenCASCADE's orientation flag")
     def test_param_at_point_native_parameter_on_multiedge_and_reversed_wires(self):
         """Check native parameters on forward and reversed multi-edge wires."""
         wire = Wire(
@@ -380,6 +390,7 @@ class TestWire(unittest.TestCase):
             wire.location_at(0.2, frame_method=FrameMethod.CORRECTED, x_dir=(0, 0, 1)),
         )
 
+    @pytest.mark.occt_only(reason="reverses the wire with OpenCASCADE's orientation flag")
     def test_location_at_reversed_wire(self):
         """location_at agrees with position_at on a reversed wire"""
         wire = Wire(
@@ -488,6 +499,7 @@ class TestWire(unittest.TestCase):
         assert not any(wire.is_forward for wire in wires.values())
         return wires
 
+    @pytest.mark.occt_only(reason="reverses the wire with OpenCASCADE's orientation flag")
     def test_param_at_point_reversed_wire(self):
         # Issue #1149: the parameter of a point is the one position_at takes
         for name, wire in self._reversed_wires().items():
@@ -501,6 +513,7 @@ class TestWire(unittest.TestCase):
             mirrored @ mirrored.param_at_point((1, 0, 0)), (1, 0, 0), 5
         )
 
+    @pytest.mark.occt_only(reason="reverses the wire with OpenCASCADE's orientation flag")
     def test_sort_by_reversed_wire(self):
         for name, wire in self._reversed_wires().items():
             with self.subTest(wire=name):
@@ -508,6 +521,7 @@ class TestWire(unittest.TestCase):
                 self.assertLess(sorted_edges[0].distance_to(wire @ 0.01), 1e-5)
                 self.assertLess(sorted_edges[-1].distance_to(wire @ 0.99), 1e-5)
 
+    @pytest.mark.occt_only(reason="reverses the wire with OpenCASCADE's orientation flag")
     def test_trim_reversed_wire(self):
         for name, wire in self._reversed_wires().items():
             for by_point in (False, True):
@@ -518,6 +532,7 @@ class TestWire(unittest.TestCase):
                     self.assertAlmostEqual(trimmed @ 0, start, 5)
                     self.assertAlmostEqual(trimmed @ 1, end, 5)
 
+    @pytest.mark.occt_only(reason="reverses the wire with OpenCASCADE's orientation flag")
     def test_order_edges_reversed_wire(self):
         # The edges stay in the kernel's order, each joined to the next
         for name, wire in self._reversed_wires().items():
@@ -529,6 +544,7 @@ class TestWire(unittest.TestCase):
                 for edge, next_edge in zip(ordered_edges, ordered_edges[1:]):
                     self.assertAlmostEqual(edge @ 1, next_edge @ 0, 5)
 
+    @pytest.mark.kernel_gap("extrude", reason="extrudes the offset outline")
     def test_offset_2d_fits_splines_to_offset_curves(self):
         # Issue #1073: the kernel's own offset curves cannot be written to STEP
         ellipse = Wire([Edge.make_ellipse(50, 100)])
@@ -558,6 +574,7 @@ class TestWire(unittest.TestCase):
         kinds = {edge.geom_type for edge in grown.edges()}
         self.assertEqual(kinds, {GeomType.LINE, GeomType.CIRCLE})
 
+    @pytest.mark.kernel_gap("offset-curve", reason="the kernel has no offset curve type to keep")
     def test_offset_2d_as_bspline(self):
         spline = Spline((0, 0), (2, 1), (4, 0))
         ellipse = Wire([Edge.make_ellipse(3, 2)])
@@ -577,6 +594,7 @@ class TestWire(unittest.TestCase):
             self.assertAlmostEqual(fitted.normal_at(), kept.normal_at(), 5)
             self.assertAlmostEqual(fitted.normal_at(), Vector(0, 0, 1), 5)
 
+    @pytest.mark.occt_only(reason="checks for OpenCASCADE's composite curve adaptor")
     def test_geom_adaptor(self):
         w = Polyline((0, 0), (1, 0), (1, 1))
         self.assertTrue(isinstance(w.geom_adaptor(), BRepAdaptor_CompCurve))
@@ -614,6 +632,7 @@ class TestWire(unittest.TestCase):
         with self.assertRaises(ValueError):
             Wire(bob="fred")
 
+    @pytest.mark.occt_only(reason="OpenCASCADE's vertex tolerances decide which vertex a join keeps")
     def test_constructor_keeps_first_of_near_coincident_vertices(self):
         # Issue #1492: a join whose end vertices differ by less than their
         # tolerance keeps the vertex of the edge listed first, in either order
@@ -624,6 +643,7 @@ class TestWire(unittest.TestCase):
                 joint = min(Wire(edges).vertices(), key=lambda v: abs(v.Z - 10))
                 self.assertEqual(joint.X, x_value)
 
+    @pytest.mark.occt_only(reason="checks the vertex OpenCASCADE puts between ends within its tolerance")
     def test_constructor_near_coincident_vertices_stay_valid(self):
         # Vertex tolerance is 1e-7. A join within it keeps the first vertex; a
         # wider one, which the kernel closes with a vertex of larger tolerance,
@@ -654,6 +674,7 @@ class TestWire(unittest.TestCase):
 
 class TestWireFilletHelpers(unittest.TestCase):
 
+    @pytest.mark.occt_only(reason="tests a helper of the OpenCASCADE fillet")
     def test_analyze_wire_fillet_corner_missing_vertex(self):
         wire = Wire.make_rect(1, 1)
         vertex = Vertex((10, 10, 0))
@@ -662,6 +683,7 @@ class TestWireFilletHelpers(unittest.TestCase):
             one_d._analyze_wire_fillet_corner(wire, vertex)
         self.assertIn("Could not find shared vertex on wire", str(ctx.exception))
 
+    @pytest.mark.occt_only(reason="tests a helper of the OpenCASCADE fillet")
     def test_analyze_wire_fillet_corner_vertex_not_degree_two(self):
         wire = Wire.make_rect(1, 1)
         shared_vertex = wire.vertices()[0]
@@ -675,6 +697,7 @@ class TestWireFilletHelpers(unittest.TestCase):
             one_d._analyze_wire_fillet_corner(wire, shared_vertex)
         self.assertIn("Vertex must connect exactly two edges", str(ctx.exception))
 
+    @pytest.mark.occt_only(reason="tests OpenCASCADE's 2D tangent circle solver")
     def test_solve_wire_fillet_corner_geom2dgcc_circ2d2tanrad_no_solution(self):
         wire = Wire.make_rect(1, 1)
         corner = one_d._analyze_wire_fillet_corner(wire, wire.vertices()[0])
@@ -682,6 +705,7 @@ class TestWireFilletHelpers(unittest.TestCase):
             one_d._solve_wire_fillet_corner_geom2dgcc_circ2d2tanrad(corner, 10)
         )
 
+    @pytest.mark.occt_only(reason="tests a helper of the OpenCASCADE fillet")
     def test_wire_fillet_corner_is_tangent_continuous_straight_wire(self):
         wire = Wire(
             [
@@ -695,6 +719,7 @@ class TestWireFilletHelpers(unittest.TestCase):
 
         self.assertTrue(one_d._wire_fillet_corner_is_tangent_continuous(corner))
 
+    @pytest.mark.occt_only(reason="tests a helper of the OpenCASCADE fillet")
     def test_wire_fillet_corner_is_not_tangent_continuous_on_rounded_cut_tips(self):
         sketch = RectangleRounded(20, 10, 2)
         sketch -= [
@@ -712,6 +737,7 @@ class TestWireFilletHelpers(unittest.TestCase):
                     one_d._wire_fillet_corner_is_tangent_continuous(corner)
                 )
 
+    @pytest.mark.occt_only(reason="patches a helper of the OpenCASCADE fillet")
     def test_fillet_wire_corner_failure_when_solver_fails(self):
         wire = Wire.make_rect(1, 1)
         vertex = wire.vertices()[0]
@@ -725,6 +751,7 @@ class TestWireFilletHelpers(unittest.TestCase):
 
         self.assertIn("Fillet algorithm failed", str(ctx.exception))
 
+    @pytest.mark.occt_only(reason="patches a helper of the OpenCASCADE fillet")
     def test_fillet_wire_corner_failure_when_closed_wire_becomes_open(self):
         wire = Wire.make_rect(1, 1)
         vertex = wire.vertices()[0]
@@ -857,6 +884,7 @@ class TestWireParamAtLengthMode(unittest.TestCase):
 
 
 class TestWireParamAtExceptions(unittest.TestCase):
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's distance tool")
     def test_param_at_raises_when_no_extrema(self):
         wire = Wire([Edge.make_line((0, 0), (1, 0))])
 
@@ -870,6 +898,7 @@ class TestWireParamAtExceptions(unittest.TestCase):
                 wire.param_at(0.5)
             self.assertIn("Failed to find point on curve", str(ctx.exception))
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's distance tool")
     def test_param_at_raises_when_projection_too_far(self):
         wire = Wire([Edge.make_line((0, 0), (1, 0))])
 
@@ -904,6 +933,7 @@ class TestWireValidation(unittest.TestCase):
             ]
         )
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's wire builder")
     def test_make_wire_empty(self):
         builder = MagicMock()
         builder.IsDone.return_value = False
@@ -914,6 +944,7 @@ class TestWireValidation(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Wire is empty"):
                 Wire([Edge.make_line((0, 0), (1, 0))])
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's wire builder")
     def test_make_wire_non_manifold(self):
         builder = MagicMock()
         builder.IsDone.return_value = False
@@ -930,6 +961,7 @@ class TestWireValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "can't be created by extrusion"):
             Wire.extrude(Edge.make_line((0, 0), (1, 0)), (0, 0, 1))
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's chamfer builder")
     def test_chamfer_2d_internal_error(self):
         """The chamfered shape isn't a face - simulated by a failing shape fix."""
         shape_fix = MagicMock()
@@ -962,6 +994,7 @@ class TestWireValidation(unittest.TestCase):
         ):
             opened.fillet_2d(0.2, [end])
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's distance tool")
     def test_param_at_point_no_extrema(self):
         extrema = MagicMock()
         extrema.IsDone.return_value = False
@@ -980,6 +1013,7 @@ class TestWireValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Can't stitch empty wires"):
             self.wire.stitch(Wire())
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's B-spline builder")
     def test_to_bspline_add_failure(self):
         builder = MagicMock()
         builder.Add.return_value = False
@@ -990,6 +1024,7 @@ class TestWireValidation(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Failed to build bspline"):
                 self.wire._to_bspline()
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's B-spline builder")
     def test_to_bspline_edge_failure(self):
         edge_builder = MagicMock()
         edge_builder.IsDone.return_value = False

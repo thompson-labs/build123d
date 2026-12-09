@@ -201,7 +201,7 @@ class TestShape(unittest.TestCase):
         self.assertLess(s2.volume, s.volume)
         self.assertGreater(s2.volume, 0.0)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_split_curved_faces_by_plane(self):
         # Issue #1035: a small piece of a curved face lies on one side of the
         # plane while the middle of its surface lies on the other
@@ -236,7 +236,7 @@ class TestShape(unittest.TestCase):
                     self.assertGreater(min(heights(top)), -1e-6)
                     self.assertLess(max(heights(bottom)), 1e-6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_split_by_non_planar_face(self):
         box = Solid.make_box(1, 1, 1)
         tool = Circle(1).wire()
@@ -247,7 +247,7 @@ class TestShape(unittest.TestCase):
         self.assertFalse(bottom is None)
         self.assertGreater(top.volume, bottom.volume)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("extrude", reason="needs extruding a shape")
     def test_split_by_shell(self):
         box = Solid.make_box(5, 5, 1)
         tool = Wire.make_rect(4, 4)
@@ -299,7 +299,6 @@ class TestShape(unittest.TestCase):
         shell.label = "box"
         self.assertEqual(shell.split(Plane.XY, keep=Keep.TOP).label, "box")
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_split_wire(self):
         """A split wire is one connected wire in the kernel, so its edges are
         classified and each side reassembled into a wire, or wires"""
@@ -320,7 +319,7 @@ class TestShape(unittest.TestCase):
         bottom = u_wire.split(Plane.XZ, keep=Keep.BOTTOM)
         self.assertEqual([type(piece) for piece in bottom], [Wire, Wire])
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("extrude", reason="needs extruding a shape")
     def test_split_edge_by_shell(self):
         edge = Edge.make_line((-5, 0, 0), (5, 0, 0))
         tool = Wire.make_rect(4, 4)
@@ -521,7 +520,6 @@ class TestShape(unittest.TestCase):
         self.assertAlmostEqual(pnt0, (0, 1.1, 0), 5)
         self.assertAlmostEqual(pnt1, (0, 1, 0), 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_closest_points(self):
         c0 = Edge.make_circle(1).locate(Location((0, 2.1, 0)))
         c1 = Edge.make_circle(1)
@@ -529,14 +527,13 @@ class TestShape(unittest.TestCase):
         self.assertAlmostEqual(closest[0], c0.position_at(0.75), 5)
         self.assertAlmostEqual(closest[1], c1.position_at(0.25), 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_distance_to(self):
         c0 = Edge.make_circle(1).locate(Location((0, 2.1, 0)))
         c1 = Edge.make_circle(1)
         distance = c0.distance_to(c1)
         self.assertAlmostEqual(distance, 0.1, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs an edge along an infinite axis")
+    @pytest.mark.kernel_gap("infinite-curve", reason="needs an edge along an infinite axis")
     def test_intersection(self):
         box = Solid.make_box(1, 1, 1)
         intersections = (
@@ -666,21 +663,18 @@ class TestShape(unittest.TestCase):
                 self.assertEqual(len(old.visible), len(new.visible))
                 self.assertEqual(len(old.hidden), len(new.hidden))
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_vertex(self):
         v = Edge.make_circle(1).vertex()
         self.assertTrue(isinstance(v, Vertex))
         with self.assertRaisesRegex(ValueError, "Expected exactly one vertex"):
             Wire.make_rect(1, 1).vertex()
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_edge(self):
         e = Edge.make_circle(1).edge()
         self.assertTrue(isinstance(e, Edge))
         with self.assertRaisesRegex(ValueError, "Expected exactly one edge"):
             Wire.make_rect(1, 1).edge()
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_wire(self):
         w = Wire.make_circle(1).wire()
         self.assertTrue(isinstance(w, Wire))
@@ -743,7 +737,7 @@ class TestShape(unittest.TestCase):
             Solid.make_sphere(1).shell().volume, Solid.make_sphere(1).volume, 5
         )
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_manifold_inconsistent_orientation(self):
         # Issue #855: a sweep that folds over itself has two faces on every
         # edge, but they are not consistently oriented
@@ -945,7 +939,7 @@ class TestShape(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected exactly one compound"):
             Vertex(1, 1, 1).compound()
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.occt_only(reason="checks IsPartner of the OCP shapes")
     def test_rotate(self):
         line = Edge.make_line((0, 0), (1, 0))
         rotated_line = line.rotate(Axis((1, 0, 0), (0, 0, 1)), 45)
@@ -962,7 +956,7 @@ class TestShape(unittest.TestCase):
         rotated_empty = Edge().rotate(Axis((1, 0, 0), (0, 0, 1)), 45)
         self.assertTrue(rotated_empty.is_empty)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.occt_only(reason="checks IsPartner of the OCP shapes")
     def test_translate(self):
         line = Edge.make_line((0, 0), (1, 0))
         translated_line = line.translate((0, 1, 0))
@@ -978,7 +972,6 @@ class TestShape(unittest.TestCase):
         translated_empty = Edge().translate((0, 1, 0))
         self.assertTrue(translated_empty.is_empty)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_rmul_iterable_non_location(self):
         line = Edge.make_line((0, 0), (1, 0))
         with self.assertRaisesRegex(
@@ -986,7 +979,6 @@ class TestShape(unittest.TestCase):
         ):
             x = (Pos(), "abc", 1.2) * line
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_rmul_non_iterable_non_location(self):
         line = Edge.make_line((0, 0), (1, 0))
         with self.assertRaisesRegex(TypeError, r"Edge cannot be multiplied by int"):
@@ -1154,7 +1146,7 @@ class TestAsShape(unittest.TestCase):
     """Geometry objects convert through the registry each module fills"""
 
     @pytest.mark.kernel_gap(
-        "curves", reason="needs an edge along an Axis and a face on a Plane"
+        "infinite-curve", reason="needs an edge along an Axis and a face on a Plane"
     )
     def test_geometry_types_convert(self):
         expected = {
@@ -1176,7 +1168,6 @@ class TestAsShape(unittest.TestCase):
                 self.assertIsInstance(vertex, Vertex)
         self.assertEqual(tuple(Shape.as_shape(Pos(1, 2, 3)).center()), (1, 2, 3))
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_shapes_pass_through_unchanged(self):
         edge = Edge.make_line((0, 0, 0), (1, 0, 0))
         self.assertIs(Shape.as_shape(edge), edge)

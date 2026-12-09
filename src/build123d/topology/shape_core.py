@@ -70,6 +70,7 @@ from typing import cast as tcast
 from typing import overload
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 from anytree import NodeMixin, RenderTree
 from IPython.lib.pretty import RepresentationPrinter, pretty
 from typing_extensions import Self, TypeVar, deprecated
@@ -2294,6 +2295,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         if any(not isinstance(t, Plane) for t in tools) or len(tools) > 1:
             raise gap("split", "splitting by a face, a shell or several tools")
+        if self._dim == 1:
+            # edges and wires are cut where they cross the plane
+            return self._split_by_plane(tools[0], keep)  # type: ignore[attr-defined]
         if self._dim != 3:
             raise gap("split", f"splitting a {type(self).__name__}")
         plane = tools[0]
@@ -4405,15 +4409,36 @@ def _curve_distance(first: Any, second: Any) -> tuple[float, tuple, tuple]:
     swap = kernel.dimension(first) != 1
     curve, other = (second, first) if swap else (first, second)
     candidates = []
+    brackets = []
     for edge, _ in _evaluate.segments(curve):
         start, end = edge.interval
-        for t in np.linspace(start, end, 33):
+        params = np.linspace(start, end, 33)
+        for index, t in enumerate(params):
             here = tuple(edge.point_at(float(t)))
             there, distance = _closest_point(other, here)
             candidates.append((distance, here, there))
-    candidates.sort(key=lambda c: c[0])
-    best = candidates[0]
-    for distance, here, there in candidates[:4]:
+            brackets.append(
+                (edge, float(params[max(index - 1, 0)]), float(params[min(index + 1, 32)]))
+            )
+    order = sorted(range(len(candidates)), key=lambda i: candidates[i][0])
+    best = candidates[order[0]]
+    refined = []
+    for i in order[:4]:
+        # Minimising along the curve converges where projecting back and
+        # forth crawls, as it does between nearly tangent curves
+        edge, low, high = brackets[i]
+
+        def separation(t: float, edge: Any = edge) -> float:
+            return _closest_point(other, tuple(edge.point_at(t)))[1]
+
+        found = minimize_scalar(
+            separation, bounds=(low, high), method="bounded", options={"xatol": 1e-13}
+        )
+        here = tuple(edge.point_at(float(found.x)))
+        there, distance = _closest_point(other, here)
+        refined.append((distance, here, there))
+        refined.append(candidates[i])
+    for distance, here, there in refined:
         for _ in range(30):
             here, _d = _closest_point(curve, there)
             there, new_distance = _closest_point(other, here)
@@ -4476,6 +4501,28 @@ def _boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
 
 
 def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+    if all(kernel.dimension(v) == 1 for v in args + tools):
+        # edges and wires: split where they meet, on the curves themselves
+        from .one_d import _curve_boolean  # pylint: disable=import-outside-toplevel
+
+        return _curve_boolean(args, tools, operation)
+    if all(kernel.dimension(v) == 1 for v in args) and all(
+        kernel.dimension(v) == 3 for v in tools
+    ):
+        # edges and wires against solids: split where they enter and leave
+        # pylint: disable=import-outside-toplevel
+        from .one_d import _curve_solid_boolean
+
+        return _curve_solid_boolean(args, tools, operation)
+    if (
+        operation == "intersect"
+        and all(kernel.dimension(v) == 3 for v in args)
+        and all(kernel.dimension(v) == 1 for v in tools)
+    ):
+        # pylint: disable=import-outside-toplevel
+        from .one_d import _curve_solid_boolean
+
+        return _curve_solid_boolean(tools, args, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
     if operation == "fuse":
@@ -4806,6 +4853,8 @@ class _TopologyHooks(TopologyHooks):
         return _oriented_bounds(value)
 
     def edge_start(self, edge: Any):
+        if kernel.kind_of(edge.wrapped) != "Edge":
+            raise ValueError(f"Invalid edge argument: {edge}")
         point, tangent = _edge_start(edge.wrapped)
         return tuple(point), tuple(tangent)
 

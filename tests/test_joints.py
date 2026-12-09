@@ -86,7 +86,7 @@ class DirectApiTestCase(unittest.TestCase):
 
 
 class TestRigidJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_rigid_joint(self):
         base = Solid.make_box(1, 1, 1)
         j1 = RigidJoint("top", base, Location(Vector(0.5, 0.5, 1)))
@@ -132,7 +132,7 @@ class TestRigidJoint(DirectApiTestCase):
 
 
 class TestRevoluteJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_revolute_joint_with_angle_reference(self):
         revolute_base = Solid.make_cylinder(1, 1)
         j1 = RevoluteJoint(
@@ -177,7 +177,6 @@ class TestRevoluteJoint(DirectApiTestCase):
             j1.location.orientation, j2.location.orientation, 5
         )
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_linear_revolute_joint(self):
         base = Box(10, 10, 2)
         arm = Box(2, 1, 2, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -276,7 +275,7 @@ class TestRevoluteJoint(DirectApiTestCase):
 
 
 class TestLinearJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_linear_rigid_joint(self):
         base = Solid.make_box(1, 1, 1)
         j1 = LinearJoint(
@@ -292,7 +291,6 @@ class TestLinearJoint(DirectApiTestCase):
         self.assertVectorAlmostEquals(j2.symbol.location.position, (0.25, 0.5, 1), 6)
         self.assertVectorAlmostEquals(j2.symbol.location.orientation, (0, 0, 0), 6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_linear_revolute_joint(self):
         linear_base = Solid.make_box(1, 1, 1)
         j1 = LinearJoint(
@@ -352,7 +350,6 @@ class TestLinearJoint(DirectApiTestCase):
 
 
 class TestCylindricalJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_cylindrical_joint(self):
         cylindrical_base = (
             Solid.make_box(1, 1, 1)
@@ -444,7 +441,7 @@ class TestCylindricalJoint(DirectApiTestCase):
 
 
 class TestBallJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_ball_joint(self):
         socket_base = Solid.make_box(1, 1, 1).cut(
             Solid.make_sphere(0.3, Plane((0.5, 0.5, 1)))
@@ -662,7 +659,7 @@ class TestJointPropagation(DirectApiTestCase):
                 )
                 self.assertIs(fused.joints["top"].parent, fused)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_builder_mode(self):
         with BuildPart() as base_builder:
             Box(6, 6, 6)
@@ -771,7 +768,7 @@ class TestJointPlacement(DirectApiTestCase):
 class TestFreeJoints(DirectApiTestCase):
     """Joints made without a part, placed with * and bound by assignment or +."""
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_free_joint_has_its_own_location(self):
         free = RigidJoint(joint_location=Location((5, 0, 1)))
         self.assertIsNone(free.parent)
@@ -885,7 +882,6 @@ class TestFreeJoints(DirectApiTestCase):
         with self.assertRaisesRegex(ValueError, "bound to a part"):
             Location((1, 0, 0)) * bound.joints["top"]
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_adding_joints_binds_copies_to_the_result(self):
         plate = Box(100, 100, 10)
         top = plate.faces().sort_by(Axis.Z)[-1]

@@ -29,6 +29,7 @@ license:
 import copy
 import math
 import unittest
+import pytest
 from unittest.mock import patch
 
 from build123d.build_enums import (
@@ -48,8 +49,16 @@ from build123d.topology import Compound, Edge, Face, Solid, Vertex, Wire
 
 
 class TestMixin1D(unittest.TestCase):
+    def assert_same_frame(self, loc: Location, orientation: tuple) -> None:
+        """The frame's axes are those of the orientation: Euler angles name a
+        frame more than one way where the second angle is +/-90 degrees"""
+        expected = Location((0, 0, 0), orientation)
+        self.assertAlmostEqual(loc.x_axis.direction, expected.x_axis.direction, 5)
+        self.assertAlmostEqual(loc.z_axis.direction, expected.z_axis.direction, 5)
+
     """Test the add in methods"""
 
+    @pytest.mark.kernel_gap("curve-length-precision", reason="the kernel's length of a rational circle is good to about 2e-11 of it; the test asks for 1e-14")
     def test_position_at(self):
         self.assertAlmostEqual(
             Edge.make_line((0, 0, 0), (1, 1, 1)).position_at(0.5),
@@ -124,6 +133,7 @@ class TestMixin1D(unittest.TestCase):
         self.assertAlmostEqual(pts[0], (0, 0, 0), 7)
         self.assertAlmostEqual(pts[1], (10, 0, 0), 7)
 
+    @pytest.mark.occt_only(reason="evaluates the native parameter with OpenCASCADE's curve adaptor")
     def test_positions_deflection_circle(self):
         """Deflection on a C2 curve (circle) should produce multiple points."""
         radius = 5
@@ -164,6 +174,7 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.positions()
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's curve sampler")
     def test_positions_deflection_failure(self):
         e = Edge.make_circle(1.0)
 
@@ -265,25 +276,29 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.center()
 
+    @pytest.mark.differs_valid(
+        reason="the same frames are given, read back as other Euler angles at "
+        "+/-90 degrees, so the axes are compared"
+    )
     def test_location_at(self):
         loc = Edge.make_circle(1).location_at(0.25)
         self.assertAlmostEqual(loc.position, (0, 1, 0), 5)
-        self.assertAlmostEqual(loc.orientation, (0, -90, -90), 5)
+        self.assert_same_frame(loc, (0, -90, -90))
 
         loc = Edge.make_circle(1).location_at(
             math.pi / 2, position_mode=PositionMode.LENGTH
         )
         self.assertAlmostEqual(loc.position, (0, 1, 0), 5)
-        self.assertAlmostEqual(loc.orientation, (0, -90, -90), 5)
+        self.assert_same_frame(loc, (0, -90, -90))
 
         path = Polyline((0, 0), (10, 0), (10, 10), (0, 10))
         loc = path.location_at(0.75)
         self.assertAlmostEqual(loc.position, (7.5, 10, 0), 5)
-        self.assertAlmostEqual(loc.orientation, (0, -90, 180), 5)
+        self.assert_same_frame(loc, (0, -90, 180))
 
         loc = path.location_at(0.75 * 30, position_mode=PositionMode.LENGTH)
         self.assertAlmostEqual(loc.position, (7.5, 10, 0), 5)
-        self.assertAlmostEqual(loc.orientation, (0, -90, 180), 5)
+        self.assert_same_frame(loc, (0, -90, 180))
 
     def test_location_at_x_dir(self):
         path = Polyline((-50, -40), (50, -40), (50, 40), (-50, 40), close=True)
@@ -297,16 +312,20 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaises(ValueError):
             path.location_at(0, x_dir=(1, 0, 0))
 
+    @pytest.mark.differs_valid(
+        reason="the same frames are given, read back as other Euler angles at "
+        "+/-90 degrees, so the axes are compared"
+    )
     def test_locations(self):
         locs = Edge.make_circle(1).locations([i / 4 for i in range(4)])
         self.assertAlmostEqual(locs[0].position, (1, 0, 0), 5)
-        self.assertAlmostEqual(locs[0].orientation, (-90, 0, -180), 5)
+        self.assert_same_frame(locs[0], (-90, 0, -180))
         self.assertAlmostEqual(locs[1].position, (0, 1, 0), 5)
-        self.assertAlmostEqual(locs[1].orientation, (0, -90, -90), 5)
+        self.assert_same_frame(locs[1], (0, -90, -90))
         self.assertAlmostEqual(locs[2].position, (-1, 0, 0), 5)
-        self.assertAlmostEqual(locs[2].orientation, (90, 0, 0), 5)
+        self.assert_same_frame(locs[2], (90, 0, 0))
         self.assertAlmostEqual(locs[3].position, (0, -1, 0), 5)
-        self.assertAlmostEqual(locs[3].orientation, (0, 90, 90), 5)
+        self.assert_same_frame(locs[3], (0, 90, 90))
 
     def test_locations_deflection_edge(self):
         """Deflection locations on a circle sit on it, framed by its tangent and normal"""
@@ -360,6 +379,7 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaises(ValueError):
             line.locations(deflection=0.1, x_dir=(1, 0, 0))
 
+    @pytest.mark.occt_only(reason="OpenCASCADE samples a reversed edge along its underlying curve")
     def test_locations_deflection_reversed(self):
         """A reversed edge is framed as location_at frames it"""
         line = Edge.make_line((0, 0, 0), (4, 0, 0)).reversed()
@@ -426,6 +446,7 @@ class TestMixin1D(unittest.TestCase):
             angles.append(angle)
         self.assertTrue(all(abs(angle) < 90 for angle in angles))
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_project_to_shape_onto_a_face(self):
         target = Face.make_rect(10, 10, Plane.XY.rotated((0, 45, 0)))
         circle = Edge.make_circle(1).locate(Location((0, 0, 10)))
@@ -444,6 +465,7 @@ class TestMixin1D(unittest.TestCase):
         self.assertEqual(len(projections), 2)
         self.assertGreater(projections[0].center().X, projections[1].center().X)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_project_is_deprecated(self):
         target = Face.make_rect(10, 10, Plane.XY.rotated((0, 45, 0)))
         circle = Edge.make_circle(1).locate(Location((0, 0, 10)))
@@ -456,6 +478,7 @@ class TestMixin1D(unittest.TestCase):
             both = square.project(side, direction=(-1, 0, 0), closest=False)
         self.assertEqual(len(both), 2)
 
+    @pytest.mark.occt_only(reason="reads OpenCASCADE's orientation flag on the edges of a solid")
     def test_is_forward(self):
         plate = Box(10, 10, 1) - Cylinder(1, 1)
         hole_edges = plate.edges().filter_by(GeomType.CIRCLE)
@@ -466,6 +489,7 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.is_forward
 
+    @pytest.mark.kernel_gap("text", reason="offsets the outline of text")
     def test_offset_2d(self):
         base_wire = Wire.make_polygon([(0, 0), (1, 0), (1, 1)], close=False)
         corner = base_wire.vertices().group_by(Axis.Y)[0].sort_by(Axis.X)[-1]
@@ -545,6 +569,7 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LEFT side"):
             arc.offset_2d(8, side=Side.LEFT, closed=False)
 
+    @pytest.mark.kernel_gap("curve-placement", reason="a free curve keeps no record of the plane it was made on")
     def test_offset_2d_straight_line(self):
         # Issue #604: a straight line is offset in the plane it was made on
         on_xz = Plane.XZ * Line((0, 0), (10, 10))
@@ -571,6 +596,7 @@ class TestMixin1D(unittest.TestCase):
         apart = (either_side[0] @ 0.5 - either_side[1] @ 0.5).length
         self.assertAlmostEqual(apart, 2, 5)
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's offset builder")
     def test_offset_2d_builder_failure(self):
         """Verify that OCCT offset failures are reported before reading Shape()."""
         with patch("build123d.topology.one_d.BRepOffsetAPI_MakeOffset") as builder:
@@ -644,6 +670,7 @@ class TestMixin1D(unittest.TestCase):
         self.assertTrue(isinstance(top_x, Edge))
         self.assertAlmostEqual(top_x.center(), (1, 0.5, 1), 5)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_edges_topo_parent(self):
         phone_case_plan = Face.make_rect(80, 150) - Face.make_rect(
             25, 25, Plane((-20, 55))
@@ -698,6 +725,7 @@ class TestMixin1D(unittest.TestCase):
         self.assertEqual(edge.topo_path, ())
         self.assertIsNone(edge.topo_owner)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_is_closed(self):
         self.assertTrue(Edge.make_circle(1).is_closed)
         self.assertTrue(Face.make_rect(1, 1).outer_wire().is_closed)
@@ -717,6 +745,7 @@ class TestMixin1D(unittest.TestCase):
             Edge.make_line((0, 0), (1, 0)).derivative_at((0, 0), 2), (0, 0, 0), 5
         )
 
+    @pytest.mark.kernel_gap("hlr", reason="a hidden-line drawing")
     def test_view(self):
         line = Edge.make_line((0, 0), (1, 0))
         line.wrapped = None

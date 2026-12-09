@@ -169,7 +169,7 @@ class TestVertexConvexity(unittest.TestCase):
         for vertex in bitten.vertices().filter_by(Convexity.CONCAVE):
             self.assertAlmostEqual(vertex.Z, 8.0, 6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_a_straight_boundary_is_smooth(self):
         """Where two edges meet in line there is no corner."""
         corners = [(0, 0, 0), (5, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]

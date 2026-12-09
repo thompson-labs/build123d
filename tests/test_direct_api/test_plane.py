@@ -511,7 +511,7 @@ class TestPlane(unittest.TestCase):
             "Plane: (origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 0, 1))",
         )
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_shift_origin_axis(self):
         cyl = Cylinder(1, 2, align=Align.MIN)
         top = cyl.faces().sort_by(Axis.Z)[-1]
@@ -524,7 +524,7 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-2, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, math.pi * (1**2 - 0.5**2) * 2, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_shift_origin_vertex(self):
         box = Box(1, 1, 1, align=Align.MIN)
         front = box.faces().sort_by(Axis.X)[-1]
@@ -602,7 +602,6 @@ class TestPlane(unittest.TestCase):
             with self.subTest(point=point), self.assertRaises(ValueError):
                 plane.shift_origin(point)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_shift_origin_shape_errors(self):
         with self.assertRaises(ValueError):
             Plane.XY.shift_origin(Vertex(1, 1, 1))

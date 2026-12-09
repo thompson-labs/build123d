@@ -273,7 +273,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
     def size(shape):
         return (shape.volume, shape.area, sum(e.length for e in shape.edges()))
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_identity_for_addition(self):
         for cls, other in self.others():
             if cls is Vertex:
@@ -289,7 +289,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
                 self.assertEqual(self.size(total), self.size(other))
                 self.assertTrue((cls() + cls()).is_empty)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_absorption(self):
         for cls, other in self.others():
             if cls is Vertex:
@@ -383,7 +383,6 @@ class TestEmptyShapeGeometryQueries(unittest.TestCase):
         self.assertIsNone(Edge().common_plane())
         self.assertIsNone(Wire().common_plane())
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_nothing_meets_nothing(self):
         line = Edge.make_line((0, 0, 0), (1, 0, 0))
         for cls in (Edge, Wire, Face, Shell):
@@ -447,7 +446,7 @@ class TestEmptyShapeBuilders(unittest.TestCase):
 class TestEmptyShapeOperations(unittest.TestCase):
     """An operation on nothing gives nothing, of the dimension it would make"""
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_operations_on_a_zero(self):
         line = Edge.make_line((0, 0, 0), (1, 0, 0))
         cases = [
@@ -511,7 +510,6 @@ class TestEmptyShapeOperations(unittest.TestCase):
         self.assertTrue(face.split_by_perimeter(elsewhere).is_empty)
         self.assertTrue(Face().split_by_perimeter(Wire.make_rect(1, 1)).is_empty)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_trim_and_common_vertex_find_nothing(self):
         line = Edge.make_line((0, 0, 0), (1, 0, 0))
         apart = Edge.make_line((0, 5, 0), (1, 5, 0))

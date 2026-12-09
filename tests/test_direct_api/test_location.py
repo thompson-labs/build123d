@@ -379,7 +379,6 @@ class TestLocation(unittest.TestCase):
         self.assertAlmostEqual(i.position, (1, 0, 0), 5)
         self.assertAlmostEqual(i.orientation, l.orientation, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_intersection(self):
         e = Edge.make_line((0, 0, 0), (1, 1, 1))
         l0 = e.location_at(0)

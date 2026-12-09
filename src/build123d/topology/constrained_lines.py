@@ -29,986 +29,731 @@ license:
 
 from __future__ import annotations
 
-from math import atan2, cos, isnan, sin, pi
-from collections.abc import Sequence
-from typing import overload, TYPE_CHECKING, Callable, TypeVar
-from typing import cast as tcast
+from collections.abc import Callable, Sequence
+from math import atan2, cos, pi, sin
+from typing import TYPE_CHECKING, Any
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
-from OCP.BRepLib import BRepLib
-from OCP.GCPnts import GCPnts_AbscissaPoint
-from OCP.Geom import Geom_Plane
-from OCP.Geom2d import (
-    Geom2d_CartesianPoint,
-    Geom2d_Circle,
-    Geom2d_Curve,
-    Geom2d_Line,
-    Geom2d_Point,
-    Geom2d_TrimmedCurve,
-)
-from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
-from OCP.Geom2dAPI import Geom2dAPI_ProjectPointOnCurve, Geom2dAPI_InterCurveCurve
-from OCP.Geom2dGcc import (
-    Geom2dGcc_Circ2d2TanOn,
-    Geom2dGcc_Circ2d2TanRad,
-    Geom2dGcc_Circ2d3Tan,
-    Geom2dGcc_Circ2dTanCen,
-    Geom2dGcc_Circ2dTanOnRad,
-    Geom2dGcc_Lin2dTanObl,
-    Geom2dGcc_Lin2d2Tan,
-    Geom2dGcc_QualifiedCurve,
-)
-from OCP.GeomAbs import GeomAbs_CurveType
-from OCP.GeomAPI import GeomAPI
-from OCP.gp import (
-    gp_Ax2d,
-    gp_Ax3,
-    gp_Circ2d,
-    gp_Dir,
-    gp_Dir2d,
-    gp_Lin2d,
-    gp_Pln,
-    gp_Pnt,
-    gp_Pnt2d,
-    gp_Vec2d,
-)
-from OCP.IntAna2d import IntAna2d_AnaIntersection
-from OCP.Standard import (
-    Standard_ConstructionError,
-    Standard_DomainError,
-    Standard_Failure,
-    Standard_OutOfRange,
-)
-from OCP.TopoDS import TopoDS_Edge
+import numpy as np
 
 from build123d.build_enums import Sagitta, Tangency
 from build123d.geometry import Axis, TOLERANCE, Vector, VectorLike
-from .zero_d import Vertex
+from . import _kernel as kernel
+from ._kernel import gap
 from .shape_core import ShapeList
+from .zero_d import Vertex
 
 if TYPE_CHECKING:
     from build123d.topology.one_d import Edge  # pragma: no cover
 
-TWrap = TypeVar("TWrap")  # whatever the factory returns (Edge or a subclass)
+# How finely a solution is searched for along its driving object, and the
+# largest error of a solution polished by bisection, relative to the size of
+# the problem
+_SAMPLES = 4096
+_ACCEPT = 1e-9
 
-# Reuse a single XY plane for 3D->2D projection and for 2D-edge building
-_pln_xy = gp_Pln(gp_Ax3(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)))
-_surf_xy = Geom_Plane(_pln_xy)
-
-# The exceptions a tangency solver raises when it fails. OCP's exception classes
-# do not derive from one another and the class raised for the same failure
-# differs between platforms, so each has to be named.
-_SOLVER_ERRORS = (
-    Standard_ConstructionError,
-    Standard_DomainError,
-    Standard_Failure,
-    Standard_OutOfRange,
-)
+Target = Any  # tuple[Edge | Axis, Tangency] | Edge | Axis | Vector
 
 
 # ---------------------------
-# Normalization utilities
+# Tangency targets
 # ---------------------------
-def _norm_on_period(u: float, first: float, period: float) -> float:
-    """Map parameter u into [first, first+per)."""
-    if abs(u - first) < TOLERANCE:
-        return first
-    return (u - first) % period + first
+class _Target:
+    """A line, circle or point on Plane.XY a solution must touch, with the
+    edge, if any, its point of tangency must lie on"""
+
+    def __init__(self, obj: Edge | Axis | Vector, qualifier: Tangency):
+        self.qualifier = qualifier
+        self.edge = None
+        self.kind: str
+        if isinstance(obj, Axis):
+            if abs(abs(obj.direction.Z) - 1) < TOLERANCE:
+                raise ValueError("Axis can't be perpendicular to Plane.XY")
+            self.kind = "line"
+            self.origin = np.array([obj.position.X, obj.position.Y])
+            direction = np.array([obj.direction.X, obj.direction.Y])
+            self.direction = direction / np.linalg.norm(direction)
+            self.length = None
+            return
+        if isinstance(obj, Vector):
+            self.kind = "point"
+            self.origin = np.array([obj.X, obj.Y])
+            return
+        if obj is None or obj.is_empty:
+            raise TypeError("Can't create a qualified curve from empty edge")
+        # pylint: disable=import-outside-toplevel
+        from build123d.build_enums import GeomType
+
+        self.edge = obj
+        if obj.geom_type == GeomType.LINE:
+            self.kind = "line"
+            start, end = obj @ 0, obj @ 1
+            self.origin = np.array([start.X, start.Y])
+            direction = np.array([end.X - start.X, end.Y - start.Y])
+            self.length = float(np.linalg.norm(direction))
+            self.direction = direction / self.length
+        elif obj.geom_type == GeomType.CIRCLE:
+            self.kind = "circle"
+            center = obj.arc_center
+            self.origin = np.array([center.X, center.Y])
+            self.radius = obj.radius
+        else:
+            raise gap(
+                "tangent-constructions",
+                f"a tangency to a {obj.geom_type.name.lower()} edge",
+            )
+
+    @property
+    def normal(self) -> np.ndarray:
+        """The left normal of a line"""
+        return np.array([-self.direction[1], self.direction[0]])
+
+    def branches(self) -> list[str]:
+        """The ways a circle can touch this target, as its qualifier allows
+
+        A line's interior is to its left, so a circle ENCLOSED by a line is on
+        its left and one OUTSIDE it on its right.
+        """
+        q = self.qualifier
+        if self.kind == "point":
+            return ["point"]
+        if self.kind == "line":
+            return {
+                Tangency.ENCLOSED: ["left"],
+                Tangency.OUTSIDE: ["right"],
+                Tangency.ENCLOSING: [],  # a circle can't enclose a line
+            }.get(q, ["left", "right"])
+        return {
+            Tangency.OUTSIDE: ["outside"],
+            Tangency.ENCLOSED: ["enclosed"],
+            Tangency.ENCLOSING: ["enclosing"],
+        }.get(q, ["outside", "enclosed", "enclosing"])
+
+    def radius_to(self, centers: np.ndarray, branch: str) -> np.ndarray:
+        """The radius of a circle about each of ``centers`` that touches this
+        target in the way ``branch`` names (not positive where it can't)"""
+        offset = centers - self.origin
+        if branch == "point":
+            return np.linalg.norm(offset, axis=-1)
+        if branch in ("left", "right"):
+            side = offset @ self.normal
+            return side if branch == "left" else -side
+        distance = np.linalg.norm(offset, axis=-1)
+        if branch == "outside":
+            return distance - self.radius
+        if branch == "enclosed":
+            return self.radius - distance
+        return distance + self.radius  # enclosing
+
+    def foot(self, center: np.ndarray, branch: str) -> np.ndarray:
+        """Where a circle about ``center`` touches this target"""
+        if branch == "point":
+            return self.origin
+        if branch in ("left", "right"):
+            return center - ((center - self.origin) @ self.normal) * self.normal
+        offset = center - self.origin
+        distance = np.linalg.norm(offset)
+        if distance < TOLERANCE:
+            return self.origin + self.radius * np.array([1.0, 0.0])
+        towards = offset / distance
+        if branch == "enclosing":
+            return self.origin - self.radius * towards
+        return self.origin + self.radius * towards
+
+    def holds(self, point: np.ndarray) -> bool:
+        """Is a point of tangency on the edge, not only on its line or circle"""
+        if self.edge is None:
+            return True
+        return self.edge.distance_to(Vector(point[0], point[1])) <= TOLERANCE
+
+    def driven(self, t: np.ndarray, branch: str) -> tuple[np.ndarray, np.ndarray]:
+        """Points of tangency along this target, by parameter ``t`` in
+        (-pi/2, pi/2), and the direction from each to the centre of a circle
+        touching it there"""
+        if branch == "point":
+            angle = 2 * t
+            ones = np.ones_like(t)
+            return (
+                np.column_stack([self.origin[0] * ones, self.origin[1] * ones]),
+                np.column_stack([np.cos(angle), np.sin(angle)]),
+            )
+        if branch in ("left", "right"):
+            middle = (self.length or 0.0) / 2
+            reach = max(self.length or 0.0, 1.0)
+            along = middle + reach * np.tan(t)
+            feet = self.origin + np.outer(along, self.direction)
+            towards = self.normal if branch == "left" else -self.normal
+            return feet, np.tile(towards, (len(t), 1))
+        angle = 2 * t
+        radial = np.column_stack([np.cos(angle), np.sin(angle)])
+        feet = self.origin + self.radius * radial
+        return feet, (radial if branch == "outside" else -radial)
+
+    def radius_through(
+        self, feet: np.ndarray, towards: np.ndarray, branch: str
+    ) -> np.ndarray:
+        """The radius of the circle that touches another target at ``feet``,
+        its centre in direction ``towards`` from there, and touches this
+        target the way ``branch`` names"""
+        offset = feet - self.origin
+        dot = np.einsum("ij,ij->i", towards, offset)
+        square = np.einsum("ij,ij->i", offset, offset)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if branch == "point":
+                return square / (-2 * dot)
+            if branch in ("left", "right"):
+                sign = 1.0 if branch == "left" else -1.0
+                return sign * (offset @ self.normal) / (1 - sign * (towards @ self.normal))
+            if branch == "outside":
+                return (square - self.radius**2) / (2 * (self.radius - dot))
+            return (self.radius**2 - square) / (2 * (dot + self.radius))
 
 
-def _forward_delta(u1: float, u2: float, first: float, period: float) -> float:
-    """
-    Forward (positive) delta from u1 to u2 on a periodic domain anchored at
-    'first'.
-    """
-    u1n = _norm_on_period(u1, first, period)
-    u2n = _norm_on_period(u2, first, period)
-    delta = u2n - u1n
-    if delta < 0.0:
-        delta += period
-    return delta
+def _targets(tangencies: Sequence[Target]) -> list[_Target]:
+    """The targets of the tangency arguments, each with its qualifier"""
+    found = []
+    for t in tangencies:
+        obj, qualifier = t if isinstance(t, tuple) else (t, Tangency.UNQUALIFIED)
+        found.append(_Target(obj, qualifier))
+    return found
+
+
+def _scale(targets: Sequence[_Target], extra: float = 0.0) -> float:
+    """The size of a problem, to make its tolerances relative"""
+    size = max([extra] + [float(np.linalg.norm(t.origin)) for t in targets])
+    for t in targets:
+        size = max(size, getattr(t, "radius", 0.0), t.__dict__.get("length") or 0.0)
+    return max(size, 1.0)
 
 
 # ---------------------------
-# Core helpers
+# Root finding
 # ---------------------------
-def _edge_to_qualified_2d(
-    edge: TopoDS_Edge, position_constaint: Tangency
-) -> tuple[Geom2dGcc_QualifiedCurve, Geom2d_Curve, float, float, Geom2dAdaptor_Curve]:
-    """Convert a TopoDS_Edge into 2d curve & extract properties"""
+def _roots(
+    function: Callable[[np.ndarray], np.ndarray], low: float, high: float, scale: float
+) -> list[float]:
+    """The parameters in (low, high) where ``function`` (vectorised, NaN where
+    undefined) is zero: sign changes polished by bisection and touching zeros
+    found by minimising its size"""
+    t = np.linspace(low, high, _SAMPLES + 1)[1:-1]
+    values = function(t)
+    found: list[float] = []
 
-    # 1) Underlying curve + range (also retrieve location to be safe)
-    hcurve3d = BRep_Tool.Curve_s(edge, float(), float())
-    first, last = BRep_Tool.Range_s(edge)
+    def value(x: float) -> float:
+        return float(function(np.array([x]))[0])
 
-    # 2) Convert to 2D on Plane.XY (Z-up frame at origin)
-    hcurve2d = GeomAPI.To2d_s(hcurve3d, _pln_xy)  # -> Handle_Geom2d_Curve
+    finite = np.isfinite(values)
+    if np.count_nonzero(np.abs(values[finite]) <= _ACCEPT * scale) > 16:
+        return []  # zero all along: a family of solutions, not single ones
+    pairs = finite[:-1] & finite[1:]
+    for i in np.nonzero(pairs & (values[:-1] == 0))[0]:
+        found.append(float(t[i]))
+    for i in np.nonzero(pairs & (values[:-1] * values[1:] < 0))[0]:
+        lo, hi, f_lo = float(t[i]), float(t[i + 1]), values[i]
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            f_mid = value(mid)
+            if not np.isfinite(f_mid):
+                break
+            if f_mid * f_lo <= 0:
+                hi = mid
+            else:
+                lo, f_lo = mid, f_mid
+        root = (lo + hi) / 2
+        if abs(value(root)) <= _ACCEPT * scale * 1e3:
+            found.append(root)
+    # zeros the function only touches
+    size = np.abs(values)
+    middle = size[1:-1]
+    candidates = (
+        finite[:-2]
+        & finite[1:-1]
+        & finite[2:]
+        & (middle <= size[:-2])
+        & (middle <= size[2:])
+        & (middle < 1e-2 * scale)
+        & (values[:-2] * values[2:] >= 0)  # not a crossing, found above
+    )
+    for i in np.nonzero(candidates)[0] + 1:
+        lo, hi = float(t[i - 1]), float(t[i + 1])
+        golden = (5**0.5 - 1) / 2
+        for _ in range(100):
+            x1, x2 = hi - golden * (hi - lo), lo + golden * (hi - lo)
+            if abs(value(x1)) < abs(value(x2)):
+                hi = x2
+            else:
+                lo = x1
+        root = (lo + hi) / 2
+        if abs(value(root)) <= _ACCEPT * scale:
+            found.append(root)
+    return found
 
-    # 3) Wrap in an adaptor using the same parametric range
-    adapt2d = Geom2dAdaptor_Curve(hcurve2d, first, last)
 
-    # 4) Create the qualified curve (unqualified is fine here)
-    qcurve = Geom2dGcc_QualifiedCurve(adapt2d, position_constaint.value)
-    return qcurve, hcurve2d, first, last, adapt2d
-
-
-def _edge_from_circle(
-    h2d_circle: Geom2d_Circle, u1: float, u2: float, reverse: bool = False
-) -> TopoDS_Edge:
-    """Build a 3D edge on XY from a trimmed 2D circle segment [u1, u2].
-    With ``reverse`` the edge runs backwards from u2 to u1."""
-    arc2d = Geom2d_TrimmedCurve(h2d_circle, u1, u2, True)  # sense=True
-    if reverse:
-        arc2d.Reverse()
-    circle_edge = BRepBuilderAPI_MakeEdge(arc2d, _surf_xy).Edge()
-    BRepLib.BuildCurves3d_s(circle_edge)
-
-    return circle_edge
-
-
-def _param_in_trim(
-    u: float | None, first: float | None, last: float | None, h2d: Geom2d_Curve | None
+def _same_circle(
+    circles: list[tuple[np.ndarray, float, list[np.ndarray]]],
+    center: np.ndarray,
+    radius: float,
+    scale: float,
 ) -> bool:
-    """Normalize (if periodic) then test [first, last] with tolerance."""
-    if u is None or first is None or last is None or h2d is None:  # for typing
-        raise TypeError("Invalid parameters to _param_in_trim")
-    u = _norm_on_period(u, first, h2d.Period()) if h2d.IsPeriodic() else u
-    return first - TOLERANCE <= u <= last + TOLERANCE
+    return any(
+        np.linalg.norm(c - center) <= 1e-7 * scale and abs(r - radius) <= 1e-7 * scale
+        for c, r, _ in circles
+    )
 
 
-@overload
-def _as_gcc_arg(
-    obj: Edge, constaint: Tangency
-) -> tuple[
-    Geom2dGcc_QualifiedCurve, Geom2d_Curve | None, float | None, float | None, bool
-]: ...
-@overload
-def _as_gcc_arg(
-    obj: Vector, constaint: Tangency
-) -> tuple[Geom2d_CartesianPoint, None, None, None, bool]: ...
+def _circle_value(center: np.ndarray, radius: float) -> Any:
+    """A whole circle on Plane.XY, starting on its +X side"""
+    return kernel.Curve.circle(
+        (float(center[0]), float(center[1]), 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), radius
+    )
 
 
-def _as_gcc_arg(obj: Edge | Vector, constaint: Tangency) -> tuple[
-    Geom2dGcc_QualifiedCurve | Geom2d_CartesianPoint,
-    Geom2d_Curve | None,
-    float | None,
-    float | None,
-    bool,
-]:
-    """
-    Normalize input to a GCC argument.
-    Returns: (q_obj, h2d, first, last, is_edge)
-    - Edge -> (QualifiedCurve, h2d, first, last, True)
-    - Vector -> (CartesianPoint, None, None, None, False)
-    """
-    if not obj:
-        raise TypeError("Can't create a qualified curve from empty edge")
-
-    if isinstance(obj.wrapped, TopoDS_Edge):
-        return _edge_to_qualified_2d(obj.wrapped, constaint)[0:4] + (True,)
-
-    gp_pnt = gp_Pnt2d(obj.X, obj.Y)
-    return Geom2d_CartesianPoint(gp_pnt), None, None, None, False
-
-
-def _two_arc_edges_from_params(
-    circ: gp_Circ2d, u1: float, u2: float
-) -> list[TopoDS_Edge]:
-    """
-    Given two parameters on a circle, return both the forward (minor)
-    and complementary (major) arcs as TopoDS_Edge(s). Both arcs start at u1
-    and end at u2. Uses centralized normalization utilities.
-    """
-    h2d_circle = Geom2d_Circle(circ)
-    period = h2d_circle.Period()  # usually 2*pi
-
-    # Minor (forward) span
-    d = _forward_delta(u1, u2, 0.0, period)  # anchor at 0 for circle convenience
-    u1n = _norm_on_period(u1, 0.0, period)
-    u2n = _norm_on_period(u2, 0.0, period)
-
-    # Guard degeneracy
-    if d <= TOLERANCE or abs(period - d) <= TOLERANCE:
-        return ShapeList()
-
-    minor = _edge_from_circle(h2d_circle, u1n, u1n + d)
-    major = _edge_from_circle(h2d_circle, u2n, u2n + (period - d), reverse=True)
-    return [minor, major]
-
-
-def _edge_from_line(
-    p1: gp_Pnt2d,
-    p2: gp_Pnt2d,
-) -> TopoDS_Edge:
-    """
-    Build a finite Edge from two 2D contact points.
-
-    Parameters
-    ----------
-    p1, p2 : gp_Pnt2d
-        Endpoints of the line segment (in 2D).
-    edge_factory : type[Edge], optional
-        Factory for building the Edge subtype (defaults to Edge).
-
-    Returns
-    -------
-    TopoDS_Edge
-        Finite line segment between the two points.
-    """
-    v1 = BRepBuilderAPI_MakeVertex(gp_Pnt(p1.X(), p1.Y(), 0)).Vertex()
-    v2 = BRepBuilderAPI_MakeVertex(gp_Pnt(p2.X(), p2.Y(), 0)).Vertex()
-
-    mk_edge = BRepBuilderAPI_MakeEdge(v1, v2)
-    if not mk_edge.IsDone():
-        raise RuntimeError("Failed to build edge from line contacts")
-    return mk_edge.Edge()
-
-
-def _gp_lin2d_from_axis(ax: Axis) -> gp_Lin2d:
-    """Build a 2D reference line from an Axis (XY plane)."""
-    p = gp_Pnt2d(ax.position.X, ax.position.Y)
-    d = gp_Dir2d(ax.direction.X, ax.direction.Y)
-    return gp_Lin2d(gp_Ax2d(p, d))
-
-
-# def _qstr(q) -> str:  # pragma: no cover
-#     """Debugging facility that works with OCP's GccEnt enum values"""
-#     try:
-#         from OCP.GccEnt import GccEnt_enclosed, GccEnt_enclosing, GccEnt_outside
-
-#         try:
-#             from OCP.GccEnt import GccEnt_unqualified
-#         except ImportError:
-#             # Some OCCT versions name this 'noqualifier'
-#             from OCP.GccEnt import GccEnt_noqualifier as GccEnt_unqualified
-#         mapping = {
-#             GccEnt_enclosed: "enclosed",
-#             GccEnt_enclosing: "enclosing",
-#             GccEnt_outside: "outside",
-#             GccEnt_unqualified: "unqualified",
-#         }
-#         return mapping.get(q, f"unknown({int(q)})")
-#     except Exception:
-#         # Fallback if enums aren't importable for any reason
-#         return str(int(q))
-
-
-def _enclosed_circ_param_offset(
-    tangent_tuples: list[tuple[Edge | Vector, Tangency]],
-    circ: gp_Circ2d,
-    params: list[float],
-) -> list[float]:
-    """
-    Adjusts solution-circle parameters by adding pi if the solution circle is
-    enclosed within a tangent circular edge.
-
-    Only applies when at least one tangent input is non-circular: GccAna_Circ2d3Tan
-    (invoked for all-circle inputs) already computes the correct tangent direction
-    for the enclosed case, so no offset is needed there.
-    """
-    adapts = [
-        (
-            BRepAdaptor_Curve(t[0].wrapped)
-            if isinstance(t[0].wrapped, TopoDS_Edge)
-            else None
-        )
-        for t in tangent_tuples
-    ]
-    is_circ = [
-        a is not None and a.GetType() == GeomAbs_CurveType.GeomAbs_Circle
-        for a in adapts
+def _two_arcs(
+    center: np.ndarray, start: np.ndarray, end: np.ndarray
+) -> list[Any]:
+    """Both arcs of a circle from ``start`` to ``end``: anticlockwise, then
+    clockwise; none where the points coincide"""
+    radius = float(np.linalg.norm(start - center))
+    if np.linalg.norm(end - start) <= TOLERANCE or radius <= TOLERANCE:
+        return []
+    c3 = (float(center[0]), float(center[1]), 0.0)
+    s3 = (float(start[0]), float(start[1]), 0.0)
+    e3 = (float(end[0]), float(end[1]), 0.0)
+    return [
+        kernel.Curve.arc_about(c3, (0.0, 0.0, 1.0), s3, e3),
+        kernel.Curve.arc_about(c3, (0.0, 0.0, -1.0), s3, e3),
     ]
 
-    if all(is_circ):
-        return list(params)
 
-    center_pnt = circ.Location()
-    center_vrt = Vector(center_pnt.X(), center_pnt.Y(), 0)
-
-    pars = list(params)
-    for i, (par, circ_flag, t) in enumerate(zip(params, is_circ, tangent_tuples)):
-        if isinstance(t[0], Vector):
+def _arcs(
+    circles: list[tuple[np.ndarray, float, list[np.ndarray]]],
+    sagitta: Sagitta,
+    arc_ends: tuple[int, int],
+    edge_factory: Callable[[Any], Edge],
+) -> ShapeList[Edge]:
+    """The arcs of each solution circle between two of its points of tangency"""
+    solutions = []
+    for center, _radius, feet in circles:
+        arcs = _two_arcs(center, feet[arc_ends[0]], feet[arc_ends[1]])
+        if not arcs:
             continue
-        if circ_flag and (center_vrt - t[0].arc_center).length < t[0].radius:
-            pars[i] = par + pi
-
-    return pars
-
-
-def _circ_params_on_curves(
-    circ: gp_Circ2d,
-    params: list[float],
-    curves: Sequence[Geom2d_Curve | None],
-) -> list[float]:
-    """
-    Corrects solution-circle parameters the solver reports half a turn away from
-    the tangency: a parameter whose point on the solution circle is not on its
-    tangent curve is moved by pi. Point inputs, which have no curve, are left
-    as they are.
-    """
-    h2d_circle = Geom2d_Circle(circ)
-    pars = list(params)
-    for i, (par, curve) in enumerate(zip(params, curves)):
-        if curve is None:
-            continue
-        proj = Geom2dAPI_ProjectPointOnCurve(h2d_circle.Value(par), curve)
-        if proj.NbPoints() == 0 or proj.LowerDistance() > TOLERANCE:
-            pars[i] = par + pi
-    return pars
+        if sagitta == Sagitta.BOTH:
+            solutions.extend(arcs)
+        else:
+            solutions.append(sorted(arcs, key=lambda a: a.length())[sagitta.value])
+    return ShapeList([edge_factory(a) for a in solutions])
 
 
+# ---------------------------
+# Circles
+# ---------------------------
 def _make_2tan_rad_arcs(
-    *tangencies: tuple[Edge, Tangency] | Edge | Vector,  # 2
+    *tangencies: Target,  # 2
     radius: float,
     sagitta: Sagitta = Sagitta.SHORT,
     arc_ends: tuple[int, int] = (0, 1),
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
     Create all planar circular arcs of a given radius that are tangent to curve
     inputs or pass through point inputs on the XY plane.
 
-    Inputs must be coplanar with ``Plane.XY``. Non-coplanar edges are not supported.
-
     Args:
-        tangencies (tuple[Edge, PositionConstraint] | Edge | Vertex | VectorLike:
-            Curve tangency targets or point-incidence targets for the circle(s)
+        tangencies (tuple[Edge, Tangency] | Edge | Axis | Vector): the two
+            lines, circles or points the arcs touch
         radius (float): Circle radius for all candidate solutions.
+        sagitta (Sagitta): the shorter, the longer or both arcs of each circle
         arc_ends (tuple[int, int]): indices into ``tangencies`` of the tangency
             each arc starts on and the one it ends on. Defaults to (0, 1).
 
     Raises:
-        ValueError: Invalid input
-        ValueError: Invalid curve
         RuntimeError: no valid circle solutions found
 
     Returns:
-        ShapeList[Edge]: A list of planar circular edges (on XY) representing both
-            the minor and major arcs between the two tangency points for every valid
-            circle solution.
-
+        ShapeList[Edge]: the arcs between the two tangency points of every
+            solution circle
     """
+    first, second = _targets(tangencies)
+    scale = _scale([first, second], radius)
+    circles: list[tuple[np.ndarray, float, list[np.ndarray]]] = []
+    carried = 0
+    for b1 in first.branches():
+        for b2 in second.branches():
 
-    # Unpack optional per-edge qualifiers (default UNQUALIFIED)
-    tangent_tuples = [
-        t if isinstance(t, tuple) else (t, Tangency.UNQUALIFIED) for t in tangencies
-    ]
-
-    # Build inputs for GCC
-    results = [_as_gcc_arg(*t) for t in tangent_tuples]
-    q_o: tuple[Geom2dGcc_QualifiedCurve, Geom2dGcc_QualifiedCurve]
-    q_o, h_e, e_first, e_last, is_edge = map(tuple, zip(*results))
-
-    msg = "Unable to find a tangent arc"
-    try:
-        gcc = Geom2dGcc_Circ2d2TanRad(*q_o, radius, TOLERANCE)
-    except _SOLVER_ERRORS as con_err:
-        raise RuntimeError(msg) from con_err
-    if not gcc.IsDone() or gcc.NbSolutions() == 0:
-        raise RuntimeError(msg)
-
-    def _ok(i: int, u: float) -> bool:
-        """Does the given parameter value lie within the edge range?"""
-        return (
-            True if not is_edge[i] else _param_in_trim(u, e_first[i], e_last[i], h_e[i])
-        )
-
-    # ---------------------------
-    # Solutions
-    # ---------------------------
-    solutions: list[TopoDS_Edge] = []
-    for i in range(1, gcc.NbSolutions() + 1):
-        circ: gp_Circ2d = gcc.ThisSolution(i)
-        center = circ.Location()
-        sol_radius = circ.Radius()
-
-        # To handle stability issues with Gcc solver parameters
-        # on transformed curves (specifically ellipses), we use a
-        # "Verify then Correct" strategy.
-        corrected_params = []
-        valid_solution = True
-
-        # Get solver's candidate parameters
-        p_tmp = gp_Pnt2d()
-        u_circ1_s, u_arg1_s = gcc.Tangency1(i, p_tmp)
-        u_circ2_s, u_arg2_s = gcc.Tangency2(i, p_tmp)
-        solver_candidates = [(u_circ1_s, u_arg1_s), (u_circ2_s, u_arg2_s)]
-
-        for j in range(2):
-            u_circ_s, u_arg_s = solver_candidates[j]
-
-            if not is_edge[j]:
-                # Point input: the tangency point is the point itself.
-                p_s = q_o[j]
-                assert isinstance(p_s, Geom2d_CartesianPoint)
-
-                # Geom2d_CartesianPoint provides X() and Y()
-                p_s_pnt = gp_Pnt2d(p_s.X(), p_s.Y())
-                dist = p_s_pnt.Distance(center)
-
-                if abs(dist - sol_radius) < TOLERANCE:
-                    # The point is at the correct radius; calculate u_circ from the point.
-                    vec = gp_Vec2d(p_s_pnt.X() - center.X(), p_s_pnt.Y() - center.Y())
-                    u_circ_act = atan2(vec.Y(), vec.X())
-                    corrected_params.append((u_circ_act, u_arg_s))
-                else:
-                    valid_solution = False
-                    break
-                continue
-
-            # Curve input: use the "Verify then Correct" strategy.
-            p_s = h_e[j].Value(u_arg_s)
-            dist = p_s.Distance(center)
-
-            # 1. Verify: If solver's point is correct and within trimmed range, use it.
-            if abs(dist - sol_radius) < TOLERANCE and _ok(j, u_arg_s):
-                corrected_params.append((u_circ_s, u_arg_s))
-            else:
-                # 2. Correct: Project center onto curve to find the actual tangency point.
-                proj = Geom2dAPI_ProjectPointOnCurve(
-                    gp_Pnt2d(center.X(), center.Y()), h_e[j]
+            def miss(t: np.ndarray, b1=b1, b2=b2) -> np.ndarray:
+                feet, towards = first.driven(t, b1)
+                centers = feet + radius * towards
+                own = first.radius_to(centers, b1)
+                return np.where(
+                    np.abs(own - radius) <= 1e-6 * max(radius, 1.0),
+                    second.radius_to(centers, b2) - radius,
+                    np.nan,
                 )
-                if proj.NbPoints() == 0:
-                    valid_solution = False
-                    break
 
-                u_arg_act = proj.LowerDistanceParameter()
-                p_act = h_e[j].Value(u_arg_act)
+            for t in _roots(miss, -pi / 2, pi / 2, scale):
+                feet, towards = first.driven(np.array([t]), b1)
+                center = feet[0] + radius * towards[0]
+                carried += 1
+                touches = [feet[0], second.foot(center, b2)]
+                if not all(g.holds(f) for g, f in zip((first, second), touches)):
+                    continue
+                if not _same_circle(circles, center, radius, scale):
+                    circles.append((center, radius, touches))
+    if carried == 0:
+        raise RuntimeError("Unable to find a tangent arc")
+    return _arcs(circles, sagitta, arc_ends, edge_factory)
 
-                # Verify that the projected point is actually at the correct radius.
-                if abs(p_act.Distance(center) - sol_radius) > TOLERANCE:
-                    valid_solution = False
-                    break
 
-                if not _ok(j, u_arg_act):
-                    valid_solution = False
-                    break
+def _centers_along(
+    center_on: Edge | Axis,
+) -> tuple[Callable[[np.ndarray], np.ndarray], float, float]:
+    """Points along the curve a centre must lie on, by a parameter, and the
+    parameter's range"""
+    if isinstance(center_on, Axis):
+        origin = np.array([center_on.position.X, center_on.position.Y])
+        direction = np.array([center_on.direction.X, center_on.direction.Y])
 
-                # Calculate corresponding circle parameter (u_circ) from tangency point.
-                vec = gp_Vec2d(p_act.X() - center.X(), p_act.Y() - center.Y())
-                u_circ_act = atan2(vec.Y(), vec.X())
-                corrected_params.append((u_circ_act, u_arg_act))
+        def on_axis(t: np.ndarray) -> np.ndarray:
+            return origin + np.outer(np.tan(t), direction)
 
-        if not valid_solution:
-            continue
+        return on_axis, -pi / 2, pi / 2
+    if getattr(center_on, "_dim", None) != 1 or isinstance(center_on.wrapped, kernel.WIRES):
+        raise TypeError("center_on must be an Edge (line/circle/curve) or an Axis")
+    if center_on.is_empty:
+        raise TypeError("center_on must be an Edge (line/circle/curve) or an Axis")
+    curve = center_on.wrapped
+    curve = curve if isinstance(curve, kernel.Curve) else curve.to_curve()
+    low, high = curve.interval
+    span = high - low
 
-        # Each arc runs from the first of arc_ends to the second
-        u_circ1, _ = corrected_params[arc_ends[0]]
-        u_circ2, _ = corrected_params[arc_ends[1]]
+    def on_curve(t: np.ndarray) -> np.ndarray:
+        return np.array([curve.point_at(float(x))[:2] for x in t]).reshape(-1, 2)
 
-        # Build BOTH sagitta arcs and select by LengthConstraint
-        if sagitta == Sagitta.BOTH:
-            solutions.extend(_two_arc_edges_from_params(circ, u_circ1, u_circ2))
-        else:
-            arcs = _two_arc_edges_from_params(circ, u_circ1, u_circ2)
-            arcs = sorted(
-                arcs, key=lambda e: GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(e))
-            )
-            solutions.append(arcs[sagitta.value])
-    return ShapeList([edge_factory(e) for e in solutions])
+    return on_curve, low - span * 1e-9, high + span * 1e-9
 
 
 def _make_2tan_on_arcs(
-    *tangencies: tuple[Edge, Tangency] | Edge | Vector,  # 2
-    center_on: Edge,
+    *tangencies: Target,  # 2
+    center_on: Edge | Axis,
     sagitta: Sagitta = Sagitta.SHORT,
     arc_ends: tuple[int, int] = (0, 1),
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
-    Create all planar circular arcs whose circle is tangent to two objects and whose
-    CENTER lies on a given locus (line/circle/curve) on the XY plane.
+    Create planar circular arcs tangent to two inputs (lines, circles or
+    points) whose centres lie on ``center_on``.
 
-    Notes
-    -----
-    - `center_on` is treated as a **center locus** (not a tangency target).
-    - `arc_ends` holds the indices into `tangencies` of the tangency each arc
-      starts on and the one it ends on.
+    Raises:
+        RuntimeError: no valid circle solutions found
+
+    Returns:
+        ShapeList[Edge]: the arcs between the two tangency points of every
+            solution circle
     """
+    first, second = _targets(tangencies)
+    along, low, high = _centers_along(center_on)
+    scale = _scale([first, second])
+    circles: list[tuple[np.ndarray, float, list[np.ndarray]]] = []
+    carried = 0
+    for b1 in first.branches():
+        for b2 in second.branches():
 
-    # Unpack optional per-edge qualifiers (default UNQUALIFIED)
-    tangent_tuples = [
-        t if isinstance(t, tuple) else (t, Tangency.UNQUALIFIED)
-        for t in list(tangencies) + [center_on]
-    ]
+            def miss(t: np.ndarray, b1=b1, b2=b2) -> np.ndarray:
+                centers = along(t)
+                r1 = first.radius_to(centers, b1)
+                r2 = second.radius_to(centers, b2)
+                return np.where((r1 > TOLERANCE) & (r2 > TOLERANCE), r1 - r2, np.nan)
 
-    # Build inputs for GCC
-    results = [_as_gcc_arg(*t) for t in tangent_tuples]
-    q_o: tuple[
-        Geom2dGcc_QualifiedCurve, Geom2dGcc_QualifiedCurve, Geom2dGcc_QualifiedCurve
-    ]
-    q_o, h_e, e_first, e_last, is_edge = map(tuple, zip(*results))
-    adapt_on = Geom2dAdaptor_Curve(h_e[2], e_first[2], e_last[2])
-
-    # Provide initial middle guess parameters for all of the edges
-    guesses: list[float] = [
-        (e_last[i] - e_first[i]) / 2 + e_first[i]
-        for i in range(len(tangent_tuples))
-        if is_edge[i]
-    ]
-
-    msg = "Unable to find a tangent arc with center_on constraint"
-    try:
-        if sum(is_edge) > 1:
-            gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE, *guesses)
-        else:
-            assert isinstance(q_o[0], Geom2d_Point)
-            assert isinstance(q_o[1], Geom2d_Point)
-            gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE)
-    except _SOLVER_ERRORS as con_err:
-        raise RuntimeError(msg) from con_err
-
-    if not gcc.IsDone() or gcc.NbSolutions() == 0:
-        raise RuntimeError(msg)
-
-    def _ok(i: int, u: float) -> bool:
-        """Does the given parameter value lie within the edge range?"""
-        return (
-            True if not is_edge[i] else _param_in_trim(u, e_first[i], e_last[i], h_e[i])
-        )
-
-    # ---------------------------
-    # Solutions
-    # ---------------------------
-    solutions: list[TopoDS_Edge] = []
-    for i in range(1, gcc.NbSolutions() + 1):
-        circ: gp_Circ2d = gcc.ThisSolution(i)
-
-        # With a circular center locus the solver can return circles that miss
-        # a point input, which are not solutions
-        center = circ.Location()
-        if any(
-            abs(center.Distance(gp_Pnt2d(t[0].X, t[0].Y)) - circ.Radius()) > TOLERANCE
-            for t in tangent_tuples[:2]
-            if isinstance(t[0], Vector)
-        ):
-            continue
-
-        # Tangency on curve 1
-        p1 = gp_Pnt2d()
-        u_circ1, u_arg1 = gcc.Tangency1(i, p1)
-        if not _ok(0, u_arg1):
-            continue
-
-        # Tangency on curve 2
-        p2 = gp_Pnt2d()
-        u_circ2, u_arg2 = gcc.Tangency2(i, p2)
-        if not _ok(1, u_arg2):
-            continue
-
-        # The solver can report a parameter half a turn from the tangency, so
-        # each one is checked against its curve
-        u_circs = _circ_params_on_curves(circ, [u_circ1, u_circ2], h_e)
-        # Each arc runs from the first of arc_ends to the second
-        u_circ1, u_circ2 = u_circs[arc_ends[0]], u_circs[arc_ends[1]]
-
-        # Build sagitta arc(s) and select by LengthConstraint
-        if sagitta == Sagitta.BOTH:
-            solutions.extend(_two_arc_edges_from_params(circ, u_circ1, u_circ2))
-        else:
-            arcs = _two_arc_edges_from_params(circ, u_circ1, u_circ2)
-            arcs = sorted(
-                arcs, key=lambda e: GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(e))
-            )
-            solutions.append(arcs[sagitta.value])
-
-    return ShapeList([edge_factory(e) for e in solutions])
+            for t in _roots(miss, low, high, scale):
+                center = along(np.array([t]))[0]
+                radius = float(first.radius_to(center[None, :], b1)[0])
+                carried += 1
+                touches = [first.foot(center, b1), second.foot(center, b2)]
+                if not all(g.holds(f) for g, f in zip((first, second), touches)):
+                    continue
+                if not _same_circle(circles, center, radius, scale):
+                    circles.append((center, radius, touches))
+    if carried == 0:
+        raise RuntimeError("Unable to find a tangent arc with center_on constraint")
+    return _arcs(circles, sagitta, arc_ends, edge_factory)
 
 
 def _make_3tan_arcs(
-    *tangencies: tuple[Edge, Tangency] | Edge | Vector,  # 3
+    *tangencies: Target,  # 3
     sagitta: Sagitta = Sagitta.SHORT,
     arc_ends: tuple[int, int] = (0, 1),
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
-    Create planar circular arc(s) on XY tangent to three provided objects.
+    Create planar circular arcs tangent to three inputs (lines, circles or
+    points).
 
-    The circle is determined by the three tangency constraints; the returned arc(s)
-    run from the tangency point on `tangencies[arc_ends[0]]` to the one on
-    `tangencies[arc_ends[1]]`, by default from `tangencies[0]` to `tangencies[1]`.
-    Use `sagitta` to select the shorter/longer (or both) arc.
-    Inputs must be representable on Plane.XY, with any points after the edges.
+    Raises:
+        RuntimeError: no valid circle solutions found
+
+    Returns:
+        ShapeList[Edge]: the arcs between two of the tangency points of every
+            solution circle
     """
+    targets = _targets(tangencies)
+    first, second, third = targets
+    scale = _scale(targets)
+    circles: list[tuple[np.ndarray, float, list[np.ndarray]]] = []
+    carried = 0
+    for b1 in first.branches():
+        for b2 in second.branches():
+            for b3 in third.branches():
 
-    # Unpack optional per-edge qualifiers (default UNQUALIFIED)
-    tangent_tuples = [
-        t if isinstance(t, tuple) else (t, Tangency.UNQUALIFIED) for t in tangencies
-    ]
+                def solve(t: np.ndarray, b1=b1, b2=b2) -> tuple[np.ndarray, np.ndarray]:
+                    """The circles touching the first two targets at t"""
+                    feet, towards = first.driven(t, b1)
+                    radius = second.radius_through(feet, towards, b2)
+                    centers = feet + radius[:, None] * towards
+                    slack = 1e-6 * np.maximum(radius, 1.0)
+                    good = (
+                        np.isfinite(radius)
+                        & (radius > TOLERANCE)
+                        & (np.abs(second.radius_to(centers, b2) - radius) <= slack)
+                        & (np.abs(first.radius_to(centers, b1) - radius) <= slack)
+                    )
+                    return np.where(good, radius, np.nan), centers
 
-    # Build inputs for GCC
-    results = [_as_gcc_arg(*t) for t in tangent_tuples]
-    q_o: tuple[
-        Geom2dGcc_QualifiedCurve, Geom2dGcc_QualifiedCurve, Geom2dGcc_QualifiedCurve
-    ]
-    q_o, h_e, e_first, e_last, is_edge = map(tuple, zip(*results))
+                def miss(t: np.ndarray, b3=b3, solve=solve) -> np.ndarray:
+                    radius, centers = solve(t)
+                    return third.radius_to(centers, b3) - radius
 
-    # Provide initial middle guess parameters for all of the edges - points,
-    # which are always last, take none
-    guesses: list[float] = [
-        (e_last[i] - e_first[i]) / 2 + e_first[i] for i in range(3) if is_edge[i]
-    ]
-
-    # Generate all valid circles tangent to the 3 inputs
-    msg = "Unable to find a circle tangent to all three objects"
-    try:
-        gcc = Geom2dGcc_Circ2d3Tan(*q_o, TOLERANCE, *guesses)
-    except _SOLVER_ERRORS as con_err:
-        raise RuntimeError(msg) from con_err
-    if not gcc.IsDone() or gcc.NbSolutions() == 0:
-        raise RuntimeError(msg)
-
-    def _ok(i: int, u: float) -> bool:
-        """Does the given parameter value lie within the edge range?"""
-        return (
-            True if not is_edge[i] else _param_in_trim(u, e_first[i], e_last[i], h_e[i])
-        )
-
-    # ---------------------------
-    # Enumerate solutions
-    # ---------------------------
-    out_topos: list[TopoDS_Edge] = []
-    for i in range(1, gcc.NbSolutions() + 1):
-        circ: gp_Circ2d = gcc.ThisSolution(i)
-
-        # Look at all of the solutions
-        # h2d_circle = Geom2d_Circle(circ)
-        # arc2d = Geom2d_TrimmedCurve(h2d_circle, 0, 2 * pi, True)
-        # out_topos.append(BRepBuilderAPI_MakeEdge(arc2d, _surf_xy).Edge())
-        # continue
-
-        # Tangency on curve 1
-        p1 = gp_Pnt2d()
-        u_circ1, u_arg1 = gcc.Tangency1(i, p1)
-        if not _ok(0, u_arg1):
-            continue
-
-        # Tangency on curve 2
-        p2 = gp_Pnt2d()
-        u_circ2, u_arg2 = gcc.Tangency2(i, p2)
-        if not _ok(1, u_arg2):
-            continue
-
-        # Tangency on curve 3
-        p3 = gp_Pnt2d()
-        u_circ3, u_arg3 = gcc.Tangency3(i, p3)
-        if not _ok(2, u_arg3):
-            continue
-
-        # The solver can report a parameter half a turn from the tangency. With
-        # a point among the inputs when it does so depends on the order of the
-        # inputs, so each parameter is checked against its curve instead
-        u_circs = [u_circ1, u_circ2, u_circ3]
-        if all(is_edge):
-            u_circs = _enclosed_circ_param_offset(tangent_tuples, circ, u_circs)
-        else:
-            u_circs = _circ_params_on_curves(circ, u_circs, h_e)
-        # Each arc runs from the first of arc_ends to the second; the remaining
-        # tangency validates the circle without defining an arc endpoint
-        u_circ1, u_circ2 = u_circs[arc_ends[0]], u_circs[arc_ends[1]]
-
-        # Build arc(s) between u_circ1 and u_circ2 per LengthConstraint
-        if sagitta == Sagitta.BOTH:
-            out_topos.extend(_two_arc_edges_from_params(circ, u_circ1, u_circ2))
-        else:
-            arcs = _two_arc_edges_from_params(circ, u_circ1, u_circ2)
-            arcs = sorted(
-                arcs,
-                key=lambda e: GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(e)),
-            )
-            out_topos.append(arcs[sagitta.value])
-
-    return ShapeList([edge_factory(e) for e in out_topos])
+                for t in _roots(miss, -pi / 2, pi / 2, scale):
+                    radius_a, centers = solve(np.array([t]))
+                    radius, center = float(radius_a[0]), centers[0]
+                    if not np.isfinite(radius):
+                        continue
+                    carried += 1
+                    touches = [
+                        target.foot(center, branch)
+                        for target, branch in zip(targets, (b1, b2, b3))
+                    ]
+                    if not all(g.holds(f) for g, f in zip(targets, touches)):
+                        continue
+                    if not _same_circle(circles, center, radius, scale):
+                        circles.append((center, radius, touches))
+    if carried == 0:
+        raise RuntimeError("Unable to find a circle tangent to all three objects")
+    return _arcs(circles, sagitta, arc_ends, edge_factory)
 
 
 def _make_tan_cen_arcs(
-    tangency: tuple[Edge, Tangency] | Edge | Vector,
+    tangency: Target,
     *,
     center: VectorLike | Vertex,
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
-    Create planar circle(s) on XY whose center is fixed and that are tangent to a
-    curve input or pass through a point input.
+    Create the full circles about ``center`` tangent to a line or circle, or
+    through a point.
 
-    Notes
-    -----
-    - With a **fixed center** and a single tangency constraint, the natural geometric
-      result is a full circle; there are no second endpoints to define an arc span.
-      This routine therefore returns closed circular edges (full 2π trims).
-    - If the tangency target is a point (Vertex/VectorLike), the circle is the one
-      centered at `center` and passing through that point (built directly).
+    Returns:
+        ShapeList[Edge]: the circles
     """
-
-    # Unpack optional qualifier on the tangency arg (edges only)
-    if isinstance(tangency, tuple):
-        object_one, obj1_qual = tangency
-    else:
-        object_one, obj1_qual = tangency, Tangency.UNQUALIFIED
-
-    # ---------------------------
-    # Build fixed center (gp_Pnt2d)
-    # ---------------------------
     if isinstance(center, Vertex):
         loc_xyz = center.position if center.position is not None else Vector(0, 0)
-        base = Vector(center)
-        c2d = gp_Pnt2d(base.X + loc_xyz.X, base.Y + loc_xyz.Y)
+        middle = Vector(center) + loc_xyz
     else:
-        v = Vector(center)
-        c2d = gp_Pnt2d(v.X, v.Y)
-
-    # ---------------------------
-    # Tangency input
-    # ---------------------------
-    q_o1, h_e1, e1_first, e1_last, is_edge1 = _as_gcc_arg(object_one, obj1_qual)
-
-    solutions_topo: list[TopoDS_Edge] = []
-
-    # Case A: tangency target is a point -> circle passes through that point
-    if not is_edge1 and isinstance(q_o1, Geom2d_CartesianPoint):
-        p = q_o1.Pnt2d()
-        # radius = distance(center, point)
-        dx, dy = p.X() - c2d.X(), p.Y() - c2d.Y()
-        r = (dx * dx + dy * dy) ** 0.5
-        if r <= TOLERANCE:
-            # Center coincides with point: no valid circle
-            return ShapeList([])
-        # Build full circle
-        circ = gp_Circ2d(gp_Ax2d(c2d, gp_Dir2d(1.0, 0.0)), r)
-        h2d = Geom2d_Circle(circ)
-        per = h2d.Period()
-        solutions_topo.append(_edge_from_circle(h2d, 0.0, per))
-
-    else:
-        assert isinstance(q_o1, Geom2dGcc_QualifiedCurve)
-        # Case B: tangency target is a curve/edge (qualified curve)
-        gcc = Geom2dGcc_Circ2dTanCen(q_o1, Geom2d_CartesianPoint(c2d), TOLERANCE)
-        assert (
-            gcc.IsDone() and gcc.NbSolutions() > 0
-        ), "Unexpected: GCC failed to return a tangent circle"
-
-        for i in range(1, gcc.NbSolutions() + 1):
-            circ = gcc.ThisSolution(i)  # gp_Circ2d
-
-            # Validate tangency lies on trimmed span if the target is an Edge
-            p1 = gp_Pnt2d()
-            _u_on_circ, u_on_arg = gcc.Tangency1(i, p1)
-            if is_edge1 and not _param_in_trim(u_on_arg, e1_first, e1_last, h_e1):
-                continue
-
-            # Emit full circle (2π trim)
-            h2d = Geom2d_Circle(circ)
-            per = h2d.Period()
-            solutions_topo.append(_edge_from_circle(h2d, 0.0, per))
-
-    return ShapeList([edge_factory(e) for e in solutions_topo])
+        middle = Vector(center)
+    at = np.array([middle.X, middle.Y])
+    (target,) = _targets([tangency])
+    solutions = []
+    for branch in target.branches():
+        radius = float(target.radius_to(at[None, :], branch)[0])
+        if radius <= TOLERANCE:
+            continue
+        if not target.holds(target.foot(at, branch)):
+            continue
+        if any(abs(radius - r) <= TOLERANCE for r in solutions):
+            continue
+        solutions.append(radius)
+    return ShapeList([edge_factory(_circle_value(at, r)) for r in solutions])
 
 
 def _make_tan_on_rad_arcs(
-    tangency: tuple[Edge, Tangency] | Edge | Vector,
+    tangency: Target,
     *,
-    center_on: Edge,
+    center_on: Edge | Axis,
     radius: float,
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
-    Create planar circle(s) on XY that:
-      - are tangent to a curve input or pass through a point input, and
-      - have a fixed radius, and
-      - have their CENTER constrained to lie on a given locus curve.
+    Create the full circles of ``radius`` tangent to a line or circle, or
+    through a point, whose centres lie on ``center_on``.
 
-    Notes
-    -----
-    - The center locus must be a 2D curve (line/circle/any Geom2d curve) — i.e. an Edge
-      after projection to XY.
-    - With only one tangency, the natural geometric result is a full circle; arc cropping
-      would require an additional endpoint constraint. This routine therefore returns
-      closed circular edges (2π trims) for each valid solution.
+    Raises:
+        RuntimeError: no solution circles found
+
+    Returns:
+        ShapeList[Edge]: the circles
     """
-
-    # --- unpack optional qualifier on the tangency arg (edges only) ---
-    if isinstance(tangency, tuple):
-        object_one, obj1_qual = tangency
-    else:
-        object_one, obj1_qual = tangency, Tangency.UNQUALIFIED
-
-    # --- build tangency input (point/edge) ---
-    q_o1, h_e1, e1_first, e1_last, is_edge1 = _as_gcc_arg(object_one, obj1_qual)
-
-    # --- center locus ('center_on') must be a curve; ignore any qualifier there ---
+    (target,) = _targets([tangency])
     on_obj = center_on[0] if isinstance(center_on, tuple) else center_on
-    if not isinstance(on_obj.wrapped, TopoDS_Edge):
-        raise TypeError("center_on must be an Edge (line/circle/curve) for TanOnRad.")
+    along, low, high = _centers_along(on_obj)
+    scale = _scale([target], radius)
+    circles: list[tuple[np.ndarray, float, list[np.ndarray]]] = []
+    for branch in target.branches():
 
-    # Project the center locus Edge to 2D (XY)
-    _, h_on2d, on_first, on_last, adapt_on = _edge_to_qualified_2d(
-        on_obj.wrapped, Tangency.UNQUALIFIED
-    )
-    gcc = Geom2dGcc_Circ2dTanOnRad(q_o1, adapt_on, radius, TOLERANCE)
+        def miss(t: np.ndarray, branch=branch) -> np.ndarray:
+            return target.radius_to(along(t), branch) - radius
 
-    if not gcc.IsDone() or gcc.NbSolutions() == 0:
+        for t in _roots(miss, low, high, scale):
+            center = along(np.array([t]))[0]
+            if not target.holds(target.foot(center, branch)):
+                continue
+            if not _same_circle(circles, center, radius, scale):
+                circles.append((center, radius, []))
+    if not circles:
         raise RuntimeError("Unable to find circle(s) for TanOnRad constraints")
-
-    def _ok1(u: float) -> bool:
-        return True if not is_edge1 else _param_in_trim(u, e1_first, e1_last, h_e1)
-
-    # --- enumerate solutions; emit full circles (2π trims) ---
-    out_topos: list[TopoDS_Edge] = []
-    for i in range(1, gcc.NbSolutions() + 1):
-        circ: gp_Circ2d = gcc.ThisSolution(i)
-
-        # Validate tangency lies on trimmed span when the target is an Edge
-        p = gp_Pnt2d()
-        _u_on_circ, u_on_arg = gcc.Tangency1(i, p)
-        if not _ok1(u_on_arg):
-            continue
-
-        # Center must lie on the trimmed center_on curve segment
-        center2d = circ.Location()  # gp_Pnt2d
-
-        # Project center onto the (trimmed) 2D locus
-        proj = Geom2dAPI_ProjectPointOnCurve(center2d, h_on2d)
-        u_on = tcast(float, proj.Parameter(1))
-
-        # Respect the trimmed interval (handles periodic curves too)
-        if not _param_in_trim(u_on, on_first, on_last, h_on2d):
-            continue
-
-        h2d = Geom2d_Circle(circ)
-        per = h2d.Period()
-        out_topos.append(_edge_from_circle(h2d, 0.0, per))
-
-    return ShapeList([edge_factory(e) for e in out_topos])
+    return ShapeList([edge_factory(_circle_value(c, r)) for c, r, _ in circles])
 
 
-# -----------------------------------------------------------------------------
-# Line solvers (siblings of constrained arcs)
-# -----------------------------------------------------------------------------
+# ---------------------------
+# Lines
+# ---------------------------
+def _line_value(start: np.ndarray, end: np.ndarray) -> Any:
+    """A line on Plane.XY between two points"""
+    if np.linalg.norm(end - start) <= TOLERANCE:
+        raise RuntimeError("Failed to build edge from line contacts")
+    return kernel.Curve.line(
+        (float(start[0]), float(start[1]), 0.0), (float(end[0]), float(end[1]), 0.0)
+    )
+
+
+def _edge_from_line(p1: VectorLike, p2: VectorLike) -> Any:
+    """A finite line between two points of Plane.XY"""
+    a, b = Vector(p1), Vector(p2)
+    return _line_value(np.array([a.X, a.Y]), np.array([b.X, b.Y]))
+
+
+def _line_side_ok(target: _Target, start: np.ndarray, end: np.ndarray) -> bool:
+    """Is a circle on the side of a line running from start to end that its
+    qualifier asks for: ENCLOSING puts it to the left, the line's interior,
+    OUTSIDE to the right"""
+    direction = end - start
+    offset = target.origin - start
+    left = direction[0] * offset[1] - direction[1] * offset[0] > 0
+    if target.qualifier == Tangency.ENCLOSING:
+        return left
+    if target.qualifier == Tangency.OUTSIDE:
+        return not left
+    return True
 
 
 def _make_2tan_lines(
-    tangency1: tuple[Edge, Tangency] | Edge,
-    tangency2: tuple[Edge, Tangency] | Edge | Vector,
+    tangency1: Target,
+    tangency2: Target,
     *,
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
-    Construct line(s) tangent to two curves.
+    Construct the lines tangent to a circle and to another circle or through
+    a point, each from its point of tangency on the first to that on the
+    second (or the point).
 
-    Parameters
-    ----------
-    curve1, curve2 : Edge
-        Target curves.
+    Raises:
+        RuntimeError: no tangent lines
 
-    Returns
-    -------
-    ShapeList[Edge]
-        Finite tangent line(s).
+    Returns:
+        ShapeList[Edge]: the tangent lines
     """
-    if isinstance(tangency1, tuple):
-        object_one, obj1_qual = tangency1
-    else:
-        object_one, obj1_qual = tangency1, Tangency.UNQUALIFIED
-    q1, c1, _, _, _ = _as_gcc_arg(object_one, obj1_qual)
-
-    if isinstance(tangency2, Vector):
-        pnt_2d = gp_Pnt2d(tangency2.X, tangency2.Y)
-        gcc = Geom2dGcc_Lin2d2Tan(q1, pnt_2d, TOLERANCE)
-    else:
-        if isinstance(tangency2, tuple):
-            object_two, obj2_qual = tangency2
-        else:
-            object_two, obj2_qual = tangency2, Tangency.UNQUALIFIED
-        q2, c2, _, _, _ = _as_gcc_arg(object_two, obj2_qual)
-        gcc = Geom2dGcc_Lin2d2Tan(q1, q2, TOLERANCE)
-
-    if not gcc.IsDone() or gcc.NbSolutions() == 0:
+    first, second = _targets([tangency1, tangency2])
+    if first.kind == "point":
+        first, second = second, first
+    if first.kind != "circle" or second.kind == "line":
         raise RuntimeError("Unable to find common tangent line(s)")
-
-    out_edges: list[TopoDS_Edge] = []
-    for i in range(1, gcc.NbSolutions() + 1):
-        lin2d = Geom2d_Line(gcc.ThisSolution(i))
-
-        # Two tangency points - Note Tangency1/Tangency2 can use different
-        # indices for the same line
-        inter_cc = Geom2dAPI_InterCurveCurve(lin2d, c1)
-        pt1 = inter_cc.Point(1)  # There will always be one tangent intersection
-
-        if isinstance(tangency2, Vector):
-            pt2 = gp_Pnt2d(tangency2.X, tangency2.Y)
-        else:
-            inter_cc = Geom2dAPI_InterCurveCurve(lin2d, c2)
-            pt2 = inter_cc.Point(1)
-
-        # Skip degenerate lines
-        separation = pt1.Distance(pt2)
-        if isnan(separation) or separation < TOLERANCE:
+    o1, r1 = first.origin, first.radius
+    o2 = second.origin
+    r2 = second.radius if second.kind == "circle" else 0.0
+    between = o2 - o1
+    distance = float(np.linalg.norm(between))
+    found: list[tuple[np.ndarray, np.ndarray]] = []
+    if distance <= TOLERANCE:
+        if abs(r1 - r2) <= TOLERANCE:
+            return ShapeList()  # the same circle: no line between two points
+        raise RuntimeError("Unable to find common tangent line(s)")
+    along = between / distance
+    across = np.array([-along[1], along[0]])
+    for s2 in (1.0, -1.0) if r2 > 0 else (1.0,):
+        # a line nu.x + k = 0 with each centre at its signed distance
+        a = (s2 * r2 - r1) / distance
+        if abs(a) > 1 + 1e-12:
             continue
-
-        out_edges.append(_edge_from_line(pt1, pt2))
-    return ShapeList([edge_factory(e) for e in out_edges])
+        b = np.sqrt(max(0.0, 1 - a * a))
+        for sign in (1.0, -1.0) if b > 1e-12 else (1.0,):
+            nu = -a * along + sign * b * across
+            nu = -nu  # so that the signed distance of o1 is r1
+            foot1 = o1 - r1 * nu
+            foot2 = o2 - s2 * r2 * nu
+            if any(
+                np.linalg.norm(foot1 - f1) <= TOLERANCE
+                and np.linalg.norm(foot2 - f2) <= TOLERANCE
+                for f1, f2 in found
+            ):
+                continue
+            found.append((foot1, foot2))
+    if not found:
+        raise RuntimeError("Unable to find common tangent line(s)")
+    lines = []
+    for foot1, foot2 in found:
+        if np.linalg.norm(foot2 - foot1) < TOLERANCE:
+            continue
+        if not (first.holds(foot1) and _line_side_ok(first, foot1, foot2)):
+            continue
+        if second.kind == "circle" and not (
+            second.holds(foot2) and _line_side_ok(second, foot1, foot2)
+        ):
+            continue
+        lines.append(_line_value(foot1, foot2))
+    return ShapeList([edge_factory(line) for line in lines])
 
 
 def _make_tan_oriented_lines(
-    tangency: tuple[Edge, Tangency] | Edge,
+    tangency: Target,
     reference: Axis,
     angle: float,  # radians; absolute angle offset from `reference`
     *,
-    edge_factory: Callable[[TopoDS_Edge], Edge],
+    edge_factory: Callable[[Any], Edge],
 ) -> ShapeList[Edge]:
     """
-    Construct line(s) tangent to a curve and forming a given angle with a
-    reference line (Axis) per Geom2dGcc_Lin2dTanObl. Trimmed between:
-    - the tangency point on the curve, and
-    - the intersection with the reference line.
-    """
-    if isinstance(tangency, tuple):
-        object_one, obj1_qual = tangency
-    else:
-        object_one, obj1_qual = tangency, Tangency.UNQUALIFIED
+    Construct the lines tangent to a circle at ``angle`` to ``reference``,
+    each from its point of tangency to where it meets the reference.
 
+    Raises:
+        ValueError: the reference is perpendicular to Plane.XY
+
+    Returns:
+        ShapeList[Edge]: the tangent lines
+    """
     if abs(abs(reference.direction.Z) - 1) < TOLERANCE:
         raise ValueError("reference Axis can't be perpendicular to Plane.XY")
-
-    q_curve, _, _, _, _ = _as_gcc_arg(object_one, obj1_qual)
-
-    # reference axis direction (2D angle in radians)
-    ref_dir = reference.direction
-    theta_ref = atan2(ref_dir.Y, ref_dir.X)
-
-    # total absolute angle
-    theta_abs = theta_ref + angle
-
-    dir2d = gp_Dir2d(cos(theta_abs), sin(theta_abs))
-
-    # Reference axis as gp_Lin2d
-    ref_lin = _gp_lin2d_from_axis(reference)
-
-    # Note that is seems impossible for Geom2dGcc_Lin2dTanObl to provide no solutions
-    gcc = Geom2dGcc_Lin2dTanObl(q_curve, ref_lin, TOLERANCE, angle)
-
-    out: list[TopoDS_Edge] = []
-    for i in range(1, gcc.NbSolutions() + 1):
-        # Tangency on the curve
-        p_tan = gp_Pnt2d()
-        gcc.Tangency1(i, p_tan)
-
-        tan_line = gp_Lin2d(p_tan, dir2d)
-
-        # Intersect with reference axis
-        # Note: Intersection2 doesn't seem reliable
-        inter = IntAna2d_AnaIntersection(tan_line, ref_lin)
-        if not inter.IsDone() or inter.NbPoints() == 0:
+    (target,) = _targets([tangency])
+    if target.kind != "circle":
+        raise RuntimeError("Unable to find a tangent line")
+    theta = atan2(reference.direction.Y, reference.direction.X) + angle
+    direction = np.array([cos(theta), sin(theta)])
+    ref_origin = np.array([reference.position.X, reference.position.Y])
+    ref_direction = np.array([reference.direction.X, reference.direction.Y])
+    ref_direction /= np.linalg.norm(ref_direction)
+    left = np.array([-direction[1], direction[0]])
+    out = []
+    for side in (1.0, -1.0):
+        foot = target.origin + side * target.radius * left
+        if not target.holds(foot):
             continue
-        p_isect = inter.Point(1).Value()
-
-        # Skip degenerate lines
-        separation = p_tan.Distance(p_isect)
-        if isnan(separation) or separation < TOLERANCE:
+        # where the line through the foot meets the reference
+        cross = direction[0] * ref_direction[1] - direction[1] * ref_direction[0]
+        if abs(cross) < 1e-12:
             continue
-
-        out.append(_edge_from_line(p_tan, p_isect))
-
-    return ShapeList([edge_factory(e) for e in out])
+        offset = ref_origin - foot
+        along = (offset[0] * ref_direction[1] - offset[1] * ref_direction[0]) / cross
+        meet = foot + along * direction
+        if np.linalg.norm(meet - foot) < TOLERANCE:
+            continue
+        if not _line_side_ok(target, foot, foot + direction):
+            continue
+        out.append(_line_value(foot, meet))
+    return ShapeList([edge_factory(line) for line in out])

@@ -238,7 +238,6 @@ class TestCopiesAroundNewGeometry(unittest.TestCase):
         self.assertEqual(len(face.inner_wires()), 1)
         self.assertAlmostEqual((-face).normal_at().Z, -face.normal_at().Z, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_edge_copies_keep_attributes(self):
         edge = Edge.make_line((0, 0, 0), (1, 0, 0))
         edge.label = "line"

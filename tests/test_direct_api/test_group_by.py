@@ -111,7 +111,6 @@ class TestGroupBy(unittest.TestCase):
             "[[Vertex(0.0, 0.0, 0.0), Vertex(0.0, 1.0, 0.0), Vertex(1.0, 0.0, 0.0), Vertex(1.0, 1.0, 0.0)], [Vertex(0.0, 0.0, 1.0), Vertex(0.0, 1.0, 1.0), Vertex(1.0, 0.0, 1.0), Vertex(1.0, 1.0, 1.0)]]",
         )
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_properties(self):
 
         c1 = CenterArc((-5, 0), 2, 0, 360)
@@ -120,7 +119,6 @@ class TestGroupBy(unittest.TestCase):
         longest_lines = lines.group_by(Edge.length)[-1]
         self.assertEqual(len(longest_lines), 2)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_callable(self):
         def edge_length(e: Edge) -> float:
             return e.length

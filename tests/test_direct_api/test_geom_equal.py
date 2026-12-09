@@ -34,6 +34,7 @@ class TestEdgeGeomEqualLine:
 class TestEdgeGeomEqualCircle:
     """Tests for Edge.geom_equal with CIRCLE type."""
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_same_circle(self):
         c1 = Circle(10)
         c2 = Circle(10)
@@ -42,6 +43,7 @@ class TestEdgeGeomEqualCircle:
         assert e1.geom_type == GeomType.CIRCLE
         assert e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_radius(self):
         c1 = Circle(10)
         c2 = Circle(11)
@@ -59,6 +61,7 @@ class TestEdgeGeomEqualCircle:
         e2 = Edge.make_circle(10, start_angle=0, end_angle=180)
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_circle_from_revolve(self):
         """Two circles with same radius/endpoints but different center/axis."""
         from build123d import Axis, Line, RadiusArc, make_face, revolve
@@ -98,6 +101,7 @@ class TestEdgeGeomEqualCircle:
 class TestEdgeGeomEqualEllipse:
     """Tests for Edge.geom_equal with ELLIPSE type."""
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_same_ellipse(self):
         el1 = Ellipse(10, 5)
         el2 = Ellipse(10, 5)
@@ -106,6 +110,7 @@ class TestEdgeGeomEqualEllipse:
         assert e1.geom_type == GeomType.ELLIPSE
         assert e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_major_radius(self):
         el1 = Ellipse(10, 5)
         el2 = Ellipse(11, 5)
@@ -113,6 +118,7 @@ class TestEdgeGeomEqualEllipse:
         e2 = el2.edge()
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_minor_radius(self):
         el1 = Ellipse(10, 5)
         el2 = Ellipse(10, 6)
@@ -148,6 +154,7 @@ class TestEdgeGeomEqualEllipse:
 class TestEdgeGeomEqualHyperbola:
     """Tests for Edge.geom_equal with HYPERBOLA type."""
 
+    @pytest.mark.kernel_gap("curve-type", reason="the kernel stores a hyperbola as a rational B-spline")
     def test_same_hyperbola(self):
         e1 = Edge.make_hyperbola(10, 5, start_angle=-45, end_angle=45)
         e2 = Edge.make_hyperbola(10, 5, start_angle=-45, end_angle=45)
@@ -198,6 +205,7 @@ class TestEdgeGeomEqualHyperbola:
 class TestEdgeGeomEqualParabola:
     """Tests for Edge.geom_equal with PARABOLA type."""
 
+    @pytest.mark.kernel_gap("curve-type", reason="the kernel stores a parabola as a B-spline")
     def test_same_parabola(self):
         e1 = Edge.make_parabola(5, start_angle=0, end_angle=60)
         e2 = Edge.make_parabola(5, start_angle=0, end_angle=60)
@@ -243,6 +251,7 @@ class TestEdgeGeomEqualParabola:
 class TestEdgeGeomEqualBezier:
     """Tests for Edge.geom_equal with BEZIER type."""
 
+    @pytest.mark.kernel_gap("curve-type", reason="the kernel keeps no record that a B-spline was made as a Bezier")
     def test_same_bezier(self):
         pts = [(0, 0), (1, 1), (2, 0)]
         b1 = Bezier(*pts)
@@ -259,6 +268,7 @@ class TestEdgeGeomEqualBezier:
         e2 = b2.edge()
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("curve-type", reason="the kernel keeps no record that a B-spline was made as a Bezier")
     def test_different_degree(self):
         """Bezier curves with different degrees (different number of control points)."""
         # Quadratic (degree 2, 3 points)
@@ -271,6 +281,7 @@ class TestEdgeGeomEqualBezier:
         assert e2.geom_type == GeomType.BEZIER
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("curve-type", reason="the kernel keeps no record that a B-spline was made as a Bezier")
     def test_rational_bezier_different_weights(self):
         """Rational Bezier curves with different weights."""
         pts = [(0, 0, 0), (1, 1, 0), (2, 0, 0)]
@@ -288,13 +299,16 @@ class TestEdgeGeomEqualBezier:
 class TestEdgeGeomEqualBSpline:
     """Tests for Edge.geom_equal with BSPLINE type."""
 
+    @pytest.mark.differs_valid(reason="the spline through collinear points is recognised as the line it is")
     def test_same_spline(self):
         v = [Vertex(p) for p in ((-2, 0), (-1, 0), (0, 0), (1, 0), (2, 0))]
         s1 = Spline(*v)
         s2 = Spline(*v)
         e1 = s1.edge()
         e2 = s2.edge()
-        assert e1.geom_type == GeomType.BSPLINE
+        # A spline through collinear points is a line; a kernel that types
+        # curves by recognising them reports it as one
+        assert e1.geom_type in (GeomType.BSPLINE, GeomType.LINE)
         assert e1.geom_equal(e2)
 
     def test_different_spline(self):
@@ -329,6 +343,7 @@ class TestEdgeGeomEqualBSpline:
         e2 = s2.edge()
         assert e1.geom_equal(e2)
 
+    @pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
     def test_different_periodicity(self):
         """BSplines with different periodicity (periodic vs non-periodic)."""
         # Same control points, different periodicity
@@ -359,6 +374,7 @@ class TestEdgeGeomEqualBSpline:
         assert e2.geom_type == GeomType.BSPLINE
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.occt_only(reason="builds the edge with OCP")
     def test_different_knot_values(self):
         """BSplines with different internal knot positions have different shapes."""
         from OCP.Geom import Geom_BSplineCurve
@@ -401,6 +417,7 @@ class TestEdgeGeomEqualBSpline:
         assert (e1 @ 0.5) != (e2 @ 0.5)
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.occt_only(reason="builds the edge with OCP")
     def test_different_multiplicities(self):
         """BSplines with same poles/knots but different multiplicities have different shapes."""
         from OCP.Geom import Geom_BSplineCurve
@@ -450,6 +467,7 @@ class TestEdgeGeomEqualBSpline:
         assert (e1 @ 0.5) != (e2 @ 0.5)
         assert not e1.geom_equal(e2)
 
+    @pytest.mark.occt_only(reason="builds the edge with OCP")
     def test_rational_bspline_different_weights(self):
         """Rational BSplines with different weights."""
         from OCP.Geom import Geom_BSplineCurve
@@ -513,12 +531,15 @@ class TestEdgeGeomEqualOffset:
         assert edge.geom_type == GeomType.OFFSET
         return edge
 
+    @pytest.mark.occt_only(reason="builds an offset curve with OCP")
     def test_same_offset(self):
         assert self._offset_edge(0.1).geom_equal(self._offset_edge(0.1))
 
+    @pytest.mark.occt_only(reason="builds an offset curve with OCP")
     def test_different_offset_value(self):
         assert not self._offset_edge(0.1).geom_equal(self._offset_edge(0.2))
 
+    @pytest.mark.occt_only(reason="builds an offset curve with OCP")
     def test_different_offset_direction(self):
         """Offset curves with different offset directions."""
         assert not self._offset_edge(0.1).geom_equal(self._offset_edge(0.1, (0, 0, -1)))
@@ -630,6 +651,7 @@ class TestEdgeGeomEqualArcVariations:
 class TestEdgeGeomEqualNumerical:
     """Tests for numerical edge cases."""
 
+    @pytest.mark.kernel_gap("tiny-curves", reason="the kernel will not recognise a line 1.4e-6 long")
     def test_very_small_edge(self):
         """Very small edges can be compared."""
         e1 = Edge.make_line((0, 0), (1e-6, 1e-6))
@@ -718,11 +740,13 @@ class TestEdgeGeomEqualUnknownType:
 class TestWireGeomEqual:
     """Tests for Wire.geom_equal method."""
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_same_rectangle_wire(self):
         r1 = Rectangle(10, 5)
         r2 = Rectangle(10, 5)
         assert r1.wire().geom_equal(r2.wire())
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_different_rectangle_wire(self):
         r1 = Rectangle(10, 5)
         r2 = Rectangle(10, 6)
@@ -736,6 +760,7 @@ class TestWireGeomEqual:
         w2 = Wire([s2.edge()])
         assert w1.geom_equal(w2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_different_edge_count(self):
         r1 = Rectangle(10, 5)
         e = Edge.make_line((0, 0), (10, 0))
@@ -931,6 +956,7 @@ class TestGeomEqualTypeMismatch:
         # Wire.geom_equal should return False for non-Wire
         assert not w.geom_equal(e)
 
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_geom_types(self):
         line = Edge.make_line((0, 0, 0), (1, 1, 1))
         circle = Circle(10).edge()

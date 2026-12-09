@@ -132,7 +132,7 @@ class TestShapeList(unittest.TestCase):
         # anti-parallel and offset axes match too
         self.assertEqual(len(faces.filter_by(Axis((5, 5, 5), (-1, 0, 0)))), 3)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.revolve")
     def test_filter_by_axis_of_rotation(self):
         spline = Edge.make_spline([(1, 0, 0), (2, 0, 1), (1, 0, 2)])
         for name, shape in {
@@ -198,7 +198,6 @@ class TestShapeList(unittest.TestCase):
         rest = box.edges().filter_by_value(Edge.length, 30, reverse=True)
         self.assertEqual(sorted(round(e.length) for e in rest), [10] * 4 + [20] * 4)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_filter_by_value_rounding_neighbours(self):
         # both are within 1e-6 of 30 but round to different group_by keys
         below = Edge.make_line((0, 0), (29.9999994, 0))
@@ -259,7 +258,6 @@ class TestShapeList(unittest.TestCase):
         self.assertAlmostEqual(Vector(vertices.last), (1, 1, 1), 5)
         self.assertAlmostEqual(Vector(vertices.first), (0, 0, 0), 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_group_by(self):
         vertices = Solid.make_box(1, 1, 1).vertices().group_by(Axis.Z)
         self.assertEqual(len(vertices[0]), 4)
@@ -357,7 +355,7 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaises(KeyError):
             result.group("C")
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_group_by_str_repr(self):
         nonagon = RegularPolygon(5, 9)
 
@@ -570,7 +568,7 @@ class TestShapeList(unittest.TestCase):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.vertices()), 8)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_vertex(self):
         sl = ShapeList([Edge.make_circle(1)])
         self.assertAlmostEqual(tuple(sl.vertex()), (1, 0, 0), 5)
@@ -585,7 +583,7 @@ class TestShapeList(unittest.TestCase):
         self.assertEqual(len(sl.edges()), 8)
         self.assertEqual(len(Edge().edges()), 0)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_edge(self):
         sl = ShapeList([Edge.make_circle(1)])
         self.assertAlmostEqual(sl.edge().length, 2 * 1 * math.pi, 5)
@@ -599,7 +597,7 @@ class TestShapeList(unittest.TestCase):
         self.assertEqual(len(sl.wires()), 2)
         self.assertEqual(len(Wire().wires()), 0)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_wire(self):
         sl = ShapeList([Wire.make_circle(1)])
         self.assertAlmostEqual(sl.wire().length, 2 * 1 * math.pi, 5)
@@ -612,7 +610,7 @@ class TestShapeList(unittest.TestCase):
         self.assertEqual(len(sl.faces()), 9)
         self.assertEqual(len(Face().faces()), 0)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face(self):
         sl = ShapeList(
             [Vertex(1, 1, 1), Edge.make_line((0, 0), (1, 1)), Face.make_rect(2, 1)]

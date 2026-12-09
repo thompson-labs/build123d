@@ -48,12 +48,8 @@ from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Splitter
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
 from OCP.BRepTopAdaptor import BRepTopAdaptor_TopolTool
 from OCP.Contap import Contap_Contour, Contap_IType, Contap_Line
-from OCP.Geom import Geom_Plane, Geom_TrimmedCurve
-from OCP.GeomProjLib import GeomProjLib
 from OCP.collections import List_TopoDS_Shape
-from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
-from OCP.Standard import Standard_Failure
-from OCP.StdFail import StdFail_NotDone
+from OCP.gp import gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Shell, TopoDS_Vertex
@@ -71,7 +67,8 @@ from build123d.geometry import (
 )
 
 from .history import ShapeHistory
-from .one_d import Edge, Wire
+from . import _kernel as kernel
+from .one_d import Edge, Wire, _curve_of, _projected_along
 from ._occt import (
     _sew_topods_faces,
     _topods_entities,
@@ -673,19 +670,13 @@ def curve_shadow(edge: Edge, plane: Plane, direction: Vector) -> list[Edge]:
             frame.from_local_coords(Vector(extent.min.X, 0, 0)),
             frame.from_local_coords(Vector(extent.max.X, 0, 0)),
         )
-    first, last = BRep_Tool.Range_s(edge.wrapped)
-    # A straight edge lies on an endless line, whose shadow would be made
-    # over the whole of it and lose every digit at the edge's own parameters
-    curve = Geom_TrimmedCurve(BRep_Tool.Curve_s(edge.wrapped, first, last), first, last)
-    geom_plane = Geom_Plane(
-        gp_Ax3(gp_Pnt(*plane.origin), gp_Dir(*plane.z_dir), gp_Dir(*plane.x_dir))
-    )
-    shadow_curve = GeomProjLib.ProjectOnPlane_s(
-        curve, geom_plane, gp_Dir(*direction), True
-    )
     try:
-        shadow = Edge(BRepBuilderAPI_MakeEdge(shadow_curve, first, last).Edge())
-    except (Standard_Failure, StdFail_NotDone):
+        shadow = Edge(
+            _projected_along(
+                _curve_of(edge.wrapped), plane.origin, plane.z_dir, direction
+            )
+        )
+    except kernel.KernelError:
         return []  # the curve collapsed to a point
     if shadow.length < TOLERANCE:
         return []

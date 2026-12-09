@@ -29,6 +29,7 @@ license:
 """
 
 import unittest
+import pytest
 
 from build123d.build_enums import GeomType
 from build123d.topology import one_d
@@ -94,6 +95,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
             for name, (shape, viewpoint, up) in cls.cases.items()
         }
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_kernel_output_has_overlaps(self):
         """The kernel's own output has overlapping edges"""
         # Guards the tests below: the kernel does return overlapping edges
@@ -104,6 +106,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
         (visible, _), _ = self.views["unfused compound, top"]
         self.assertGreater(count_duplicates(visible), 0)
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_no_duplicates(self):
         """No edge lies on another in any view"""
         for name, (_, (visible, hidden)) in self.views.items():
@@ -112,6 +115,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
                 self.assertEqual(count_duplicates(hidden), 0)
                 self.assertEqual(count_duplicates(hidden, visible), 0)
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_drawn_geometry_unchanged(self):
         """The lines drawn are the same before and after"""
         for name, ((raw_vis, raw_hid), (visible, hidden)) in self.views.items():
@@ -121,6 +125,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
                 self.assertTrue(covered(raw_hid, list(hidden) + list(visible)))
                 self.assertTrue(covered(hidden, raw_hid))
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_counts(self):
         """Edge counts of each view"""
         expected = {
@@ -135,6 +140,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual((len(visible), len(hidden)), expected[name])
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_join_between_unfused_parts_drawn_once(self):
         """Where unfused parts meet, one edge"""
         _, (visible, _) = self.views["unfused compound, front"]
@@ -147,6 +153,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
             sorted(round(e.length, 6) for e in visible), [10, 10, 10, 20, 20]
         )
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_split_edges_merged(self):
         """Edges split by hidden-line removal are rejoined"""
         # the kernel splits the circles of a cylinder at the silhouette
@@ -159,6 +166,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
         self.assertTrue(covered(raw_visible, visible))
         self.assertTrue(covered(raw_hidden, hidden))
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_every_drawing_view(self):
         """Every drawing_view implementation removes overlaps"""
         box = Solid.make_box(10, 10, 10)
@@ -168,6 +176,7 @@ class TestDrawingViewOverlaps(unittest.TestCase):
                 self.assertEqual(count_duplicates(visible), 0)
                 self.assertEqual(count_duplicates(hidden, visible), 0)
 
+    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_edges_are_analytic(self):
         """Straight and elliptical edges do not come back as splines"""
         # the kernel returns the sloping edges of this loft as straight splines
