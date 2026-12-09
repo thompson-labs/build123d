@@ -236,6 +236,10 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `oriented-bounding-box` | the oriented bounding box of nothing |
 | `uv-tessellation`, `to-splines`, `heal`, `convexity` | as named (`convexity`: a vertex at a face corner) |
 | `occt-shape` | an OCP object reached a Shape constructor |
+| `step-units`, `step-curves`, `step-import` | STEP in units other than mm; edges and wires in STEP; files the reader refuses |
+| `brep`, `perspective-drawing` | OCCT's BREP format; a `Drawing` with a `focus` |
+| `moved-ellipse` | a moved or rotated ellipse keeps a parameter range that does not fit its NURBS form |
+| `mesh-primitives` | `brep_from_stl` detection, tuned to OCCT's tessellation |
 
 Add new ids freely; keep them short and lower-case with hyphens.
 
@@ -289,3 +293,27 @@ def test_fuse_faces(self): ...   # the assertion was changed and must pass
   length or by length, tangents, ends, face points and normals).
 - Raise `kernel.gap(id, what)` for what the kernel cannot do, at the start
   of the method, before any partial work.
+
+## 10. Files, meshes and pickles
+
+- Meshing goes through `build123d._meshing`: `mesh_bodies` / `mesh_value`
+  give per-body `BodyMesh` buffers (positions, normals, uvs, triangles and
+  each triangle's face). A build123d deflection is relative, as OCCT's is:
+  `relative_tolerance(body, deflection)` is `deflection` times the body's
+  largest extent.
+- A mesh becomes a body with `body_from_triangles` (the kernel fits planes
+  and cylinders to a closed mesh; an open one is sewn from its facets) or
+  `triangle_body` (one flat face per triangle, sewn; what `Mesher.read`
+  returns, as OCCT's reader does).
+- `Shape.clean()` merges the faces of each body that lie on one surface
+  (`sc.merge_faces`); results of booleans and blends are clean already.
+- Pickling: `persistence.serialize_shape` writes `b"b3d-kernel-value\x01"`
+  and then the value, tagged by kind: `B` body (its `.smb` bytes and
+  placement), `C` curve, `P` point, `G` group, `H` chain, `W` free wire,
+  and `F`/`E`/`V`/`S` for a face, edge, vertex or shell view (its index and
+  its body).
+- STEP goes through `sc.export_step_assembly` / `sc.import_step_assembly`
+  with a tree of `sc.StepNode`; colours are written as `COLOUR_RGB`.
+- 2D export reads each edge's free curve (`kernel.to_free`): circles and
+  ellipses by their recognised centre and axes, anything else as the exact
+  NURBS of `curve.to_nurbs()`.

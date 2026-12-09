@@ -41,7 +41,7 @@ dependencies = [
     "ezdxf >= 1.1.0, < 2",
     "fonttools >= 4.39.0, < 5",
     "ipython >= 8.0.0, < 10",
-    "ocpsvg >= 0.7, < 0.8",
+    "svgelements >= 1.9, < 2",
     "ocp_gordon >= 0.3.1, < 0.4",
     "trianglesolver",
     "scipy",

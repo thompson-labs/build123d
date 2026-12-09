@@ -26,9 +26,7 @@ license:
 
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
-
+import json
 import math
 import io
 import xml.etree.ElementTree as ET
@@ -50,21 +48,11 @@ from ezdxf.filemanagement import new as new_dxf
 from ezdxf.lldxf.const import DXF2004, DXF2013
 from ezdxf.math import BSpline as DXFBSpline
 from ezdxf.math import Vec2
-from OCP.BRepLib import BRepLib
-from OCP.BRepTools import BRepTools_WireExplorer
-from OCP.Geom import Geom_BezierCurve, Geom_BSplineCurve
-from OCP.GeomConvert import GeomConvert
-from OCP.GeomConvert import GeomConvert_BSplineCurveToBezierCurve
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec, gp_XYZ
-from OCP.HLRAlgo import HLRAlgo_Projector
-from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
-from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS
+import numpy as np
 from typing_extensions import Self, sentinel
 
 from build123d.build_enums import Unit, GeomType
-from build123d.geometry import TOLERANCE, Color, ColorLike, Vector, VectorLike
+from build123d.geometry import Color, ColorLike, Vector, VectorLike
 from build123d.topology import (
     BoundBox,
     Compound,
@@ -72,6 +60,9 @@ from build123d.topology import (
     Wire,
     Shape,
 )
+from build123d.topology import _evaluate
+from build123d.topology import _kernel as kernel
+from build123d.topology._kernel import KernelGapError, gap, sc
 from build123d.build_constants import UNITS_PER_METER
 
 PathSegment: TypeAlias = PT.Line | PT.Arc | PT.QuadraticBezier | PT.CubicBezier
@@ -85,7 +76,14 @@ _INHERIT_COLOR = sentinel("INHERIT_COLOR")
 
 
 class Drawing:
-    """A base drawing object"""
+    """A base drawing object
+
+    A hidden-line drawing of a shape, seen from ``look_from`` towards
+    ``look_at`` with ``look_up`` up the page. The lines are edges in the XY
+    plane, in drawing coordinates centred on ``look_at`` (the shape's centre
+    by default): ``visible_lines`` holds the visible sharp, smooth and outline
+    edges, ``hidden_lines`` the hidden sharp and outline edges.
+    """
 
     def __init__(
         self,
@@ -97,60 +95,291 @@ class Drawing:
         with_hidden: bool = True,
         focus: float | None = None,
     ):
-        hlr = HLRBRep_Algo()
-        hlr.Add(shape.wrapped)
+        if focus is not None:
+            raise gap("perspective-drawing", "a perspective hidden-line drawing")
 
         projection_origin = Vector(look_at) if look_at else shape.center()
         projection_dir = Vector(look_from).normalized()
-        projection_x = Vector(look_up).normalized().cross(projection_dir)
-        coordinate_system = gp_Ax2(
-            projection_origin.to_pnt(), projection_dir.to_dir(), projection_x.to_dir()
+
+        bodies = kernel.bodies(shape.wrapped, "a hidden-line drawing")
+        drawing = sc.hidden_lines(
+            bodies,
+            tuple(-projection_dir),
+            tuple(Vector(look_up).normalized()),
+            tangent_edges=True,
+            freeform=True,
+        )
+        if drawing.unsupported:
+            warn(
+                f"{len(drawing.unsupported)} faces could not be drawn exactly; "
+                "their outlines may be missing",
+                stacklevel=2,
+            )
+        offset = (
+            projection_origin.dot(Vector(drawing.x_axis)),
+            projection_origin.dot(Vector(drawing.y_axis)),
         )
 
-        if focus is not None:
-            projector = HLRAlgo_Projector(coordinate_system, focus)
-        else:
-            projector = HLRAlgo_Projector(coordinate_system)
-
-        hlr.Projector(projector)
-        hlr.Update()
-        hlr.Hide()
-
-        hlr_shapes = HLRBRep_HLRToShape(hlr)
-
-        visible = []
-
-        visible_sharp_edges = hlr_shapes.VCompound()
-        if not visible_sharp_edges.IsNull():
-            visible.append(visible_sharp_edges)
-
-        visible_smooth_edges = hlr_shapes.Rg1LineVCompound()
-        if not visible_smooth_edges.IsNull():
-            visible.append(visible_smooth_edges)
-
-        visible_contour_edges = hlr_shapes.OutLineVCompound()
-        if not visible_contour_edges.IsNull():
-            visible.append(visible_contour_edges)
-
-        hidden = []
-        if with_hidden:
-            hidden_sharp_edges = hlr_shapes.HCompound()
-            if not hidden_sharp_edges.IsNull():
-                hidden.append(hidden_sharp_edges)
-
-            hidden_contour_edges = hlr_shapes.OutLineHCompound()
-            if not hidden_contour_edges.IsNull():
-                hidden.append(hidden_contour_edges)
-
-        # Fix the underlying geometry - otherwise we will get segfaults
-        for el in visible:
-            BRepLib.BuildCurves3d_s(el, TOLERANCE)
-        for el in hidden:
-            BRepLib.BuildCurves3d_s(el, TOLERANCE)
+        visible: list[Edge] = []
+        hidden: list[Edge] = []
+        for line in drawing.lines:
+            for piece in line.pieces:
+                if piece.covered:
+                    # drawn by another piece already
+                    continue
+                if piece.visibility == "hidden":
+                    # hidden smooth edges are left out of a drawing
+                    if not with_hidden or line.tangent:
+                        continue
+                    found = hidden
+                else:
+                    # an uncertain piece is drawn as visible
+                    found = visible
+                found.extend(_screen_edges(piece.segments, piece.accuracy, offset))
 
         # Convert and store the results.
-        self.visible_lines = Compound(map(Shape, visible))
-        self.hidden_lines = Compound(map(Shape, hidden))
+        self.visible_lines = Compound(visible)
+        self.hidden_lines = Compound(hidden)
+
+
+def _screen_edges(
+    segments: list[tuple], accuracy: tuple[str, float], offset: tuple[float, float]
+) -> list[Edge]:
+    """Edges in the XY plane for the segments of a drawn piece"""
+    ox, oy = offset
+
+    def point(xy) -> tuple[float, float, float]:
+        return (xy[0] - ox, xy[1] - oy, 0.0)
+
+    if (
+        accuracy[0] != "analytic"
+        and len(segments) > 1
+        and all(segment[0] == "line" for segment in segments)
+    ):
+        # a curve drawn as the polyline through samples of it: one edge
+        points = [point(segments[0][1])] + [point(segment[2]) for segment in segments]
+        curve = _through_samples(points, accuracy[1])
+        return [] if curve is None else [Edge(curve)]
+
+    edges = []
+    for segment in segments:
+        kind = segment[0]
+        try:
+            if kind == "line":
+                a, b = point(segment[1]), point(segment[2])
+                if math.dist(a, b) <= 1e-9:
+                    continue
+                curve = sc.Curve.line(a, b)
+            elif kind == "arc":
+                _, centre, radius, start, sweep = segment
+                c = point(centre)
+                normal = (0.0, 0.0, 1.0 if sweep > 0 else -1.0)
+                begin = (
+                    c[0] + radius * math.cos(start),
+                    c[1] + radius * math.sin(start),
+                )
+                if abs(sweep) >= 2 * math.pi - 1e-9:
+                    x_dir = (math.cos(start), math.sin(start), 0.0)
+                    curve = sc.Curve.circle(c, normal, x_dir, radius)
+                else:
+                    end = start + sweep
+                    finish = (
+                        c[0] + radius * math.cos(end),
+                        c[1] + radius * math.sin(end),
+                    )
+                    curve = sc.Curve.arc_about(c, normal, (*begin, 0.0), (*finish, 0.0))
+            elif kind == "cubic":
+                curve = sc.Curve.bezier([point(p) for p in segment[1:5]])
+            elif kind == "conic":
+                _, a, apex, b, weight = segment
+                curve = sc.Curve.bezier(
+                    [point(a), point(apex), point(b)], [1.0, weight, 1.0]
+                )
+            elif kind == "bezier":
+                curve = sc.Curve.bezier([point(p) for p in segment[1]])
+            else:
+                raise ValueError(f"Unknown drawing segment {kind}")
+        except kernel.KernelError:
+            # a piece too small to make an edge of
+            continue
+        edges.append(Edge(curve))
+    return edges
+
+
+def _through_samples(points: list[tuple], deviation: float) -> Any:
+    """A curve through a drawn curve's samples: a line where they are in
+    line, otherwise a smooth spline within a small tolerance of them"""
+    ring = np.array(points, dtype=float)
+    chord = ring[-1] - ring[0]
+    size = float(np.linalg.norm(np.ptp(ring, axis=0)))
+    if size <= 1e-9:
+        return None
+    length = float(np.linalg.norm(chord))
+    if length > 1e-9:
+        across = np.cross(ring - ring[0], chord / length)
+        if float(np.abs(across).max()) <= 1e-9 * max(1.0, size):
+            return sc.Curve.line(points[0], points[-1])
+    tolerance = max(1e-5 * max(1.0, size), 2 * deviation)
+    try:
+        return sc.Curve.approximate(points, tolerance, 3)[0]
+    except kernel.KernelError:
+        return sc.Curve.polyline(points)
+
+
+# ---------------------------------------------------------------------------
+# Edge geometry for the 2D exporters
+# ---------------------------------------------------------------------------
+
+
+def _curve_of(edge: Edge) -> Any:
+    """The edge's curve as a free kernel curve in global coordinates,
+    running in the edge's direction"""
+    return kernel.to_free(edge.wrapped)
+
+
+def _xyz(point: Any) -> np.ndarray:
+    return np.array(tuple(point)[:3], dtype=float)
+
+
+def _turns_left(curve: Any, centre: np.ndarray) -> bool:
+    """Does a circle or ellipse arc run anticlockwise about +Z from its start"""
+    start = _xyz(curve.start_point) - centre
+    tangent = _xyz(curve.tangent_at(curve.interval[0]))
+    return float(start[0] * tangent[1] - start[1] * tangent[0]) > 0
+
+
+def _span(first: float, last: float, anticlockwise: bool) -> float:
+    """The angle swept from angle ``first`` to angle ``last`` in the given
+    direction, in (0, 2 pi]"""
+    sweep = (last - first) if anticlockwise else (first - last)
+    sweep %= 2 * math.pi
+    return sweep if sweep > 1e-12 else 2 * math.pi
+
+
+def _ellipse_frame(found: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """An ellipse's centre and the major and minor directions of its plane,
+    the minor one anticlockwise from the major one about +Z"""
+    centre = np.array(found.origin, dtype=float)
+    x_dir = np.array(found.x_axis, dtype=float)
+    y_dir = np.array((-x_dir[1], x_dir[0], 0.0))
+    return centre, x_dir, y_dir
+
+
+def _eccentric_angle(found: Any, point: Any) -> float:
+    """The parameter angle of a point on an ellipse, anticlockwise about +Z
+    from the major axis"""
+    centre, x_dir, y_dir = _ellipse_frame(found)
+    offset = _xyz(point) - centre
+    return math.atan2(
+        float(offset @ y_dir) / found.minor_radius,
+        float(offset @ x_dir) / found.radius,
+    )
+
+
+def _nurbs(curve: Any) -> tuple[int, list[float], np.ndarray, np.ndarray | None]:
+    """A curve as an exact NURBS: degree, knots, poles and weights (None for
+    a polynomial spline)"""
+    record = json.loads(curve.to_nurbs().to_record_json())["curve"]
+    knots = list(record["knots"])
+    if record["kind"] == "rational_spline":
+        homogeneous = np.array(record["homogeneous"], dtype=float)
+        weights = homogeneous[:, 3]
+        poles = homogeneous[:, :3] / weights[:, None]
+    elif record["kind"] == "spline":
+        poles = np.array(record["points"], dtype=float)
+        weights = None
+    else:
+        raise ValueError(f"Unexpected curve record {record['kind']}")
+    degree = len(knots) - len(poles) - 1
+    return degree, knots, poles, weights
+
+
+def _cubic_curve(curve: Any) -> Any:
+    """A curve as a polynomial spline of degree 3 or less: the curve itself
+    where it is one, otherwise a close approximation"""
+    degree, knots, _poles, weights = _nurbs(curve)
+    rational = weights is not None and np.ptp(weights) > 1e-12
+    if degree <= 3 and not rational:
+        return curve
+    start, end = curve.interval
+    spans = max(1, len(set(knots)) - 1)
+    count = max(65, 16 * spans + 1)
+    points = [curve.point_at(t) for t in np.linspace(start, end, count)]
+    size = float(np.linalg.norm(np.ptp(np.array(points), axis=0)))
+    tolerance = min(1e-3, max(1e-4 * size, 1e-7))
+    approximation, _error = sc.Curve.approximate(points, tolerance, 3)
+    return approximation
+
+
+def _bezier_pieces(
+    degree: int, knots: list[float], poles: np.ndarray
+) -> list[np.ndarray]:
+    """The Bezier pieces of a clamped spline, by knot insertion: each the
+    ``degree + 1`` poles of one span"""
+    knots = list(knots)
+    points = [np.asarray(p, dtype=float) for p in poles]
+    first, last = knots[degree], knots[-degree - 1]
+    interior = sorted({k for k in knots if first < k < last})
+    for knot in interior:
+        while sum(1 for k in knots if abs(k - knot) <= 1e-14) < degree:
+            span = max(i for i in range(len(knots) - 1) if knots[i] <= knot)
+            inserted = []
+            for i in range(len(points) + 1):
+                if i <= span - degree:
+                    inserted.append(points[i])
+                elif i > span:
+                    inserted.append(points[i - 1])
+                else:
+                    alpha = (knot - knots[i]) / (knots[i + degree] - knots[i])
+                    inserted.append((1 - alpha) * points[i - 1] + alpha * points[i])
+            points = inserted
+            knots.insert(span + 1, knot)
+    pieces = (len(points) - 1) // degree if degree > 0 else 0
+    return [
+        np.array(points[i * degree : i * degree + degree + 1]) for i in range(pieces)
+    ]
+
+
+def _is_clamped(degree: int, knots: list[float]) -> bool:
+    return len(set(knots[: degree + 1])) == 1 and len(set(knots[-degree - 1 :])) == 1
+
+
+def _spline_edge(edge: Edge) -> tuple[Edge, bool]:
+    """The edge as splines of degree 3, and whether the exporter still has to
+    reduce it to that"""
+    try:
+        return edge.to_splines(), False
+    except KernelGapError:
+        return edge, True
+
+
+def _loop_area_normal(curves: list[Any]) -> np.ndarray:
+    """Twice the vector area of a closed loop of curves"""
+    points = []
+    for curve in curves:
+        start, end = curve.interval
+        points.extend(curve.point_at(t) for t in np.linspace(start, end, 17)[:-1])
+    ring = np.array(points, dtype=float)
+    return np.cross(ring, np.roll(ring, -1, axis=0)).sum(axis=0)
+
+
+def _oriented_curves(wire: Wire) -> list[Any]:
+    """The curves of a wire in order, each running along the wire"""
+    curves = []
+    for edge, forward in _evaluate.segments(wire.wrapped):
+        curve = kernel.to_free(edge)
+        curves.append(curve if forward else curve.reversed())
+    return curves
+
+
+def _face_loop(wire: Wire, normal: Vector, outer: bool) -> list[Edge]:
+    """The edges of a face's boundary loop, running anticlockwise about the
+    face's normal for its outer loop and clockwise for a hole"""
+    curves = _oriented_curves(wire)
+    turns_left = float(_loop_area_normal(curves) @ np.array(tuple(normal))) > 0
+    if turns_left != outer:
+        curves = [curve.reversed() for curve in reversed(curves)]
+    return [Edge(curve) for curve in curves]
 
 
 # ---------------------------------------------------------------------------
@@ -731,17 +960,15 @@ class ExportDXF(Export2D):
 
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-    def _convert_point(self, pt: gp_XYZ | gp_Pnt | gp_Vec | Vector) -> Vec2:
-        """Create a Vec2 from a gp_Pnt or Vector.
+    def _convert_point(self, pt: Vector) -> Vec2:
+        """Create a Vec2 from a Vector.
         This method also checks for points z != 0."""
-        if isinstance(pt, (gp_XYZ, gp_Pnt, gp_Vec)):
-            x, y, z = (pt.X(), pt.Y(), pt.Z())
-        elif isinstance(pt, Vector):
-            x, y, z = tuple(pt)
-        else:
-            raise TypeError(
-                f"Expected `gp_Pnt`, `gp_XYZ`, `gp_Vec`, or `Vector`.  Got `{type(pt).__name__}`."
-            )
+        if not isinstance(pt, Vector):
+            raise TypeError(f"Expected `Vector`.  Got `{type(pt).__name__}`.")
+        return self._convert_xyz(tuple(pt))
+
+    def _convert_xyz(self, xyz: Iterable[float]) -> Vec2:
+        x, y, z = (float(v) for v in xyz)
         if abs(z) > 1e-6:
             self._non_planar_point_count += 1
         return Vec2(x, y)
@@ -760,51 +987,49 @@ class ExportDXF(Export2D):
 
     def _convert_circle(self, edge: Edge, attribs: dict):
         """Converts a Circle object into a DXF circle entity."""
-        curve = edge.geom_adaptor()
-        circle = curve.Circle()
-        center = self._convert_point(circle.Location())
-        radius = circle.Radius()
+        curve = _curve_of(edge)
+        found = kernel.curve_type(curve)
+        centre = np.array(found.origin, dtype=float)
+        center = self._convert_xyz(centre)
+        radius = found.radius
 
-        if curve.IsClosed():
+        if curve.is_closed():
             self._modelspace.add_circle(center, radius, attribs)
 
         else:
-            x_axis = circle.XAxis().Direction()
-            z_axis = circle.Axis().Direction()
-            phi = gp_Dir(1, 0, 0).AngleWithRef(x_axis, gp_Dir(0, 0, 1))
-            u1 = curve.FirstParameter()
-            u2 = curve.LastParameter()
-            if z_axis.Z() > 0:
-                angle1 = math.degrees(phi + u1)
-                angle2 = math.degrees(phi + u2)
-                ccw = True
-            else:
-                angle1 = math.degrees(phi - u1)
-                angle2 = math.degrees(phi - u2)
-                ccw = False
+
+            def angle(point: Any) -> float:
+                offset = _xyz(point) - centre
+                return math.degrees(math.atan2(offset[1], offset[0]))
+
+            ccw = _turns_left(curve, centre)
+            angle1 = angle(curve.start_point)
+            angle2 = angle(curve.end_point)
             self._modelspace.add_arc(center, radius, angle1, angle2, ccw, attribs)
 
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
     def _convert_ellipse(self, edge: Edge, attribs: dict):
         """Converts an Ellipse object into a DXF ellipse entity."""
-        geom = edge.geom_adaptor()
-        ellipse = geom.Ellipse()
-        minor_radius = ellipse.MinorRadius()
-        major_radius = ellipse.MajorRadius()
-        center = ellipse.Location()
-        major_axis = major_radius * gp_Vec(ellipse.XAxis().Direction())
-        main_dir = ellipse.Axis().Direction()
-        if main_dir.Z() > 0:
-            start = geom.FirstParameter()
-            end = geom.LastParameter()
+        curve = _curve_of(edge)
+        found = kernel.curve_type(curve)
+        if found.x_axis is None or found.minor_radius is None:
+            self._convert_bspline(edge, attribs)
+            return
+        centre, x_dir, _y_dir = _ellipse_frame(found)
+        if curve.is_closed():
+            start, end = 0.0, 2 * math.pi
         else:
-            start = -geom.LastParameter()
-            end = -geom.FirstParameter()
+            first = _eccentric_angle(found, curve.start_point)
+            last = _eccentric_angle(found, curve.end_point)
+            if _turns_left(curve, centre):
+                start, end = first, last
+            else:
+                start, end = last, first
         self._modelspace.add_ellipse(
-            self._convert_point(center),
-            self._convert_point(major_axis),
-            minor_radius / major_radius,
+            self._convert_xyz(centre),
+            self._convert_xyz(found.radius * x_dir),
+            found.minor_radius / found.radius,
             start,
             end,
             attribs,
@@ -813,50 +1038,18 @@ class ExportDXF(Export2D):
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
     def _convert_bspline(self, edge: Edge, attribs):
-        """Converts a BSpline object into a DXF spline entity."""
-        # This reduces the B-Spline to degree 3, generally adding
-        # poles and knots to approximate the original.
-        # This also will convert basically any edge into a B-Spline.
-        edge = edge.to_splines()
+        """Converts a BSpline object into a DXF spline entity.
 
-        # This pulls the underlying Geom_BSplineCurve out of the Edge.
-        # The adaptor also supplies a parameter range for the curve.
-        adaptor = edge.geom_adaptor()
-        curve = adaptor.Curve().Curve()
-        u1 = adaptor.FirstParameter()
-        u2 = adaptor.LastParameter()
-
-        # Extract the relevant segment of the curve.
-        spline = GeomConvert.SplitBSplineCurve_s(
-            tcast(Geom_BSplineCurve, curve),
-            u1,
-            u2,
-            Export2D.PARAMETRIC_TOLERANCE,
-        )
-
-        # need to apply the transform on the geometry level
+        The edge's curve is written exactly, as a NURBS of its own degree:
+        this also converts basically any edge into a B-Spline.
+        """
         if not edge or edge.location is None:
             raise ValueError(f"Edge is empty {edge}.")
-        t = edge.location.wrapped.Transformation()
-        spline.Transform(t)
-
-        order = spline.Degree() + 1
-        knots = list(spline.KnotSequence())
-        # read the poles by index: iterating the OCP array is far slower
-        poles = [
-            self._convert_point(spline.Pole(i)) for i in range(1, spline.NbPoles() + 1)
-        ]
-        weights = (
-            [spline.Weight(i) for i in range(1, spline.NbPoles() + 1)]
-            if spline.IsRational()
-            else None
+        degree, knots, poles, weights = _nurbs(_curve_of(edge))
+        points = [self._convert_xyz(p) for p in poles]
+        dxf_spline = DXFBSpline(
+            points, degree + 1, knots, None if weights is None else list(weights)
         )
-
-        if spline.IsPeriodic():
-            pad = spline.NbKnots() - spline.LastUKnotIndex()
-            poles += poles[:pad]
-
-        dxf_spline = DXFBSpline(poles, order, knots, weights)
 
         self._modelspace.add_spline(dxfattribs=attribs).apply_construction_tool(
             dxf_spline
@@ -1172,20 +1365,27 @@ class ExportSVG(Export2D):
         faces = shape.faces()
         # print(f"{len(faces)} faces")
         for face in faces:
-            outer = face.outer_wire()
-            inner = face.inner_wires()
+            normal = face.normal_at()
+            outer = _face_loop(face.outer_wire(), normal, outer=True)
+            inner = [_face_loop(w, normal, outer=False) for w in face.inner_wires()]
             if 0 == len(inner):
                 # Faces without inner wires can be processed as bare wires.
                 # This allows circles and ellipses to be preserved in the
                 # output as primitives.
-                face_element = self._wire_element(outer, reverse_wires)
+                face_element = self._edges_element(
+                    ExportSVG._ordered(outer, reverse_wires), reverse_wires
+                )
             else:
                 # Faces with inner wires are converted into a single SVG
                 # path element with the inner and outer wires, so that faces
                 # with holes will render correctly with a fill color.
-                face_segments = self._wire_segments(outer, reverse_wires)
+                face_segments = self._edges_segments(
+                    ExportSVG._ordered(outer, reverse_wires), reverse_wires
+                )
                 for i in inner:
-                    segments = self._wire_segments(i, reverse_wires)
+                    segments = self._edges_segments(
+                        ExportSVG._ordered(i, reverse_wires), reverse_wires
+                    )
                     face_segments.extend(segments)
                 face_path = PT.Path(*face_segments)
                 face_element = ET.Element("path", {"d": face_path.d()})
@@ -1198,15 +1398,12 @@ class ExportSVG(Export2D):
         # Circles and ellipses are preserved, everything else will
         # be output as an SVG path element.
         loose_wires = []
-        explorer = TopExp_Explorer(
-            shape.wrapped,
-            ToFind=TopAbs_ShapeEnum.TopAbs_WIRE,
-            ToAvoid=TopAbs_ShapeEnum.TopAbs_FACE,
-        )
-        while explorer.More():
-            topo_wire = explorer.Current()
-            loose_wires.append(Wire(TopoDS.Wire(topo_wire)))
-            explorer.Next()
+        loose_edges = []
+        for item in kernel.top_level(shape.wrapped):
+            if isinstance(item, kernel.WIRES):
+                loose_wires.append(Wire(item))
+            elif kernel.kind_of(item) == "Edge":
+                loose_edges.append(Edge(item))
         # print(f"{len(loose_wires)} loose wires")
         for wire in loose_wires:
             wire_element = self._wire_element(wire, reverse_wires)
@@ -1219,16 +1416,6 @@ class ExportSVG(Export2D):
         # Closed circular or elliptical edges are output as
         # circle or ellipse primitives.  Everything else is output
         # as an SVG path element.
-        loose_edges = []
-        explorer = TopExp_Explorer(
-            shape.wrapped,
-            ToFind=TopAbs_ShapeEnum.TopAbs_EDGE,
-            ToAvoid=TopAbs_ShapeEnum.TopAbs_WIRE,
-        )
-        while explorer.More():
-            topo_edge = explorer.Current()
-            loose_edges.append(Edge(TopoDS.Edge(topo_edge)))
-            explorer.Next()
         # print(f"{len(loose_edges)} loose edges")
         loose_edge_elements = [self._edge_element(edge) for edge in loose_edges]
         if shape_color is not None and not layer.line_color_override:
@@ -1247,73 +1434,66 @@ class ExportSVG(Export2D):
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
     @staticmethod
+    def _ordered(edges: list[Edge], reverse: bool) -> list[Edge]:
+        return list(reversed(edges)) if reverse else list(edges)
+
+    @staticmethod
     def _wire_edges(wire: Wire, reverse: bool) -> list[Edge]:
-        # Note that BRepTools_WireExplorer can return edges in a different order
-        # than the standard edges() method.
-        edges = []
-        explorer = BRepTools_WireExplorer(wire.wrapped)
-        while explorer.More():
-            topo_edge = explorer.Current()
-            edges.append(Edge(topo_edge))
-            explorer.Next()
-        # edges = wire.edges()
-        if reverse:
-            edges.reverse()
-        return edges
+        """The wire's edges in order, each running along the wire"""
+        edges = [Edge(curve) for curve in _oriented_curves(wire)]
+        return ExportSVG._ordered(edges, reverse)
 
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-    def _wire_segments(self, wire: Wire, reverse: bool) -> list[PathSegment]:
-        edges = ExportSVG._wire_edges(wire, reverse)
+    def _edges_segments(self, edges: list[Edge], reverse: bool) -> list[PathSegment]:
         wire_segments: list[PathSegment] = []
         for edge in edges:
             edge_segments = self._edge_segments(edge, reverse)
             wire_segments.extend(edge_segments)
         return wire_segments
 
+    def _wire_segments(self, wire: Wire, reverse: bool) -> list[PathSegment]:
+        edges = ExportSVG._wire_edges(wire, reverse)
+        return self._edges_segments(edges, reverse)
+
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-    def _wire_element(self, wire: Wire, reverse: bool) -> ET.Element:
-        edges = ExportSVG._wire_edges(wire, reverse)
+    def _edges_element(self, edges: list[Edge], reverse: bool) -> ET.Element:
         if len(edges) == 1:
             wire_element = self._edge_element(edges[0])
         else:
-            wire_segments: list[PathSegment] = []
-            for edge in edges:
-                edge_segments = self._edge_segments(edge, reverse)
-                wire_segments.extend(edge_segments)
-            wire_path = PT.Path(*wire_segments)
+            wire_path = PT.Path(*self._edges_segments(edges, reverse))
             wire_element = ET.Element("path", {"d": wire_path.d()})
         return wire_element
 
+    def _wire_element(self, wire: Wire, reverse: bool) -> ET.Element:
+        edges = ExportSVG._wire_edges(wire, reverse)
+        return self._edges_element(edges, reverse)
+
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-    def _path_point(self, pt: gp_Pnt | Vector) -> complex:
-        """Create a complex point from a gp_Pnt or Vector.
+    def _path_point(self, pt: Vector) -> complex:
+        """Create a complex point from a Vector.
         We are using complex because that is what svgpathtools wants.
         This method also checks for points z != 0."""
-        if isinstance(pt, gp_Pnt):
-            xyz = pt.X(), pt.Y(), pt.Z()
-        elif isinstance(pt, Vector):
-            xyz = pt.X, pt.Y, pt.Z
-        else:
-            raise TypeError(
-                f"Expected `gp_Pnt` or `Vector`.  Got `{type(pt).__name__}`."
-            )
-        x, y, z = tuple(round(v, self.precision) for v in xyz)
+        if not isinstance(pt, Vector):
+            raise TypeError(f"Expected `Vector`.  Got `{type(pt).__name__}`.")
+        return self._path_xyz(tuple(pt))
+
+    def _path_xyz(self, xyz: Iterable[float]) -> complex:
+        x, y, z = tuple(round(float(v), self.precision) for v in xyz)
         if z != 0:
             self._non_planar_point_count += 1
         return complex(x, y)
 
     # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
+    # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
     def _line_segment(self, edge: Edge, reverse: bool) -> PT.Line:
-        curve = edge.geom_adaptor()
-        fp = curve.FirstParameter()
-        lp = curve.LastParameter()
-        u0, u1 = (lp, fp) if reverse else (fp, lp)
-        p0 = self._path_point(curve.Value(u0))
-        p1 = self._path_point(curve.Value(u1))
+        curve = _curve_of(edge)
+        ends = (curve.start_point, curve.end_point)
+        p0, p1 = (self._path_xyz(p) for p in (ends[::-1] if reverse else ends))
         result = PT.Line(p0, p1)
         return result
 
@@ -1343,41 +1523,37 @@ class ExportSVG(Export2D):
                 stacklevel=7,
             )
             return []
-        curve = edge.geom_adaptor()
-        circle = curve.Circle()
-        radius = circle.Radius()
-        x_axis = circle.XAxis().Direction()
-        z_axis = circle.Axis().Direction()
-        fp = curve.FirstParameter()
-        lp = curve.LastParameter()
-        du = lp - fp
-        large_arc = (du < -math.pi) or (du > math.pi)
-        sweep = (z_axis.Z() > 0) ^ reverse
-        u0, u1 = (lp, fp) if reverse else (fp, lp)
-        start = self._path_point(curve.Value(u0))
-        end = self._path_point(curve.Value(u1))
-        radius = complex(radius, radius)  # type: ignore[assignment]
-        rotation = math.degrees(gp_Dir(1, 0, 0).AngleWithRef(x_axis, gp_Dir(0, 0, 1)))
-        if curve.IsClosed():
-            midway = self._path_point(curve.Value((u0 + u1) / 2))
+        curve = _curve_of(edge)
+        found = kernel.curve_type(curve)
+        centre = np.array(found.origin, dtype=float)
+        sweep = _turns_left(curve, centre) ^ reverse
+        u0, u1 = _xyz(curve.start_point), _xyz(curve.end_point)
+        if reverse:
+            u0, u1 = u1, u0
+        start = self._path_xyz(u0)
+        end = self._path_xyz(u1)
+        radius = complex(found.radius, found.radius)
+        if curve.is_closed():
+            midway = self._path_xyz(2 * centre - u0)
             result = [
-                PT.Arc(start, radius, rotation, False, sweep, midway),
-                PT.Arc(midway, radius, rotation, False, sweep, end),
+                PT.Arc(start, radius, 0.0, False, sweep, midway),
+                PT.Arc(midway, radius, 0.0, False, sweep, end),
             ]
         else:
-            result = [PT.Arc(start, radius, rotation, large_arc, sweep, end)]
+            first = math.atan2(*(u0 - centre)[1::-1])
+            last = math.atan2(*(u1 - centre)[1::-1])
+            large_arc = _span(first, last, sweep) > math.pi
+            result = [PT.Arc(start, radius, 0.0, large_arc, sweep, end)]
         return result
 
     def _circle_element(self, edge: Edge) -> ET.Element:
         """Converts a Circle object into an SVG circle element."""
         if edge.is_closed:
-            curve = edge.geom_adaptor()
-            circle = curve.Circle()
-            radius = circle.Radius()
-            center = circle.Location()
-            c = self._path_point(center)
+            found = kernel.curve_type(_curve_of(edge))
+            c = self._path_xyz(found.origin)
             result = ET.Element(
-                "circle", {"cx": str(c.real), "cy": str(c.imag), "r": str(radius)}
+                "circle",
+                {"cx": str(c.real), "cy": str(c.imag), "r": str(found.radius)},
             )
         else:
             arcs = self._circle_segments(edge, reverse=False)
@@ -1394,29 +1570,29 @@ class ExportSVG(Export2D):
                 stacklevel=7,
             )
             return []
-        curve = edge.geom_adaptor()
-        ellipse = curve.Ellipse()
-        minor_radius = ellipse.MinorRadius()
-        major_radius = ellipse.MajorRadius()
-        x_axis = ellipse.XAxis().Direction()
-        z_axis = ellipse.Axis().Direction()
-        fp = curve.FirstParameter()
-        lp = curve.LastParameter()
-        du = lp - fp
-        large_arc = (du < -math.pi) or (du > math.pi)
-        sweep = (z_axis.Z() > 0) ^ reverse
-        u0, u1 = (lp, fp) if reverse else (fp, lp)
-        start = self._path_point(curve.Value(u0))
-        end = self._path_point(curve.Value(u1))
-        radius = complex(major_radius, minor_radius)  # type: ignore[assignment]
-        rotation = math.degrees(gp_Dir(1, 0, 0).AngleWithRef(x_axis, gp_Dir(0, 0, 1)))
-        if curve.IsClosed():
-            midway = self._path_point(curve.Value((u0 + u1) / 2))
+        curve = _curve_of(edge)
+        found = kernel.curve_type(curve)
+        if found.x_axis is None or found.minor_radius is None:
+            return self._bspline_segments(edge, reverse)
+        centre, x_dir, _y_dir = _ellipse_frame(found)
+        sweep = _turns_left(curve, centre) ^ reverse
+        u0, u1 = _xyz(curve.start_point), _xyz(curve.end_point)
+        if reverse:
+            u0, u1 = u1, u0
+        start = self._path_xyz(u0)
+        end = self._path_xyz(u1)
+        radius = complex(found.radius, found.minor_radius)
+        rotation = math.degrees(math.atan2(x_dir[1], x_dir[0]))
+        if curve.is_closed():
+            midway = self._path_xyz(2 * centre - u0)
             result = [
                 PT.Arc(start, radius, rotation, False, sweep, midway),
                 PT.Arc(midway, radius, rotation, False, sweep, end),
             ]
         else:
+            first = _eccentric_angle(found, u0)
+            last = _eccentric_angle(found, u1)
+            large_arc = _span(first, last, sweep) > math.pi
             result = [PT.Arc(start, radius, rotation, large_arc, sweep, end)]
         return result
 
@@ -1433,36 +1609,29 @@ class ExportSVG(Export2D):
         # This reduces the B-Spline to degree 3, generally adding
         # poles and knots to approximate the original.
         # This also will convert basically any edge into a B-Spline.
-        edge = edge.to_splines()
+        edge, reduce = _spline_edge(edge)
 
-        # This pulls the underlying Geom_BSplineCurve out of the Edge.
-        # The adaptor also supplies a parameter range for the curve.
-        adaptor = edge.geom_adaptor()
-        spline = adaptor.Curve().Curve().Copy()
-        u1 = adaptor.FirstParameter()
-        u2 = adaptor.LastParameter()
-
-        # Apply the shape location to the geometry.
         if not edge or edge.location is None:
             raise ValueError(f"Edge is empty {edge}.")
-        t = edge.location.wrapped.Transformation()
-        spline.Transform(t)
-        # describe_bspline(spline)
+        curve = _curve_of(edge)
+        if reduce:
+            curve = _cubic_curve(curve)
+        if reverse:
+            curve = curve.reversed()
 
         # Convert the B-Spline to Bezier curves.
-        # According to the OCCT 7.6.0 documentation,
-        # "ParametricTolerance is not used."
-        converter = GeomConvert_BSplineCurveToBezierCurve(
-            tcast(Geom_BSplineCurve, spline), u1, u2, Export2D.PARAMETRIC_TOLERANCE
-        )
+        degree, knots, poles, weights = _nurbs(curve)
+        if not _is_clamped(degree, knots):
+            degree, knots, poles, weights = _nurbs(_cubic_curve(curve))
+        if weights is not None:
+            # the pieces' poles; SVG has no rational curves
+            poles = np.hstack([poles * weights[:, None], weights[:, None]])
+        pieces = _bezier_pieces(degree, knots, poles)
+        if weights is not None:
+            pieces = [piece[:, :3] / piece[:, 3:] for piece in pieces]
 
-        def make_segment(bezier: Geom_BezierCurve, reverse: bool) -> PathSegment:
-            # read the poles by index: iterating the OCP array is far slower
-            p = [
-                self._path_point(bezier.Pole(i)) for i in range(1, bezier.NbPoles() + 1)
-            ]
-            if reverse:
-                p.reverse()
+        def make_segment(bezier: np.ndarray) -> PathSegment:
+            p = [self._path_xyz(pole) for pole in bezier]
             if len(p) == 2:
                 result = PT.Line(start=p[0], end=p[1])
             elif len(p) == 3:
@@ -1472,16 +1641,10 @@ class ExportSVG(Export2D):
                     start=p[0], control1=p[1], control2=p[2], end=p[3]
                 )
             else:
-                raise ValueError(f"Surprising Bézier of degree {bezier.Degree()}!")
+                raise ValueError(f"Surprising Bézier of degree {len(p) - 1}!")
             return result
 
-        result = [
-            make_segment(converter.Arc(i), reverse)
-            for i in range(1, converter.NbArcs() + 1)
-        ]
-        if reverse:
-            result.reverse()
-        return result
+        return [make_segment(piece) for piece in pieces]
 
     def _bspline_element(self, edge: Edge) -> ET.Element:
         """Converts a BSpline object into an SVG path element representing a Bézier curve."""
@@ -1514,10 +1677,9 @@ class ExportSVG(Export2D):
     def _edge_segments(self, edge: Edge, reverse: bool) -> list[PathSegment]:
         if not edge:
             raise ValueError(f"Edge is empty {edge}.")
-        edge_reversed = edge.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
         geom_type = edge.geom_type
         segments = self._SEGMENT_LOOKUP.get(geom_type, ExportSVG._other_segments)
-        result = segments(self, edge, reverse ^ edge_reversed)
+        result = segments(self, edge, reverse)
         return result
 
     _ELEMENT_LOOKUP = {

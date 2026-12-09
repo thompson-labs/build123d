@@ -2,6 +2,8 @@
 
 import copy
 import unittest
+
+import pytest
 from build123d.persistence import (
     serialize_shape,
     deserialize_shape,
@@ -40,6 +42,13 @@ class TestPersistence(unittest.TestCase):
         retrived_comp = deserialize_shape(buffer)
         self.assertEqual(len(compound.solids()), len(Compound(retrived_comp).solids()))
 
+    def test_serialize_location_round_trip(self):
+        loc = Location((10, 5, 0), (16, 1, 1))
+        retrieved = deserialize_location(serialize_location(loc))
+        self.assertAlmostEqual(retrieved.position, loc.position, 5)
+        self.assertAlmostEqual(retrieved.orientation, loc.orientation, 4)
+
+    @pytest.mark.occt_only(reason="reads the OCP TopLoc_Location of a Location")
     def test_serialize_location(self):
         loc = Location((10, 5, 0), (16, 1, 1)).wrapped
         transfo = loc.Transformation()
@@ -87,6 +96,9 @@ class TestPersistence(unittest.TestCase):
         retrived_solid = pickle.loads(dumped_solid)
         self.assertAlmostEqual(solid.volume, retrived_solid.volume)
 
+    @pytest.mark.kernel_gap(
+        "history", reason="operation results carry no history record yet"
+    )
     def test_serialize_operation_result(self):
         # Operation results carry a history record that can't be pickled; it
         # is left behind and the shape itself round trips (issue #1478)

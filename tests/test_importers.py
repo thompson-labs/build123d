@@ -69,6 +69,11 @@ def fetch_once(destination: Path, fetch: Callable[[], bytes]) -> Path:
 
 
 class ImportSVG(unittest.TestCase):
+    @pytest.mark.kernel_gap(
+        "moved-ellipse",
+        reason="the generated EllipticalCenterArc is a rotated ellipse, whose parameter "
+        "range does not fit its NURBS form",
+    )
     def test_import_svg_as_buildline_code(self):
         # Create svg file
         with BuildLine() as test_obj:
@@ -205,6 +210,7 @@ class ImportSVG(unittest.TestCase):
         self.assertAlmostEqual(svg[0].bounding_box().max, Vector(0, 0))
 
 
+@pytest.mark.occt_only(reason="BREP is OpenCASCADE's own file format")
 class ImportBREP(unittest.TestCase):
     def test_bad_filename(self):
         with self.assertRaises(ValueError):
@@ -329,12 +335,20 @@ class ImportSTEP(unittest.TestCase):
         self.assertEqual(imported_assembly.children[1].label, "box")
         self.assertEqual(tuple(imported_assembly.children[1].color), (0, 0, 1, 1))
 
+    @pytest.mark.kernel_gap(
+        "step-import",
+        reason="the reader has no exact pcurve of a B-spline on a spline surface",
+    )
     def test_assembly_with_oriented_parts(self):
         assembly = import_step(self.large_step_file_path)
         fused = Solid.fuse(*assembly.solids())
         # If the parts where placed correctly they all touch and can be fused
         self.assertEqual(len(fused.solids()), 1)
 
+    @pytest.mark.kernel_gap(
+        "step-import",
+        reason="the reader has no exact pcurve of a B-spline on a spline surface",
+    )
     def test_unnamed_component(self):
         file_name = "nist_ctc_02_asme1_ap242-e2.stp"
         url = "https://www.nist.gov/system/files/documents/noindex/2024/06/19/NIST-PMI-STEP-Files.zip"
@@ -550,6 +564,7 @@ def test_pathlike_step(format, tmp_path):
 @pytest.mark.parametrize(
     "format", (Path, fsencode, fsdecode), ids=["path", "bytes", "str"]
 )
+@pytest.mark.occt_only(reason="BREP is OpenCASCADE's own file format")
 def test_pathlike_brep(format, tmp_path):
     brep_file = format(tmp_path / "test.brep")
     export_brep(Solid.make_box(1, 1, 1), brep_file)
