@@ -64,8 +64,10 @@ Placements are 4×4 matrices acting on column vectors, `p' = M @ (x, y, z, 1)`.
   surface of a body's face bounded by loops on it), `boolean2d` (fuse, cut, intersect of planar
   sheets), `offset_profile` (the faces of a closed profile offset), `ruled_surface`,
   `boundary_surface` (Coons or n-sided), `gordon_surface`, `plane_of`.
-- Not offered yet, as the kernel has no operation for them: lines and circles tangent to other
-  curves (tangent constructions), the minimum distance between two free curves, a curve's
+- `tangent_circles`: the circles of a given radius tangent to two curves or through points,
+  their centres where the kernel's offsets by the radius cross.
+- Not offered yet, as the kernel has no operation for them: circles tangent to three curves,
+  lines tangent to curves, the minimum distance between two free curves, a curve's
   centroid, interpolation through points with a tangent at every point, given parameters or a
   periodic closure, and a rotation-minimising frame at a parameter.
 

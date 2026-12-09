@@ -409,3 +409,19 @@ def offset_profile(
     round: bool = True,
 ) -> Body: ...
 def plane_of(curves: Sequence[Curve]) -> tuple[Point, Vec3] | None: ...
+def tangent_circles(
+    a: Curve | Vec3,
+    b: Curve | Vec3,
+    radius: float,
+    normal: Vec3 | None = None,
+    tolerance: float = 1e-7,
+) -> tuple[
+    Vec3,
+    list[
+        tuple[
+            Point,
+            tuple[Point, float | None, Literal["left", "right", "point"]],
+            tuple[Point, float | None, Literal["left", "right", "point"]],
+        ]
+    ],
+]: ...

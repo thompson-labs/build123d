@@ -238,3 +238,29 @@ def test_face_on_surface():
     assert close(sc.face_on_surface(cylinder, side.index, loop).area(), expected, 1e-9)
     # the other way round is turned over
     assert close(sc.face_on_surface(cylinder, side.index, loop.reversed()).area(), expected, 1e-9)
+
+
+# ---- tangent circles ------------------------------------------------------------------------
+
+
+def test_tangent_circles():
+    a = C.line((0, 0, 0), (10, 0, 0))
+    b = C.line((0, 0, 0), (0, 10, 0))
+    normal, sols = sc.tangent_circles(a, b, 1.0, normal=(0, 0, 1))
+    assert normal == (0, 0, 1) and len(sols) == 1
+    centre, (pa, ta, sa), (pb, tb, sb) = sols[0]
+    assert near(centre, (1, 1, 0)) and near(pa, (1, 0, 0)) and near(pb, (0, 1, 0))
+    assert (sa, sb) == ("left", "right") and close(ta, 0.1) and close(tb, 0.1)
+    # a line and a circle: centres at y = 1 on the circle of radius 2 about (0, 2.5)
+    _, sols = sc.tangent_circles(a.extended(10, at="start"), C.circle((0, 2.5, 0), (0, 0, 1), (1, 0, 0), 1), 1.0)
+    xs = sorted(s[0][0] for s in sols)
+    assert len(xs) == 2 and close(xs[1], math.sqrt(4 - 2.25), 1e-9) and close(xs[0], -xs[1], 1e-9)
+    # a circle and a point it passes through
+    big = C.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 5)
+    _, sols = sc.tangent_circles(big, (8, 0, 0), 2.0)
+    assert len(sols) == 2 and all(close(s[0][0], 6.8125, 1e-9) for s in sols)
+    # two points: the two circles through both
+    _, sols = sc.tangent_circles((0, 0, 0), (2, 0, 0), 2.0, normal=(0, 0, 1))
+    assert sorted(round(s[0][1], 9) for s in sols) == [round(-math.sqrt(3), 9), round(math.sqrt(3), 9)]
+    with pytest.raises(sc.KernelArgumentError):
+        sc.tangent_circles((0, 0, 0), (2, 0, 0), 2.0)  # two points span no plane: give a normal

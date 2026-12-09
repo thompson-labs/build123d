@@ -38,7 +38,7 @@ fn tup(p: [f64; 3]) -> Point {
     (p[0], p[1], p[2])
 }
 
-fn refused(operation: &'static str, reason: &'static str) -> crate::errors::Failure {
+pub(crate) fn refused(operation: &'static str, reason: &'static str) -> crate::errors::Failure {
     failure(operation, Error::Refused { operation, reason })
 }
 
@@ -170,7 +170,7 @@ fn chains(curves: Vec<Held>, tolerance: f64) -> KResult<Vec<Vec<Held>>> {
 /// the plane square to `normal`, to `side`, corners as `corner` says: the offset pieces, each
 /// the kernel's record of it over its own range.
 #[allow(clippy::too_many_arguments)]
-fn offset_pieces(
+pub(crate) fn offset_pieces(
     curves: &[Held],
     closed: bool,
     normal: [f64; 3],
@@ -240,7 +240,7 @@ fn offset_pieces(
 
 /// The plane normal of `curves`: `normal` when given, else the kernel's certified plane of the
 /// curves.
-fn normal_of(
+pub(crate) fn normal_of(
     curves: &[Held],
     normal: Option<[f64; 3]>,
     operation: &'static str,

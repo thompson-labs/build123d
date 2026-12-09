@@ -100,6 +100,7 @@ from ._core import (  # noqa: E402
     offset_profile,
     plane_of,
     ruled_surface,
+    tangent_circles,
 )
 
 __all__ += [
@@ -112,4 +113,5 @@ __all__ += [
     "offset_profile",
     "plane_of",
     "ruled_surface",
+    "tangent_circles",
 ]
