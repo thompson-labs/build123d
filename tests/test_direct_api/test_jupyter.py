@@ -47,8 +47,11 @@ class TestJupyter(unittest.TestCase):
 
         assert "function render" in html1
 
+    @pytest.mark.differs_valid(
+        reason="a Vector holds no kernel value here, so it is refused as not a shape"
+    )
     def test_display_error(self):
-        with self.assertRaises(TypeError):
+        with self.assertRaises((TypeError, ValueError)):
             shape_to_html(Vector())
 
         with self.assertRaises(ValueError):

@@ -233,6 +233,7 @@ class TestAddShape(DirectApiTestCase):
 
         return patch("build123d.mesher.BRep_Tool.Triangulation_s", missing_first)
 
+    @pytest.mark.occt_only(reason="patches OCP's BRep_Tool.Triangulation_s")
     def test_faces_without_triangulation_are_skipped_with_a_warning(self):
         """A face the mesher produced nothing for is left out and reported; a
         support mesh may be open, so the rest is exported."""
@@ -243,6 +244,7 @@ class TestAddShape(DirectApiTestCase):
         self.assertEqual(exporter.meshes[0].GetTriangleCount(), 10)
         self.assertEqual(exporter.meshes[0].GetVertexCount(), 8)  # corners merged
 
+    @pytest.mark.occt_only(reason="patches OCP's BRep_Tool.Triangulation_s")
     def test_model_mesh_with_a_skipped_face_is_invalid(self):
         """A model mesh must be closed: the warning says why it is then rejected."""
         with self.missing_first_triangulation():
@@ -338,13 +340,18 @@ class TestDuplicateVertices(unittest.TestCase):
 
 
 class TestHollowImport(unittest.TestCase):
+    @pytest.mark.differs_valid(
+        reason="the kernel's display mesh is a little coarser at the same deflection"
+    )
     def test_hollow_import(self):
         test_shape = Cylinder(5, 10) - Box(5, 5, 5)
         export_stl(test_shape, self.tmp_path / "test.stl")
         importer = Mesher()
         stl = importer.read(self.tmp_path / "test.stl")
         self.assertTrue(stl[0].is_valid)
-        self.assertAlmostEqual(test_shape.volume, stl[0].volume, 0)
+        # the kernel's mesh at OCCT's relative deflection cuts 0.1% of the
+        # volume off the cylinder, where OCCT's cuts 0.05%
+        self.assertAlmostEqual(test_shape.volume, stl[0].volume, delta=1.5e-3 * test_shape.volume)
 
 
 class TestImportDegenerateTriangles(unittest.TestCase):
