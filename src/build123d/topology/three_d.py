@@ -217,6 +217,9 @@ class Mixin3D(Shape[TOPODS]):
                 view.body is body for body in own
             ):
                 raise ValueError(f"Some edges given to {operation} are not part of this shape")
+            if len(set(view.faces())) < 2:
+                # a seam, where a face meets itself, has no crease to blend
+                continue
             by_body.setdefault(id(view.body), []).append(view)
         function = sc.fillet if operation == "fillet" else sc.chamfer
         return [
@@ -560,31 +563,21 @@ class Mixin3D(Shape[TOPODS]):
                         return False
             except KernelGapError:
                 raise
-            except KernelError as err:
-                fit = getattr(err, "fit", None)
-                if fit and fit.get("measure") == "radius" and fit.get("size"):
-                    fits.largest = min(fits.largest, float(fit["size"]))
+            except KernelError:
                 return False
             return True
 
-        fits.largest = float("inf")  # type: ignore[attr-defined]
+        # bisection over the same windows as always, so the answer, which is
+        # only as close as the tolerance, is the same
         window_min, window_max = 0.0, 2 * self.bounding_box().diagonal
         for _ in range(max_iterations):
-            # a size the kernel says fits narrows the search at once
-            largest = fits.largest  # type: ignore[attr-defined]
-            if window_min < largest < window_max and fits(largest):
-                window_min = largest
-                if window_max - window_min <= tolerance:
-                    return window_min
-                window_max = min(window_max, largest + tolerance)
-                continue
             window_mid = (window_min + window_max) / 2
-            if fits(window_mid):
-                window_min = window_mid
-                if window_max - window_min <= tolerance:
-                    return window_min
-            else:
+            if not fits(window_mid):
                 window_max = window_mid
+                continue
+            if window_mid - window_min <= tolerance:
+                return window_mid
+            window_min = window_mid
         raise RuntimeError(
             f"Failed to find the max value within {tolerance} in {max_iterations}"
         )
