@@ -40,7 +40,7 @@ _RANK = {"match": 0, "refused": 1, "differs": 2, "error": 3}
 
 #: Field groups that ``--ignore`` can switch off.
 GROUPS = {
-    "mass": ("volume", "area", "length", "center_of_mass"),
+    "mass": ("volume", "area", "edge_length", "center_of_mass"),
     "box": ("bbox",),
     "topology": ("type", "kind", "items", "counts", "empty"),
     "types": ("face_types", "edge_types"),
@@ -52,7 +52,7 @@ class Tolerances:
     """How closely the port must agree with the reference."""
 
     def __init__(self, rel: float, abs_: float, box_abs: float, com_rel: float):
-        self.rel = rel  # volume, area, length: relative
+        self.rel = rel  # volume, area, edge length: relative
         self.abs = abs_  # ... with this floor, for values near zero
         self.box_abs = box_abs  # bounding box corners: absolute
         self.com_rel = com_rel  # centre of mass: box_abs + com_rel * box diagonal
@@ -88,7 +88,7 @@ def _close(a: float | None, b: float | None, rel: float, abs_: float) -> bool:
 
 def compare_field(name: str, ref, port, ref_shape: dict, tol: Tolerances) -> bool:
     """True when the port's value for ``name`` agrees with the reference's."""
-    if name in ("volume", "area", "length"):
+    if name in ("volume", "area", "edge_length"):
         return _close(ref, port, tol.rel, tol.abs)
     if name == "bbox":
         return all(
@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("fork", help="run.py output for the port")
     parser.add_argument("--out", help="write the JSON report here")
     parser.add_argument("--md", help="write the Markdown table here (default: print it)")
-    parser.add_argument("--rel", type=float, default=1e-4, help="relative tolerance for volume, area, length")
+    parser.add_argument("--rel", type=float, default=1e-4, help="relative tolerance for volume, area, edge length")
     parser.add_argument("--abs", type=float, default=1e-7, help="absolute floor for those near zero")
     parser.add_argument("--box-abs", type=float, default=1e-3, help="absolute tolerance on box corners")
     parser.add_argument("--com-rel", type=float, default=1e-6, help="centre of mass: extra tolerance per unit of box diagonal")

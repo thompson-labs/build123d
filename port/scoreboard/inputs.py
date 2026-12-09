@@ -55,7 +55,10 @@ SKIP: dict[str, str] = {
 }
 
 #: Per-script timeouts in seconds, where the default is too short.
-TIMEOUTS: dict[str, float] = {}
+TIMEOUTS: dict[str, float] = {
+    # three minutes on its own on OpenCASCADE, more on a loaded machine
+    "docs/tutorials/bicycle_tire.py": 900,
+}
 
 _OCP_USE = re.compile(r"^\s*(from|import)\s+OCP\b|\.wrapped\b", re.MULTILINE)
 

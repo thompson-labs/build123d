@@ -216,11 +216,10 @@ class _Summariser:
     def _types(subshapes) -> dict:
         return dict(sorted(Counter(s.geom_type.name for s in subshapes).items()))
 
-    def _length(self, shape):
-        if hasattr(shape, "length") and not callable(shape.length):
-            value = shape.length
-            if value is not None:
-                return _num(value)
+    @staticmethod
+    def _edge_length(shape):
+        # Summed over edges rather than read from ``length``, which means a
+        # face's side for a Face and does not exist for a Solid.
         return _num(sum(e.length for e in shape.edges()))
 
     def _summarise_shape(self, shape) -> dict:
@@ -230,7 +229,7 @@ class _Summariser:
         f(out, errors, "empty", lambda: bool(shape.is_empty))
         f(out, errors, "volume", lambda: _num(shape.volume))
         f(out, errors, "area", lambda: _num(shape.area))
-        f(out, errors, "length", lambda: self._length(shape))
+        f(out, errors, "edge_length", lambda: self._edge_length(shape))
         f(out, errors, "center_of_mass", lambda: self._center(shape))
         f(out, errors, "bbox", lambda: self._bbox(shape))
         f(out, errors, "counts", lambda: self._counts(shape))
@@ -254,7 +253,7 @@ class _Summariser:
             vals = [i[key] for i in items if i.get(key) is not None]
             return _num(sum(vals)) if len(vals) == len(items) else None
 
-        for key in ("volume", "area", "length"):
+        for key in ("volume", "area", "edge_length"):
             if key not in errors:
                 out[key] = total(key)
         boxes = [i["bbox"] for i in items if "bbox" in i]
