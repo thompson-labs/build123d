@@ -15,16 +15,10 @@ use crate::body::Body;
 use crate::curve::Curve;
 use crate::curve_ext::{bounded, kernel_curve, reversed_record, sweep_curve, Held};
 use crate::errors::{argument, detach, failure, KResult, Kernel};
+use crate::op_args::hold;
 use crate::wire::Wire;
 
 type Point = (f64, f64, f64);
-
-fn held_of(curves: &[PyRef<'_, Curve>]) -> Vec<Held> {
-    curves
-        .iter()
-        .map(|c| (c.record().clone(), c.bounds()))
-        .collect()
-}
 
 /// A body from a sheet's record (validated by the kernel's conversion).
 fn sheet(record: &BrepRecord, operation: &str) -> KResult<Body> {
@@ -189,7 +183,7 @@ fn ruled_surface(
 /// for three or four, the kernel's n-sided fill for more ([`solidcore_ops::surface::boundary`]).
 #[pyfunction]
 fn boundary_surface(py: Python<'_>, curves: Vec<PyRef<'_, Curve>>) -> PyResult<Body> {
-    let held = held_of(&curves);
+    let held = hold(&curves);
     detach(py, || {
         let records = held
             .iter()
@@ -208,7 +202,7 @@ fn gordon_surface(
     us: Vec<PyRef<'_, Curve>>,
     vs: Vec<PyRef<'_, Curve>>,
 ) -> PyResult<(Body, f64)> {
-    let (us, vs) = (held_of(&us), held_of(&vs));
+    let (us, vs) = (hold(&us), hold(&vs));
     detach(py, || {
         let b = |h: &[Held]| {
             h.iter()
@@ -275,7 +269,7 @@ fn offset_profile(
 /// none.
 #[pyfunction]
 fn plane_of(py: Python<'_>, curves: Vec<PyRef<'_, Curve>>) -> PyResult<Option<(Point, Point)>> {
-    let held = held_of(&curves);
+    let held = hold(&curves);
     detach(py, || {
         let records = held
             .iter()

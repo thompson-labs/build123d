@@ -512,12 +512,15 @@ def test_extrude_and_planar_face():
 
 
 def test_extrude_takes_a_trimmed_spline():
+    # the kernel cuts the spline to the curve's interval exactly: half the circle
     circle = json.loads(sc.Curve.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 1).to_record_json())
     circle["interval"] = [0.0, 0.5]
     half = sc.Curve.from_record_json(json.dumps(circle))
-    # the half circle goes to the kernel as its exact NURBS form over the interval
-    prism = sc.extrude([half, sc.Curve.line((-1, 0, 0), (1, 0, 0))], (0, 0, 1), 1)
-    assert close(prism.volume(), math.pi / 2)
+    diameter = sc.Curve.line((-1, 0, 0), (1, 0, 0))
+    body = sc.extrude([half, diameter], (0, 0, 1), 1)
+    assert body.volume() == pytest.approx(math.pi / 2, rel=1e-9)
+    # a planar face takes it as its exact NURBS form over the interval
+    assert sc.planar_face([half, diameter]).area() == pytest.approx(math.pi / 2, rel=1e-9)
 
 
 def test_extrude_arguments_refused():
