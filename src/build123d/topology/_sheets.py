@@ -424,6 +424,45 @@ def rebuilt_face(face: Any, loops: Sequence[sc.Wire]) -> Body:
     return face_on_surface(face, loops[0], loops[1:])
 
 
+def outer_only(face: Any) -> Body:
+    """A face value with its holes filled: its surface and outer loop alone,
+    taken from its record so that a loop round a periodic surface keeps its
+    seam"""
+    sheet = kernel.to_free(face) if isinstance(face, sc.Face) else face
+    if sheet.placement is not None:
+        sheet = sheet.resolve()
+    record = json.loads(sheet.to_record_json())
+    if len(record["faces"]) != 1:
+        raise ValueError("expected a face")
+    loops = record["faces"][0]["loops"]
+    if len(loops) <= 1:
+        return sheet
+    record["faces"][0]["loops"] = loops[:1]
+    edge_map: dict[int, int] = {}
+    for use in loops[0]["edges"]:
+        edge_map.setdefault(use["edge"], len(edge_map))
+    edges = [None] * len(edge_map)
+    vertex_map: dict[int, int] = {}
+    for old, new_index in edge_map.items():
+        edge = dict(record["edges"][old])
+        edge["uses"] = [u for u in edge.get("uses", []) if u["loop"] == 0]
+        edge["vertices"] = [
+            vertex_map.setdefault(i, len(vertex_map)) for i in edge["vertices"]
+        ]
+        edges[new_index] = edge
+    for use in loops[0]["edges"]:
+        use["edge"] = edge_map[use["edge"]]
+    vertices = [None] * len(vertex_map)
+    for old, new_index in vertex_map.items():
+        vertices[new_index] = record["vertices"][old]
+    record["edges"] = edges
+    record["vertices"] = vertices
+    try:
+        return Body.from_record_json(json.dumps(record), False)
+    except KernelError as err:
+        raise RuntimeError(f"Unable to fill the holes of the face: {err}") from err
+
+
 # ---- faces made from curves ----
 
 
@@ -433,8 +472,17 @@ def extruded(value: Any, direction: Any) -> Body:
     distance = float(np.linalg.norm(vector))
     if distance == 0.0:
         raise ValueError("Can't extrude by a zero vector")
+    # swept back from the far end, so that u runs along the curve, v against
+    # the direction, and the normal is the direction crossed with the curve
+    shift = [
+        [1.0, 0.0, 0.0, float(vector[0])],
+        [0.0, 1.0, 0.0, float(vector[1])],
+        [0.0, 0.0, 1.0, float(vector[2])],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    far = [curve.moved(shift) for curve in curves_of(value)]
     try:
-        return sc.extrude(curves_of(value), tuple(vector / distance), distance, cap=False)
+        return sc.extrude(far, tuple(-vector / distance), distance, cap=False)
     except KernelGapError:
         raise
     except KernelError as err:
@@ -602,16 +650,24 @@ def surface_derivative(
     by central differences of the kernel's evaluation"""
     (u0, u1), (v0, v1) = view.uv_bounds()
     order = u_order + v_order
-    relative = 1e-5 if order == 1 else 1e-3
+    relative = 1e-5 if order == 1 else 1e-4 if order == 2 else 1e-3
     du = max(abs(u1 - u0), 1e-9) * relative
     dv = max(abs(v1 - v0), 1e-9) * relative
+
+    def point(uu: float, vv: float) -> np.ndarray:
+        return np.asarray(view.point_at(uu, vv), dtype=float)
+
+    if (u_order, v_order) == (2, 0):
+        return (point(u + du, v) - 2 * point(u, v) + point(u - du, v)) / du**2
+    if (u_order, v_order) == (0, 2):
+        return (point(u, v + dv) - 2 * point(u, v) + point(u, v - dv)) / dv**2
 
     def at(uu: float, vv: float, nu: int, nv: int) -> np.ndarray:
         if nu > 0:
             return (at(uu + du, vv, nu - 1, nv) - at(uu - du, vv, nu - 1, nv)) / (2 * du)
         if nv > 0:
             return (at(uu, vv + dv, nu, nv - 1) - at(uu, vv - dv, nu, nv - 1)) / (2 * dv)
-        return np.asarray(view.point_at(uu, vv), dtype=float)
+        return point(uu, vv)
 
     return at(u, v, u_order, v_order)
 
@@ -677,3 +733,173 @@ def like_first(results: list[Any], operands: Sequence[Any]) -> list[Any]:
                 result = reframe(result, frame)
         placed.append(result)
     return placed
+
+
+def surface_parameters(
+    view: sc.Face, point: Sequence[float]
+) -> tuple[tuple[float, float], float]:
+    """The kernel parameters of the point of a face's surface nearest
+    ``point``, within the face's parameter range, and how far it is
+
+    The kernel's search can settle on a local minimum of a doubly curved
+    surface such as a torus; when it lands away from the point, a grid of
+    samples over the face's range seeds a Gauss-Newton refinement.
+    """
+    target = np.asarray(point, dtype=float)
+    if view.surface_type(kernel.GEOM_TYPE_TOLERANCE).kind == "plane":
+        # a plane is affine in its parameters, and they run past the face
+        # (the kernel evaluates within the face's range only)
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        start = np.asarray(view.point_at(u0, v0), dtype=float)
+        along_u = (np.asarray(view.point_at(u1, v0), dtype=float) - start) / (u1 - u0)
+        along_v = (np.asarray(view.point_at(u0, v1), dtype=float) - start) / (v1 - v0)
+        basis = np.column_stack((along_u, along_v))
+        (du, dv), *_ = np.linalg.lstsq(basis, target - start, rcond=None)
+        on_plane = start + basis @ np.array([du, dv])
+        return (u0 + float(du), v0 + float(dv)), float(np.linalg.norm(target - on_plane))
+    _found, (u, v), separation = view.closest_point(tuple(target))
+    if separation <= 1e-9:
+        return (u, v), separation
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    count = 24
+    best = (separation, u, v)
+    for i in range(count + 1):
+        uu = u0 + (u1 - u0) * i / count
+        for j in range(count + 1):
+            vv = v0 + (v1 - v0) * j / count
+            gap_ = float(np.linalg.norm(np.asarray(view.point_at(uu, vv)) - target))
+            if gap_ < best[0]:
+                best = (gap_, uu, vv)
+    separation, u, v = best
+    for _ in range(50):
+        here = np.asarray(view.point_at(u, v), dtype=float)
+        d_u = surface_derivative(view, u, v, 1, 0)
+        d_v = surface_derivative(view, u, v, 0, 1)
+        jacobian = np.column_stack((d_u, d_v))
+        step, *_ = np.linalg.lstsq(jacobian, target - here, rcond=None)
+        u = min(max(u + step[0], u0), u1)
+        v = min(max(v + step[1], v0), v1)
+        if np.linalg.norm(step) < 1e-14 * max(1.0, abs(u1 - u0) + abs(v1 - v0)):
+            break
+    found = float(np.linalg.norm(np.asarray(view.point_at(u, v)) - target))
+    return (u, v), found
+
+
+def parallels_axis(view: sc.Face) -> tuple[float, float, float]:
+    """The direction a surface's u parameter turns about, from three points
+    of the parallel at the middle of the face's v range"""
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    v = (v0 + v1) / 2
+    a, b, c = (
+        np.asarray(view.point_at(u0 + (u1 - u0) * t, v), dtype=float)
+        for t in (0.0, 1 / 3, 2 / 3)
+    )
+    normal = np.cross(b - a, c - b)
+    return tuple(normal / np.linalg.norm(normal))
+
+
+def _pcurve_curve(pcurve: dict) -> sc.Curve:
+    """A pcurve as a curve in the XY plane, x the surface's u and y its v"""
+    kind = pcurve.get("kind")
+    if kind == "spline":
+        curve = {
+            "kind": "spline",
+            "knots": pcurve["knots"],
+            "points": [[p[0], p[1], 0.0] for p in pcurve["points"]],
+        }
+        interval = [pcurve["knots"][0], pcurve["knots"][-1]]
+    elif kind == "rational_spline":
+        curve = {
+            "kind": "rational_spline",
+            "knots": pcurve["knots"],
+            "homogeneous": [[p[0], p[1], 0.0, p[2]] for p in pcurve["homogeneous"]],
+        }
+        interval = [pcurve["knots"][0], pcurve["knots"][-1]]
+    elif kind == "line" and "start" in pcurve and "end" in pcurve:
+        curve = {
+            "kind": "line",
+            "start": [*pcurve["start"][:2], 0.0],
+            "end": [*pcurve["end"][:2], 0.0],
+        }
+        interval = [0.0, 1.0]
+    else:
+        raise gap("uv-face", f"a pcurve of kind {kind}")
+    return sc.Curve.from_record_json(json.dumps({"curve": curve, "interval": interval}))
+
+
+def uv_loops(view: sc.Face) -> list[list[tuple[sc.Edge, sc.Curve]]]:
+    """A face's loops in its parameter space: for each loop, outer first, its
+    edges in order with the curve each traces in the XY plane (x the
+    surface's u, y its v), running the way the loop does"""
+    record = json.loads(view.body.to_record_json())
+    edges = view.body.edges()
+    loops = []
+    for loop in record["faces"][view.index]["loops"]:
+        found = []
+        for use in loop["edges"]:
+            pcurve = use.get("pcurve")
+            if pcurve is None:
+                raise gap("uv-face", "an edge with no curve in the face's parameters")
+            curve = _pcurve_curve(pcurve)
+            if not use.get("forward", True):
+                curve = curve.reversed()
+            found.append((edges[use["edge"]], curve))
+        loops.append(found)
+    return loops
+
+
+def isoline_length(view: sc.Face, along_u: bool, fixed: float, a: float, b: float) -> float:
+    """The length on a face's surface of the line of constant v (``along_u``)
+    or constant u at ``fixed``, between parameters ``a`` and ``b``"""
+    nodes, weights = np.polynomial.legendre.leggauss(6)
+    pieces = 64
+    total = 0.0
+    width = (b - a) / pieces
+    order = (1, 0) if along_u else (0, 1)
+    for k in range(pieces):
+        low = a + k * width
+        for node, weight in zip(nodes, weights):
+            t = low + (node + 1) * width / 2
+            u, v = (t, fixed) if along_u else (fixed, t)
+            speed = np.linalg.norm(surface_derivative(view, u, v, *order))
+            total += weight * speed * width / 2
+    return float(abs(total))
+
+
+def curve_on_planar_face(
+    view: sc.Face, curve: sc.Curve, tolerance: float
+) -> tuple[list[sc.Curve], list[tuple[float, float, float]]]:
+    """Where a curve meets a planar face: the pieces of it lying on the face,
+    and the points where it crosses the face's plane on the face"""
+    frame = face_frame(view)
+    assert frame is not None
+    origin, x_dir, y_dir = (tuple(float(c) for c in a) for a in frame)
+    in_plane, points, _parts = curve.plane_intersections(origin, x_dir, y_dir)
+    on_face = lambda p: view.project_point(tuple(p), tolerance) is not None  # noqa: E731
+    if not in_plane:
+        found = []
+        for x, y in points:
+            point = np.asarray(origin) + x * np.asarray(x_dir) + y * np.asarray(y_dir)
+            if on_face(point):
+                found.append(tuple(float(c) for c in point))
+        return [], found
+    start, end = curve.interval
+    cuts = {start, end}
+    for edge in view.edges():
+        for t, _other, _point in curve.intersections(edge.to_curve(), tolerance):
+            if start < t < end:
+                cuts.add(t)
+    ordered = sorted(cuts)
+    pieces = []
+    for low, high in zip(ordered, ordered[1:]):
+        if high - low <= 1e-12:
+            continue
+        if on_face(curve.point_at((low + high) / 2)):
+            if pieces and abs(pieces[-1][1] - low) <= 1e-12:
+                pieces[-1] = (pieces[-1][0], high)  # touching, not crossing
+            else:
+                pieces.append((low, high))
+    return [
+        curve if (low, high) == (start, end) else curve.trimmed(low, high)
+        for low, high in pieces
+    ], []

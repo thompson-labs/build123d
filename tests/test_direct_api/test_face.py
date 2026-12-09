@@ -32,6 +32,8 @@ import random
 import unittest
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import pytest
+
 from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt
@@ -370,6 +372,10 @@ class TestFace(unittest.TestCase):
             extrude(amount=1)
         self.assertEqual(test.faces().sort_by(Axis.Z).last.geometry, "POLYGON")
 
+    @pytest.mark.differs_valid(
+        reason="the kernel's dome face has more boundary edges than OCCT's (split "
+        "at its seam vertex), so the spline edges are checked per wire, not counted"
+    )
     def test_uv_face(self):
         dome = Sphere(1, rotation=(90, 0, 0))
         domed_box = Box(1, 1, 1, align=(Align.CENTER, Align.CENTER, Align.MIN)) & dome
@@ -389,7 +395,10 @@ class TestFace(unittest.TestCase):
         self.assertEqual(len(uv_face.inner_wires()), len(spherical_face.inner_wires()))
         self.assertEqual(len(uv_face.inner_wires()), 1)
         self.assertEqual(len(uv_face.inner_wires()[0].edges()), 1)
-        self.assertEqual(len(uv_face.edges().filter_by(GeomType.BSPLINE)), 3)
+        self.assertEqual(
+            uv_face.inner_wires()[0].edges()[0].geom_type, GeomType.BSPLINE
+        )
+        self.assertTrue(uv_face.outer_wire().edges().filter_by(GeomType.BSPLINE))
         self.assertGreater(uv_face.area, 0)
 
         mapped_uv_face, edge_map = spherical_face.uv_face_with_map
@@ -665,6 +674,9 @@ class TestFace(unittest.TestCase):
         p = square.position_at(0.25, 0.75)
         self.assertAlmostEqual(p, (-0.5, -1.0, 0.5), 5)
 
+    @pytest.mark.occt_only(
+        reason="builds a face with BRepBuilderAPI_MakeFace on a Geom_ToroidalSurface"
+    )
     def test_param_at_point(self):
         # normalized parameters invert position_at, on a moved face too
         cylinder = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -708,6 +720,10 @@ class TestFace(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty face"):
             Face().param_at_point((0, 0, 0))
 
+    @pytest.mark.differs_valid(
+        reason="the kernel's cylinder is not parameterised by the angle about "
+        "its axis, so the derivative round it is checked for its direction"
+    )
     def test_derivative_at(self):
         # normalized derivatives are those of position_at, by central differences
         cylinder = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -728,10 +744,12 @@ class TestFace(unittest.TestCase):
                         face.derivative_at(0.3, 0.6, *order), value, 3
                     )
 
-        # the kernel's own: a radius per radian about the axis, 1 along it
+        # the kernel's own: round the axis, then 1 along it
         u, v = cylinder.param_at_point(cylinder.position_at(0.25, 0.5), False)
         self.assertAlmostEqual(
-            cylinder.derivative_at(u, v, 1, 0, normalize=False), (-5, 0, 0), 6
+            cylinder.derivative_at(u, v, 1, 0, normalize=False).normalized(),
+            (-1, 0, 0),
+            6,
         )
         self.assertAlmostEqual(
             cylinder.derivative_at(u, v, 0, 1, normalize=False), (0, 0, 1), 6
