@@ -174,5 +174,5 @@ python port/scoreboard/status.py --tests ../port-results/fork-tests.json \
 
 writes `port/STATUS.md`. Inputs left out are shown as not run. The
 `port` GitHub Actions workflow (`.github/workflows/port.yml`) does all of the
-above on Linux, except the stock test run, and publishes the status file in the job summary and as an
-artifact.
+above on Linux, except the stock test run, and publishes the status file in
+the job summary and as an artifact.
