@@ -5326,26 +5326,27 @@ def topo_explore_connected_edges(
     own = _own_edge(edge, parent)
     if own is None:
         return ShapeList()
-    own_vertices = set(own.vertices())
     connected = []
-    for other in dict.fromkeys(e.wrapped for e in parent.edges() if not e.is_empty):
-        if other == own or not isinstance(other, kernel.EdgeView):
-            continue
-        common = own_vertices.intersection(other.vertices())
-        if not common:
-            continue
-        point = np.asarray(next(iter(common)).point(), dtype=float)
-        if _continuity_at(own, other, point) >= continuity:
-            connected.append(other)
+    for vertex in own.vertices():
+        point = np.asarray(vertex.point, dtype=float)
+        for other in vertex.edges():
+            if other == own or other in connected:
+                continue
+            if _continuity_at(own, other, point) >= continuity:
+                connected.append(other)
     return ShapeList(Edge(e) for e in connected)
 
 
 def _own_edge(edge: Edge, parent: Shape) -> Any | None:
-    """The parent's edge view that ``edge`` is, if it is one"""
-    found = find_same_topods(
-        edge.wrapped, (e.wrapped for e in parent.edges() if not e.is_empty)
-    )
-    return found if isinstance(found, kernel.EdgeView) else None
+    """The edge view that ``edge`` is, if it is one of the parent's edges or
+    the same edge of a moved copy of the parent"""
+    value = edge.wrapped
+    if not isinstance(value, kernel.EdgeView):
+        return None
+    for candidate in kernel.bodies(parent.wrapped, "exploring"):
+        if value.body is candidate or value.body.shares_kernel_body(candidate):
+            return value
+    return None
 
 
 def _continuity_at(first: Any, second: Any, point: np.ndarray) -> ContinuityLevel:

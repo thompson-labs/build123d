@@ -606,7 +606,13 @@ class Shape(NodeMixin, Generic[TOPODS]):
         self._needs_geometry("principal axes")
         tensor = np.array(self.matrix_of_inertia)
         moments, axes = np.linalg.eigh(tensor)
-        return [(Vector(*axes[:, i]), float(moments[i])) for i in range(3)]
+        # list the axes in the order of the coordinate axes each lies closest
+        # to, so a shape aligned with X, Y and Z reports its moments in that order
+        order: list[int] = []
+        for coordinate in range(3):
+            remaining = [i for i in range(3) if i not in order]
+            order.append(max(remaining, key=lambda i: abs(axes[coordinate, i])))
+        return [(Vector(*axes[:, i]), float(moments[i])) for i in order]
 
     @property
     def shape_type(self) -> Shapes:
@@ -2290,7 +2296,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self._dim != 3:
             raise gap("split", f"splitting a {type(self).__name__}")
         plane = tools[0]
-        size = 2.0 * self.bounding_box().diagonal + 1.0
+        # half spaces big enough to hold the shape wherever the plane is
+        bounds = self.bounding_box()
+        size = 2.0 * (bounds.diagonal + (bounds.center() - plane.origin).length) + 1.0
         to_plane = plane.location
         values = kernel.bodies(self.wrapped, "split")
         top_tool = sc.make_box(
@@ -4368,10 +4376,42 @@ def _distance_one(first: Any, second: Any) -> tuple[float, tuple, tuple]:
     if first_point is not None:
         found = _closest_point(second, first_point)
         return found[1], first_point, found[0]
+    if kernel.dimension(first) == 1 or kernel.dimension(second) == 1:
+        return _curve_distance(first, second)
     first_body = _as_body(first)
     second_body = _as_body(second)
     distance, here, there = first_body.distance_to(second_body)
     return distance, tuple(here), tuple(there)
+
+
+def _curve_distance(first: Any, second: Any) -> tuple[float, tuple, tuple]:
+    """The distance between values one of which is an edge or wire, found by
+    sampling the curve and refining by projecting back and forth"""
+    from . import _evaluate  # pylint: disable=import-outside-toplevel
+
+    swap = kernel.dimension(first) != 1
+    curve, other = (second, first) if swap else (first, second)
+    candidates = []
+    for edge, _ in _evaluate.segments(curve):
+        start, end = edge.interval
+        for t in np.linspace(start, end, 33):
+            here = tuple(edge.point_at(float(t)))
+            there, distance = _closest_point(other, here)
+            candidates.append((distance, here, there))
+    candidates.sort(key=lambda c: c[0])
+    best = candidates[0]
+    for distance, here, there in candidates[:4]:
+        for _ in range(30):
+            here, _d = _closest_point(curve, there)
+            there, new_distance = _closest_point(other, here)
+            if new_distance >= distance - 1e-12:
+                distance = min(distance, new_distance)
+                break
+            distance = new_distance
+        if distance < best[0]:
+            best = (distance, tuple(here), tuple(there))
+    distance, here, there = best
+    return (distance, there, here) if swap else (distance, here, there)
 
 
 def _as_body(value: Any) -> kernel.Body:

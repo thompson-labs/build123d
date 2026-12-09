@@ -513,17 +513,30 @@ def located(value: Any, matrix: Matrix4 | None) -> Any:
 def transformed(value: Any, matrix: Matrix4) -> Any:
     """A value with its geometry transformed by any affine ``matrix``
 
-    Unlike :func:`moved`, the result carries no placement of its own: the
-    transformation is applied to the geometry, as a scale or a mirror must be.
+    Unlike :func:`moved`, the transformation goes into the geometry, as a
+    scale or a mirror must: the value keeps its placement, and its geometry
+    is changed so that it lands where ``matrix`` puts it.
     """
-    if isinstance(value, Group):
-        return Group(transformed(v, matrix) for v in value.placed_items())
     if isinstance(value, VIEWS):
         value = to_free(value)
+    placement = placement_of(value)
+    # the transformation as seen from the value's own frame
+    local = (
+        matrix
+        if placement is None
+        else compose(compose(placement, matrix), inverse(placement))
+    )
+    assert local is not None
+    if isinstance(value, Group):
+        return Group((transformed(v, local) for v in value.items), placement)
     if isinstance(value, Body):
-        return value.moved(matrix).resolve()
+        if placement is None:
+            return value.moved(matrix).resolve()
+        # back to the body's own frame, transformed there, then placed again
+        base = value.moved(compose(matrix, inverse(placement))).resolve()
+        return base.moved(placement)
     if isinstance(value, Point):
-        return Point(*transform_point(matrix, value.xyz))
+        return Point(*transform_point(local, value.base), placement)
     return moved(value, matrix)
 
 
