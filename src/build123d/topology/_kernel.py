@@ -47,6 +47,7 @@ license:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import types
 from collections.abc import Iterable, Sequence
@@ -856,8 +857,81 @@ def surface_type(value: Any) -> Any:
 
 
 def curve_type(value: Any) -> Any:
-    """What an edge's curve is, recognised by the kernel"""
-    return value.curve_type(GEOM_TYPE_TOLERANCE)
+    """What an edge's curve is, recognised by the kernel
+
+    A spline the kernel does not recognise is tested against the circle
+    through its samples, within the recognition tolerance: blends store
+    circular arcs as rational splines.
+    """
+    found = value.curve_type(GEOM_TYPE_TOLERANCE)
+    if found.kind == "bspline":
+        circle = _fitted_circle(value)
+        if circle is not None:
+            return circle
+    return found
+
+
+def has_constant_speed(value: Any) -> bool:
+    """Is an edge's curve a line or circle as stored, so that its parameter
+    is proportional to length"""
+    found = value.curve_type(GEOM_TYPE_TOLERANCE)
+    return found.source == "label" and found.kind in ("line", "circle")
+
+
+@dataclass(frozen=True)
+class FittedCurveType:
+    """A circle found by fitting an edge's samples, read like a kernel
+    curve type"""
+
+    kind: str
+    origin: tuple[float, float, float]
+    axis: tuple[float, float, float]
+    radius: float
+    direction: None = None
+    minor_radius: None = None
+    x_axis: None = None
+    source: str = "fitted"
+    exact: bool = False
+
+
+def _fitted_circle(value: Any) -> FittedCurveType | None:
+    """The circle an edge lies on within the recognition tolerance, if any"""
+    start, end = value.interval
+    points = np.array(
+        [value.point_at(float(t)) for t in np.linspace(start, end, 17)], dtype=float
+    )
+    middle = points.mean(axis=0)
+    centred = points - middle
+    _, singular, frame = np.linalg.svd(centred)
+    if singular[1] <= 1e-12 or singular[2] > GEOM_TYPE_TOLERANCE:
+        return None
+    x_dir, y_dir, normal = frame
+    flat = np.column_stack([centred @ x_dir, centred @ y_dir])
+    # least squares circle: x^2 + y^2 = 2 a x + 2 b y + c
+    system = np.column_stack([2 * flat, np.ones(len(flat))])
+    rhs = (flat**2).sum(axis=1)
+    (a, b, c), *_ = np.linalg.lstsq(system, rhs, rcond=None)
+    radius_sq = c + a * a + b * b
+    if radius_sq <= 0:
+        return None
+    radius = float(np.sqrt(radius_sq))
+    if radius > 1e6:
+        return None
+    centre = middle + a * x_dir + b * y_dir
+    deviation = np.abs(np.linalg.norm(points - centre, axis=1) - radius).max()
+    off_plane = np.abs((points - centre) @ normal).max()
+    if max(deviation, off_plane) > GEOM_TYPE_TOLERANCE:
+        return None
+    # the axis about which the edge turns counterclockwise
+    turn = np.cross(points[0] - centre, points[1] - centre)
+    if turn @ normal < 0:
+        normal = -normal
+    return FittedCurveType(
+        "circle",
+        tuple(float(x) for x in centre),
+        tuple(float(x) for x in normal),
+        radius,
+    )
 
 
 # ---- methods not yet ported ----
