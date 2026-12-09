@@ -61,6 +61,8 @@ def curves_of(value: Any) -> list[Curve]:
         return [kernel.to_free(e) if isinstance(e, sc.Edge) else e for e in value]
     if isinstance(value, kernel.Group):
         return [c for item in kernel.top_level(value) for c in curves_of(item)]
+    if isinstance(value, list):
+        return [c for item in value for c in curves_of(item)]
     raise ValueError(f"{kernel.kind_of(value)} is not an edge or a wire")
 
 
@@ -903,3 +905,69 @@ def curve_on_planar_face(
         curve if (low, high) == (start, end) else curve.trimmed(low, high)
         for low, high in pieces
     ], []
+
+
+# ---- shadows on a plane ----
+
+
+def projected_curve(
+    curve: sc.Curve,
+    origin: Sequence[float],
+    normal: Sequence[float],
+    direction: Sequence[float],
+) -> sc.Curve | None:
+    """A curve projected along ``direction`` onto the plane through
+    ``origin`` with ``normal``: exact, as the projection is affine; None
+    where it collapses to a point"""
+    o, n, d = (np.asarray(a, dtype=float) for a in (origin, normal, direction))
+    along = float(d @ n)
+    if abs(along) < 1e-12:
+        raise ValueError("the direction lies in the plane")
+    matrix = np.eye(3) - np.outer(d, n) / along
+    offset = d * float(o @ n) / along
+    image = lambda p: matrix @ np.asarray(p, dtype=float) + offset  # noqa: E731
+    record = json.loads(curve.to_record_json())
+    found = record["curve"]
+    kind = found.get("kind")
+    if kind == "line":
+        found["start"], found["end"] = (image(found[k]).tolist() for k in ("start", "end"))
+        if np.linalg.norm(np.subtract(found["start"], found["end"])) < 1e-9:
+            return None
+    elif kind == "spline":
+        found["points"] = [image(p).tolist() for p in found["points"]]
+    elif kind == "rational_spline":
+        found["homogeneous"] = [
+            [*(matrix @ np.asarray(h[:3]) + h[3] * offset), h[3]]
+            for h in found["homogeneous"]
+        ]
+    elif kind in ("ellipse", "circle") and "frame" in found:
+        frame = found["frame"]
+        radii = found.get("radii") or [found["radius"], found["radius"]]
+        centre = image(frame["origin"])
+        p = matrix @ (radii[0] * np.asarray(frame["x_axis"], dtype=float))
+        q = matrix @ (radii[1] * np.asarray(frame["y_axis"], dtype=float))
+        # the conjugate semi-diameters p and q turned into the principal axes
+        t0 = 0.5 * np.arctan2(2 * float(p @ q), float(p @ p - q @ q))
+        major = p * np.cos(t0) + q * np.sin(t0)
+        minor = -p * np.sin(t0) + q * np.cos(t0)
+        if np.linalg.norm(minor) < 1e-9:
+            return None  # edge-on: handled by the caller
+        found = {
+            "kind": "ellipse",
+            "frame": {
+                "origin": centre.tolist(),
+                "x_axis": (major / np.linalg.norm(major)).tolist(),
+                "y_axis": (minor / np.linalg.norm(minor)).tolist(),
+            },
+            "radii": [float(np.linalg.norm(major)), float(np.linalg.norm(minor))],
+        }
+        if found["radii"][0] < found["radii"][1]:
+            raise gap("projection", "a projected ellipse with its axes swapped")
+        record["interval"] = [t - t0 for t in record["interval"]]
+    else:
+        raise gap("projection", f"projecting a curve of kind {kind}")
+    record["curve"] = found
+    try:
+        return sc.Curve.from_record_json(json.dumps(record))
+    except KernelError:
+        return None
