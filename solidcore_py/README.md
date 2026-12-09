@@ -21,8 +21,8 @@ of it (`SOLIDCORE_REVISION`) and moves on deliberately.
   as a sheet body (`Face.to_sheet`, the kernel's `trim::remove_faces`, made once per face) and of
   an edge as a free `Curve` (`Edge.to_curve`).
 - Profiles: `Curve.line`, `Curve.circle`, `extrude` (a closed planar profile into a solid) and
-  `planar_face` (a sheet of the faces closed loops bound). Profile curves are lines, circular
-  arcs and whole splines; an ellipse, polyline or trimmed spline raises `KernelGapError`.
+  `planar_face` (a sheet of the faces closed loops bound). Lines and circular arcs go to the
+  kernel as they are, any other curve as its exact NURBS form over its interval.
 - Measures: volume, area, centre of mass and inertia, bounding boxes, face area and centroid,
   edge length, point, tangent and normal evaluation, closest points and distances, point
   classification.
@@ -39,6 +39,35 @@ of it (`SOLIDCORE_REVISION`) and moves on deliberately.
 - Blends and shell: `fillet`, `chamfer` and `shell` by edge and face views.
 
 Placements are 4×4 matrices acting on column vectors, `p' = M @ (x, y, z, 1)`.
+
+## Curves, wires and planar profiles
+
+- `Curve` values are a record curve over an interval, so `trimmed`, `split_at` and `reversed`
+  are new intervals of the same curve (a reversal reads the record the other way). Where an
+  operation takes whole curves, the kernel makes one that ends where the interval ends:
+  `to_nurbs` gives it (a spline cut by knot insertion, a conic or polyline trimmed by the kernel
+  and read back as its exact NURBS form).
+- Constructors: arcs (`arc_about`, `arc_through`, `circle_through`), `ellipse`, `bspline` and
+  `bezier` (rational with weights), `cv_curve`, `interpolate` (end tangents), `approximate`,
+  `helix` (the kernel's fitted B-spline, within a tolerance), `parabola`, `hyperbola` (exact
+  rational quadratics), `polyline`.
+- Edits and queries: `extended`, `joined`, `offset_planar`, `is_closed`, `bounding_box`,
+  `plane`, `samples_at_fractions`, `deviation`, `intersections` (with another curve, over both
+  intervals), `plane_intersections`, `project_to_face` (along a direction or square to the
+  surface).
+- `Wire`: an ordered chain of curves, each turned to run on from the one before, built in the
+  order given or sorted by nearest ends within a gap tolerance. Length, points and tangents by
+  arc length across the chain, closest point, plane, `offset_2d` (the kernel's offset of the
+  whole chain, round, extended or chamfered corners, inside or outside of a closed wire),
+  `fillet_2d` and `chamfer_2d` at chosen corners, `to_curve` (one joined spline).
+- Faces: `make_face` (planar, with holes, any curve kind), `face_on_surface` (a face on the
+  surface of a body's face bounded by loops on it), `boolean2d` (fuse, cut, intersect of planar
+  sheets), `offset_profile` (the faces of a closed profile offset), `ruled_surface`,
+  `boundary_surface` (Coons or n-sided), `gordon_surface`, `plane_of`.
+- Not offered yet, as the kernel has no operation for them: lines and circles tangent to other
+  curves (tangent constructions), the minimum distance between two free curves, a curve's
+  centroid, interpolation through points with a tangent at every point, given parameters or a
+  periodic closure, and a rotation-minimising frame at a parameter.
 
 ## Errors are data
 

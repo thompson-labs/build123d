@@ -28,7 +28,7 @@ use solidcore_record::brep::Curve as Record;
 use crate::curve::Curve;
 use crate::curve_ext::{
     bounded, checked, crossings_of, curve_box, distance, ends_of, kernel_curve, nurbs_over,
-    own_range, reversed_record, Held,
+    own_range, reversed_record, sweep_curve, Held,
 };
 use crate::errors::{argument, detach, failure, KResult, Kernel};
 
@@ -240,7 +240,11 @@ fn offset_pieces(
 
 /// The plane normal of `curves`: `normal` when given, else the kernel's certified plane of the
 /// curves.
-fn normal_of(curves: &[Held], normal: Option<[f64; 3]>, operation: &'static str) -> KResult<[f64; 3]> {
+fn normal_of(
+    curves: &[Held],
+    normal: Option<[f64; 3]>,
+    operation: &'static str,
+) -> KResult<[f64; 3]> {
     if let Some(n) = normal {
         return Ok(n);
     }
@@ -468,8 +472,8 @@ impl Wire {
         detach(py, || {
             let mut best: Option<(Point, usize, f64, f64)> = None;
             for (i, (c, iv)) in self.curves.iter().enumerate() {
-                if let Some(p) = ops_curve::closest_point_over(c, *iv, point, 1e-9)
-                    .kernel("closest_point")?
+                if let Some(p) =
+                    ops_curve::closest_point_over(c, *iv, point, 1e-9).kernel("closest_point")?
                 {
                     if best.is_none_or(|b| p.distance < b.3) {
                         best = Some((tup(p.point), i, p.parameter, p.distance));
@@ -551,7 +555,9 @@ impl Wire {
     }
 
     /// The wire offset `distance` in its plane (square to `normal`, or the kernel's plane of
-    /// the wire) to `side` (`"left"`, `"right"` or `"both"`, seen down the normal), its corners
+    /// the wire) to `side` (`"left"`, `"right"` or `"both"`, seen down the normal; on a closed
+    /// wire also `"outside"` or `"inside"`, the side whose offset bounds the larger or smaller
+    /// area of planar faces, [`solidcore_ops::sweep::planar_faces`]), its corners
     /// `"arc"` (round), `"intersection"` (the offsets extended to meet) or `"chamfer"`: the
     /// kernel's simultaneous offset of the chain, the loops where it crosses itself trimmed off,
     /// its pieces splines within `tolerance`, chained into wires.
@@ -566,35 +572,53 @@ impl Wire {
         tolerance: f64,
     ) -> PyResult<Vec<Wire>> {
         const OP: &str = "offset_2d";
+        let side_name = side;
         let side = match side {
-            "left" => OffsetDirection::LeftHandSide,
-            "right" => OffsetDirection::RightHandSide,
-            "both" => OffsetDirection::BothSides,
+            "left" => Some(OffsetDirection::LeftHandSide),
+            "right" => Some(OffsetDirection::RightHandSide),
+            "both" => Some(OffsetDirection::BothSides),
+            "outside" | "inside" if self.closed => None,
             _ => return Err(argument(OP).into_py(py)),
         };
+        let outside = side_name == "outside";
         let corner = match corner {
             "arc" => OffsetCornerType::FilletCorner,
             "intersection" => OffsetCornerType::LinearExtension,
             "chamfer" => OffsetCornerType::LinearChamfer,
             _ => return Err(argument(OP).into_py(py)),
         };
+        let joint = (4.0 * tolerance).max(self.tolerance);
         detach(py, || {
             let n = normal_of(&self.curves, normal, OP)?;
-            let pieces = offset_pieces(
-                &self.curves,
-                self.closed,
-                n,
-                distance,
-                side,
-                corner,
-                tolerance,
-                OP,
-            )?;
-            let joint = (4.0 * tolerance).max(self.tolerance);
-            chains(pieces, joint)?
-                .into_iter()
-                .map(|c| wire_of(c, joint, OP))
-                .collect()
+            let offset = |side| -> KResult<Vec<Wire>> {
+                let pieces = offset_pieces(
+                    &self.curves,
+                    self.closed,
+                    n,
+                    distance,
+                    side,
+                    corner,
+                    tolerance,
+                    OP,
+                )?;
+                chains(pieces, joint)?
+                    .into_iter()
+                    .map(|c| wire_of(c, joint, OP))
+                    .collect()
+            };
+            if let Some(side) = side {
+                return offset(side);
+            }
+            // a closed wire's outside is the side whose offset bounds the larger area
+            let left = offset(OffsetDirection::LeftHandSide)?;
+            let right = offset(OffsetDirection::RightHandSide)?;
+            let left_area = enclosed_area(&left)?;
+            let right_area = enclosed_area(&right)?;
+            Ok(if (left_area > right_area) == outside {
+                left
+            } else {
+                right
+            })
         })
     }
 
@@ -613,7 +637,9 @@ impl Wire {
     ) -> PyResult<Wire> {
         detach(py, || {
             let n = normal_of(&self.curves, normal, "fillet_2d")?;
-            corners(self, vertices, |a, b| fillet_corner(a, b, radius, n, tolerance))
+            corners(self, vertices, |a, b| {
+                fillet_corner(a, b, radius, n, tolerance)
+            })
         })
     }
 
@@ -629,7 +655,9 @@ impl Wire {
         distance2: Option<f64>,
     ) -> PyResult<Wire> {
         let d2 = distance2.unwrap_or(distance);
-        detach(py, || corners(self, vertices, |a, b| chamfer_corner(a, b, distance, d2)))
+        detach(py, || {
+            corners(self, vertices, |a, b| chamfer_corner(a, b, distance, d2))
+        })
     }
 
     fn __repr__(&self) -> String {
@@ -640,6 +668,25 @@ impl Wire {
             if self.closed { ", closed" } else { "" }
         )
     }
+}
+
+/// The area of the planar faces the closed wires `wires` bound, the kernel's.
+fn enclosed_area(wires: &[Wire]) -> KResult<f64> {
+    const OP: &str = "offset_2d";
+    let mut curves = Vec::new();
+    for w in wires {
+        if !w.closed {
+            return Err(refused(
+                OP,
+                "an offset of a closed wire that does not close",
+            ));
+        }
+        for h in &w.curves {
+            curves.push(sweep_curve(h, OP)?);
+        }
+    }
+    let sheet = solidcore_ops::sweep::planar_faces(&curves).kernel(OP)?;
+    sheet.area(crate::body::ACCURACY).kernel(OP)
 }
 
 /// The arc lengths of `curves`, the kernel's.
@@ -662,8 +709,7 @@ fn at_length(curves: &[Held], distance: f64) -> KResult<(Point, Option<Point>, u
     for (i, (c, iv)) in curves.iter().enumerate() {
         let l = ls.get(i).copied().unwrap_or(0.0);
         if left <= l || i == last {
-            let s = ops_curve::point_at_arc_length(c, Some(*iv), false, left.min(l))
-                .kernel(OP)?;
+            let s = ops_curve::point_at_arc_length(c, Some(*iv), false, left.min(l)).kernel(OP)?;
             return Ok((tup(s.point), s.tangent.map(tup), i, s.parameter));
         }
         left -= l;
@@ -782,7 +828,10 @@ fn fillet_corner(a: &Held, b: &Held, r: f64, n: [f64; 3], tolerance: f64) -> KRe
     };
     let (fa, fb) = (foot(a)?, foot(b)?);
     if distance(fa.point, fb.point) <= tol {
-        return Err(refused(OP, "the curves meet tangent at the corner: there is nothing to round"));
+        return Err(refused(
+            OP,
+            "the curves meet tangent at the corner: there is nothing to round",
+        ));
     }
     // a corner turning left is rounded anticlockwise about the normal, one turning right
     // clockwise
@@ -790,7 +839,10 @@ fn fillet_corner(a: &Held, b: &Held, r: f64, n: [f64; 3], tolerance: f64) -> KRe
     let arc = ops_curve::arc_about(centre, axis, fa.point, fb.point).kernel(OP)?;
     let arc = crate::curve_ext::whole(arc, OP)?;
     if !(fa.parameter > a.1[0] && fb.parameter < b.1[1]) {
-        return Err(refused(OP, "the round of that radius takes a whole curve at the corner"));
+        return Err(refused(
+            OP,
+            "the round of that radius takes a whole curve at the corner",
+        ));
     }
     Ok(Corner {
         before: (a.0.clone(), [a.1[0], fa.parameter]),

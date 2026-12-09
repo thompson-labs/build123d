@@ -36,7 +36,11 @@ fn sheet(record: &BrepRecord, operation: &str) -> KResult<Body> {
 /// one sheet ([`solidcore_ops::sweep::planar_faces`]). The wires lie in one plane.
 #[pyfunction]
 #[pyo3(signature = (outer, holes = Vec::new()))]
-fn make_face(py: Python<'_>, outer: PyRef<'_, Wire>, holes: Vec<PyRef<'_, Wire>>) -> PyResult<Body> {
+fn make_face(
+    py: Python<'_>,
+    outer: PyRef<'_, Wire>,
+    holes: Vec<PyRef<'_, Wire>>,
+) -> PyResult<Body> {
     let mut loops: Vec<(Vec<Held>, bool)> = vec![(outer.held().to_vec(), outer.closed())];
     loops.extend(holes.iter().map(|w| (w.held().to_vec(), w.closed())));
     detach(py, || {

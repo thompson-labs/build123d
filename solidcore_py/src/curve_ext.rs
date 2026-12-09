@@ -26,7 +26,9 @@ use solidcore_ops::curve_knots;
 use solidcore_ops::eval_curve::ExactCurve;
 use solidcore_ops::session::run;
 use solidcore_ops::sweep::Curve as SweepCurve;
-use solidcore_record::brep::{check_curve, check_interval, Budget, Curve as Record, Frame, Natural};
+use solidcore_record::brep::{
+    check_curve, check_interval, Budget, Curve as Record, Frame, Natural,
+};
 
 use crate::body::Body;
 use crate::curve::Curve;
@@ -37,6 +39,13 @@ type Point = (f64, f64, f64);
 
 /// A record curve and its interval.
 pub(crate) type Held = (Record, [f64; 2]);
+
+/// A point along a curve: the point, its unit tangent where there is one, its parameter.
+type Sample = (Point, Option<Point>, f64);
+
+/// Where a curve meets a plane: whether it lies in it, the isolated crossings in the plane's
+/// own coordinates, the parameter intervals lying in it.
+type PlaneMeeting = (bool, Vec<(f64, f64)>, Vec<(f64, f64)>);
 
 fn tup(p: [f64; 3]) -> Point {
     (p[0], p[1], p[2])
@@ -166,7 +175,12 @@ pub(crate) fn reversed_record(held: &Held, operation: &str) -> KResult<Held> {
 /// A spline or rational spline cut to `interval` by the kernel's knot insertion, its
 /// parameter unchanged ([`curve_knots::split_at`]). An end within the kernel's snap of the
 /// domain's end is the domain's end.
-fn split_spline(curve: &Record, domain: [f64; 2], interval: [f64; 2], operation: &str) -> KResult<Record> {
+fn split_spline(
+    curve: &Record,
+    domain: [f64; 2],
+    interval: [f64; 2],
+    operation: &str,
+) -> KResult<Record> {
     let snap = 1e-6 * (domain[1] - domain[0]).abs();
     let mut c = curve.clone();
     if interval[0] - domain[0] > snap {
@@ -194,7 +208,11 @@ pub(crate) fn kernel_curve(
 
 /// The kernel's NURBS form of `curve` over `interval` (a conic's or polyline's), as the record
 /// holds it, and the interval of it the curve runs over.
-fn kernel_nurbs(curve: &Record, interval: [f64; 2], operation: &'static str) -> KResult<(Record, [f64; 2])> {
+fn kernel_nurbs(
+    curve: &Record,
+    interval: [f64; 2],
+    operation: &'static str,
+) -> KResult<(Record, [f64; 2])> {
     let ec = solidcore_convert::curve(curve).map_err(|_| argument(operation))?;
     let made = run(operation, |k| {
         let (c, ivl) = kernel_curve(k, &ec, interval)?;
@@ -242,7 +260,11 @@ pub(crate) fn nurbs_over(held: &Held, operation: &'static str) -> KResult<Record
 }
 
 /// [`kernel_nurbs`] cut to the interval it runs over where the kernel's form runs past it.
-fn nurbs_from_kernel(curve: &Record, interval: [f64; 2], operation: &'static str) -> KResult<Record> {
+fn nurbs_from_kernel(
+    curve: &Record,
+    interval: [f64; 2],
+    operation: &'static str,
+) -> KResult<Record> {
     let (rec, ivl) = kernel_nurbs(curve, interval, operation)?;
     let domain = match &rec {
         Record::Spline { knots, points } => spline_domain(knots, points.len()),
@@ -380,7 +402,10 @@ pub(crate) fn from_sweep(c: &SweepCurve, operation: &str) -> KResult<Curve> {
             operation,
         ),
         // the kernel's projections and drops give NURBS; an arc would need its frame
-        SweepCurve::Arc { .. } => Err(gap(operation, "reading an arc of a profile back as a curve")),
+        SweepCurve::Arc { .. } => Err(gap(
+            operation,
+            "reading an arc of a profile back as a curve",
+        )),
         SweepCurve::Nurbs {
             degree: _,
             points,
@@ -591,8 +616,9 @@ impl Curve {
         end_tangent: Option<[f64; 3]>,
     ) -> PyResult<(Curve, f64)> {
         detach(py, || {
-            let (c, bound) = curve_fit::ep_curve_with_ends(&points, degree, start_tangent, end_tangent)
-                .kernel("interpolate")?;
+            let (c, bound) =
+                curve_fit::ep_curve_with_ends(&points, degree, start_tangent, end_tangent)
+                    .kernel("interpolate")?;
             Ok((whole(c, "interpolate")?, bound))
         })
     }
@@ -610,10 +636,11 @@ impl Curve {
         degree: usize,
     ) -> PyResult<(Curve, f64)> {
         detach(py, || {
-            let (c, _) = curve_fit::ep_curve(&points, degree.min(points.len().saturating_sub(1)).max(1))
+            let (c, _) =
+                curve_fit::ep_curve(&points, degree.min(points.len().saturating_sub(1)).max(1))
+                    .kernel("approximate")?;
+            let (fit, bound) = curve_fit::rebuild_within(&c, degree, tolerance, None, None)
                 .kernel("approximate")?;
-            let (fit, bound) =
-                curve_fit::rebuild_within(&c, degree, tolerance, None, None).kernel("approximate")?;
             Ok((whole(fit, "approximate")?, bound))
         })
     }
@@ -678,7 +705,12 @@ impl Curve {
     ) -> PyResult<Curve> {
         use solidcore::curve::parabola::Parabola;
         detach(py, || {
-            if !(focal_length.is_finite() && focal_length > 0.0 && t0.is_finite() && t1.is_finite() && t0 < t1) {
+            if !(focal_length.is_finite()
+                && focal_length > 0.0
+                && t0.is_finite()
+                && t1.is_finite()
+                && t0 < t1)
+            {
                 return Err(argument("parabola"));
             }
             let made = run("parabola", |k| {
@@ -716,7 +748,12 @@ impl Curve {
     ) -> PyResult<Curve> {
         use solidcore::curve::hyperbola::Hyperbola;
         detach(py, || {
-            if !(major_radius > 0.0 && minor_radius > 0.0 && t0.is_finite() && t1.is_finite() && t0 < t1) {
+            if !(major_radius > 0.0
+                && minor_radius > 0.0
+                && t0.is_finite()
+                && t1.is_finite()
+                && t0 < t1)
+            {
                 return Err(argument("hyperbola"));
             }
             let made = run("hyperbola", |k| {
@@ -834,8 +871,11 @@ impl Curve {
 
     /// The curve offset `distance` in its own plane to `side` (`"left"` or `"right"` of its
     /// direction, seen down the plane's normal): the kernel's trimmed offset, its pieces
-    /// splines within `tolerance` ([`ops_curve::offset_planar`]). A straight curve spans no
-    /// plane and is refused; offset it as a [`crate::wire::Wire`] with a normal.
+    /// splines within `tolerance`, each measured against `distance` by the kernel
+    /// ([`ops_curve::offset_planar`]): `(pieces, normal, deviation)`, the normal the kernel's
+    /// plane of the curve that `side` is seen down (either way up), the deviation the largest
+    /// measured. A straight curve spans no plane and is refused; offset it as a
+    /// [`crate::wire::Wire`] with a normal.
     #[pyo3(signature = (distance, side = "left", tolerance = 1e-6))]
     fn offset_planar(
         &self,
@@ -843,16 +883,19 @@ impl Curve {
         distance: f64,
         side: &str,
         tolerance: f64,
-    ) -> PyResult<Vec<Curve>> {
+    ) -> PyResult<(Vec<Curve>, Point, f64)> {
         let held = (self.record().clone(), self.bounds());
         let side = side_of(side, "offset_planar").map_err(|e| e.into_py(py))?;
         detach(py, || {
             let c = bounded(&held, "offset_planar")?;
-            let made = ops_curve::offset_planar(&c, distance, side, tolerance).kernel("offset_planar")?;
-            made.curves
+            let made =
+                ops_curve::offset_planar(&c, distance, side, tolerance).kernel("offset_planar")?;
+            let pieces = made
+                .curves
                 .into_iter()
                 .map(|c| whole(c, "offset_planar"))
-                .collect()
+                .collect::<KResult<Vec<_>>>()?;
+            Ok((pieces, tup(made.normal), made.deviation))
         })
     }
 
@@ -882,9 +925,11 @@ impl Curve {
         let held = (self.record().clone(), self.bounds());
         detach(py, || {
             let c = bounded(&held, "plane")?;
-            Ok(solidcore_ops::curve_plane::plane_of(std::slice::from_ref(&c))
-                .kernel("plane")?
-                .map(|p| (tup(p.origin), tup(p.normal))))
+            Ok(
+                solidcore_ops::curve_plane::plane_of(std::slice::from_ref(&c))
+                    .kernel("plane")?
+                    .map(|p| (tup(p.origin), tup(p.normal))),
+            )
         })
     }
 
@@ -895,7 +940,7 @@ impl Curve {
         &self,
         py: Python<'_>,
         fractions: Vec<f64>,
-    ) -> PyResult<(f64, Vec<(Point, Option<Point>, f64)>)> {
+    ) -> PyResult<(f64, Vec<Sample>)> {
         let (rec, iv) = (self.record().clone(), self.bounds());
         detach(py, || {
             let (length, samples) = ops_curve::samples_at_fractions(&rec, Some(iv), &fractions)
@@ -907,6 +952,26 @@ impl Curve {
                     .map(|s| (tup(s.point), s.tangent.map(tup), s.parameter))
                     .collect(),
             ))
+        })
+    }
+
+    /// How far this curve strays from `other`: `samples` stations at even steps of this
+    /// curve's parameter, each dropped on `other` ([`ops_curve::curve_deviation`], both as their
+    /// exact NURBS forms over their intervals): `(largest distance, where on this curve, its
+    /// foot on other, certified bound or None)`.
+    #[pyo3(signature = (other, samples = 33))]
+    fn deviation(
+        &self,
+        py: Python<'_>,
+        other: PyRef<'_, Curve>,
+        samples: usize,
+    ) -> PyResult<(f64, Point, Point, Option<f64>)> {
+        let a = (self.record().clone(), self.bounds());
+        let b = (other.record().clone(), other.bounds());
+        detach(py, || {
+            let (a, b) = (nurbs_over(&a, "deviation")?, nurbs_over(&b, "deviation")?);
+            let d = ops_curve::curve_deviation(&a, &b, samples).kernel("deviation")?;
+            Ok((d.max, tup(d.at), tup(d.to), d.bound))
         })
     }
 
@@ -937,7 +1002,7 @@ impl Curve {
         origin: [f64; 3],
         x_dir: [f64; 3],
         y_dir: [f64; 3],
-    ) -> PyResult<(bool, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    ) -> PyResult<PlaneMeeting> {
         let (rec, iv) = (self.record().clone(), self.bounds());
         detach(py, || {
             let v = |a: [f64; 3]| solidcore_record::Vec3::new(a[0], a[1], a[2]);
@@ -993,7 +1058,9 @@ impl Curve {
                     d,
                     tolerance,
                 ),
-                None => solidcore_ops::sweep::drop_curves(&r.body, &topo.order, face, &[c], tolerance),
+                None => {
+                    solidcore_ops::sweep::drop_curves(&r.body, &topo.order, face, &[c], tolerance)
+                }
             }
             .kernel("project_to_face")?;
             pieces
@@ -1047,8 +1114,16 @@ pub(crate) fn crossings_of(
     // a periodic or bounded record whose range holds the interval: crossings of the whole
     // record, kept where on the interval (parameters are the record's own)
     let (ra, rb) = (
-        if filter_only(a) { a.0.clone() } else { bounded(a, OP)? },
-        if filter_only(b) { b.0.clone() } else { bounded(b, OP)? },
+        if filter_only(a) {
+            a.0.clone()
+        } else {
+            bounded(a, OP)?
+        },
+        if filter_only(b) {
+            b.0.clone()
+        } else {
+            bounded(b, OP)?
+        },
     );
     let found = ops_curve::crossings(&ra, &rb, along, tolerance).kernel(OP)?;
     let periodic = |h: &Held| matches!(h.0, Record::Circle { .. } | Record::Ellipse { .. });
