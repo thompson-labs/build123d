@@ -474,8 +474,11 @@ def test_face_to_sheet_of_a_face_with_a_hole():
 
 
 def test_only_face_of_a_closed_body_is_a_gap():
+    face = sc.make_sphere(1).faces()[0]
+    lo, hi = face.bounding_box()
+    assert close3(lo, (-1, -1, -1), 1e-6) and close3(hi, (1, 1, 1), 1e-6)
     with pytest.raises(sc.KernelGapError) as info:
-        sc.make_sphere(1).faces()[0].to_sheet()
+        face.to_sheet()
     assert isinstance(info.value, NotImplementedError)
     assert info.value.operation == "to_sheet"
 

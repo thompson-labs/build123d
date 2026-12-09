@@ -77,7 +77,7 @@ def main() -> None:
     timed("cut box - cylinder", lambda: sc.cut(box, cyl))
     plate = sc.make_box(100, 100, 5)
     holes = [sc.make_cylinder(1, 5, placement=translation(5 + 10 * i, 5 + 10 * j, 0)) for i in range(10) for j in range(10)]
-    timed("cut plate - 100 holes, one by one", lambda: sc.cut(plate, *holes), repeat=1)
+    timed("cut plate - 100 holes (tools united first)", lambda: sc.cut(plate, *holes), repeat=1)
     timed("fuse 100 cylinders, then cut", lambda: sc.cut(plate, sc.fuse(*holes)), repeat=1)
     timed("faces() of a 100-hole plate (topology)", lambda: sc.cut(plate, *holes[:10]).faces(), repeat=1)
     timed("fillet one box edge r=2", lambda: sc.fillet(box, [box.edges()[0]], 2))

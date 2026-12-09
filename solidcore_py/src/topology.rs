@@ -433,11 +433,16 @@ impl Face {
         })
     }
 
-    /// The face's axis-aligned bounding box (of the face extracted as a sheet).
+    /// The face's axis-aligned bounding box: of the face extracted as a sheet, or of the body
+    /// when the face is its only one.
     fn bounding_box(&self, py: Python<'_>) -> PyResult<([f64; 3], [f64; 3])> {
-        let sheet = self.to_sheet(py)?;
+        let body = self.body.get();
+        let index = self.index;
         detach(py, || {
-            sheet.resolved()?.body.bounds().kernel("face_bounding_box")
+            let r = body.resolved()?;
+            let only = r.topo()?.record.faces.len() == 1;
+            let held = if only { r } else { r.face_sheet(index)? };
+            held.body.bounds().kernel("face_bounding_box")
         })
     }
 }

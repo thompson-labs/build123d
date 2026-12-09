@@ -18,13 +18,18 @@ of it (`SOLIDCORE_REVISION`) and moves on deliberately.
 - Booleans: `fuse` (any number), `cut`, `intersect`; an empty `cut` or `intersect` is `None`.
 - Sub-shape views: `Face`, `Edge`, `Vertex`, `Shell`, each a (body, index) handle that hashes and
   compares by body identity and index, with adjacency both ways, loops, and extraction of a face
-  as a sheet body (`Face.to_sheet`) and of an edge as a free `Curve` (`Edge.to_curve`).
+  as a sheet body (`Face.to_sheet`, the kernel's `trim::remove_faces`, made once per face) and of
+  an edge as a free `Curve` (`Edge.to_curve`).
+- Profiles: `Curve.line`, `Curve.circle`, `extrude` (a closed planar profile into a solid) and
+  `planar_face` (a sheet of the faces closed loops bound). Profile curves are lines, circular
+  arcs and whole splines; an ellipse, polyline or trimmed spline raises `KernelGapError`.
 - Measures: volume, area, centre of mass and inertia, bounding boxes, face area and centroid,
   edge length, point, tangent and normal evaluation, closest points and distances, point
   classification.
 - Recognised geometry: `Face.surface_type()` and `Edge.curve_type()` say what a surface or curve
   is (plane, cylinder, cone, sphere, torus; line, circle, ellipse) whatever the storage, with its
-  numbers, using the kernel's recogniser for NURBS-stored geometry.
+  numbers, using the kernel's recogniser for NURBS-stored geometry. Recognition holds within the
+  tolerance asked (default 1e-6); `exact` says whether it holds to rounding.
 - Validity: `Body.check()` returns the kernel's validity report as data.
 - Tessellation: `tessellate(body, tolerance)` returns positions, normals, triangles grouped by
   face, and a polyline per edge.
@@ -68,8 +73,8 @@ maturin develop --release
 pytest tests
 ```
 
-Building solidcore needs several GB of memory for its largest crate; with little memory, build
-with `CARGO_BUILD_JOBS=1`.
+A clean release build compiles solidcore too: one of its crates takes about 8 GB of memory on its
+own, so with little memory build with `CARGO_BUILD_JOBS=1`.
 
 ## Licences
 

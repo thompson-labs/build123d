@@ -755,7 +755,8 @@ fn fuse(py: Python<'_>, body: PyRef<'_, Body>, others: Vec<PyRef<'_, Body>>) -> 
     })
 }
 
-/// `body` less each of `tools` in turn. `None` when nothing remains.
+/// `body` less `tools`. `None` when nothing remains. Several tools are united first (the
+/// kernel's `union_all`) and taken away at once.
 #[pyfunction]
 #[pyo3(signature = (body, *tools))]
 fn cut(
@@ -766,7 +767,14 @@ fn cut(
     let first: &Body = &body;
     let rest: Vec<&Body> = tools.iter().map(|b| &**b).collect();
     detach(py, || {
-        boolean_chain(first, &rest, BooleanOp::Subtract, "cut")
+        if rest.len() <= 1 {
+            return boolean_chain(first, &rest, BooleanOp::Subtract, "cut");
+        }
+        let tool = ops::boolean::union_all(operands(&rest, "cut")?).kernel("cut")?;
+        let target = first.resolved()?.copy("cut")?;
+        Ok(ops::boolean::boolean(target, tool, BooleanOp::Subtract)
+            .kernel("cut")?
+            .map(Body::from_ops))
     })
 }
 
