@@ -69,10 +69,9 @@ def fetch_once(destination: Path, fetch: Callable[[], bytes]) -> Path:
 
 
 class ImportSVG(unittest.TestCase):
-    @pytest.mark.kernel_gap(
-        "moved-ellipse",
-        reason="the generated EllipticalCenterArc is a rotated ellipse, whose parameter "
-        "range does not fit its NURBS form",
+    @pytest.mark.differs_valid(
+        reason="the kernel reports a Bézier curve as a B-spline, the kind it is "
+        "stored as"
     )
     def test_import_svg_as_buildline_code(self):
         # Create svg file
@@ -94,7 +93,7 @@ class ImportSVG(unittest.TestCase):
         exec(buildline_code, None, ex_locals)
         test_obj: BuildLine = ex_locals[builder_name]
         self.assertEqual(
-            sum(e.geom_type == GeomType.BEZIER for e in test_obj.edges()), 1
+            sum(e.geom_type == GeomType.BSPLINE for e in test_obj.edges()), 1
         )
         self.assertEqual(sum(e.geom_type == GeomType.LINE for e in test_obj.edges()), 1)
         self.assertEqual(

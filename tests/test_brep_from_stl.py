@@ -173,9 +173,6 @@ def test_cylinder(tmp_path):
         assert geom_equal(primitive, code)
 
 
-@pytest.mark.kernel_gap(
-    "closed-sheet", reason="a sphere's only face cannot be taken as a sheet of its own"
-)
 def test_sphere(tmp_path):
     mesh = mesh_and_reload(Sphere(1), tmp_path / "surface_detection_v3_sphere.stl")
     primitives, leftovers, code_lines = bfs.detect_primitives(mesh)

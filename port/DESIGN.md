@@ -238,7 +238,6 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `occt-shape` | an OCP object reached a Shape constructor |
 | `step-units`, `step-curves`, `step-import` | STEP in units other than mm; edges and wires in STEP; files the reader refuses |
 | `brep`, `perspective-drawing` | OCCT's BREP format; a `Drawing` with a `focus` |
-| `moved-ellipse` | a moved or rotated ellipse keeps a parameter range that does not fit its NURBS form |
 | `mesh-primitives` | `brep_from_stl` detection, tuned to OCCT's tessellation |
 
 Add new ids freely; keep them short and lower-case with hyphens.
