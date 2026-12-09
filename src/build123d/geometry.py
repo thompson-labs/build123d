@@ -457,6 +457,9 @@ class _Trsf:
         self.translation = translation
         self.scale = scale
 
+    def __reduce__(self):
+        return (_Trsf, (self.rotation, self.translation, self.scale))
+
     @classmethod
     def from_axis_rotation(
         cls, origin: Sequence[float], direction: Sequence[float], angle: float
