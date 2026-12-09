@@ -34,6 +34,7 @@ import re
 import unittest
 
 from IPython.lib import pretty
+import pytest
 from build123d.build_common import GridLocations, PolarLocations
 from build123d.build_enums import Convexity, GeomType, SortBy
 from build123d.build_part import BuildPart
@@ -131,6 +132,7 @@ class TestShapeList(unittest.TestCase):
         # anti-parallel and offset axes match too
         self.assertEqual(len(faces.filter_by(Axis((5, 5, 5), (-1, 0, 0)))), 3)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
     def test_filter_by_axis_of_rotation(self):
         spline = Edge.make_spline([(1, 0, 0), (2, 0, 1), (1, 0, 2)])
         for name, shape in {
@@ -196,6 +198,7 @@ class TestShapeList(unittest.TestCase):
         rest = box.edges().filter_by_value(Edge.length, 30, reverse=True)
         self.assertEqual(sorted(round(e.length) for e in rest), [10] * 4 + [20] * 4)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_filter_by_value_rounding_neighbours(self):
         # both are within 1e-6 of 30 but round to different group_by keys
         below = Edge.make_line((0, 0), (29.9999994, 0))
@@ -256,6 +259,7 @@ class TestShapeList(unittest.TestCase):
         self.assertAlmostEqual(Vector(vertices.last), (1, 1, 1), 5)
         self.assertAlmostEqual(Vector(vertices.first), (0, 0, 0), 5)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_group_by(self):
         vertices = Solid.make_box(1, 1, 1).vertices().group_by(Axis.Z)
         self.assertEqual(len(vertices[0]), 4)
@@ -353,6 +357,7 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaises(KeyError):
             result.group("C")
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_group_by_str_repr(self):
         nonagon = RegularPolygon(5, 9)
 
@@ -426,6 +431,7 @@ class TestShapeList(unittest.TestCase):
         self.assertIn(top_face, face_groups[0])
         self.assertIn(bottom_face, face_groups[2])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_edges(self):
         wire = Face.make_rect(2, 1).outer_wire()
         edges = wire.edges()
@@ -450,6 +456,7 @@ class TestShapeList(unittest.TestCase):
         self.assertIn(reference_vertex, vertex_groups[0])
         self.assertIn(opposite_vertex, vertex_groups[3])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_wires(self):
         face = Face.make_rect(1, 1) - Circle(0.2)
         wires = face.wires()
@@ -502,12 +509,14 @@ class TestShapeList(unittest.TestCase):
 
         self.assertEqual([len(group) for group in edge_groups], [1, 4, 6, 1])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_requires_topo_parent(self):
         faces = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
 
         with self.assertRaises(ValueError):
             topo_distance_to(faces[0])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_rejects_mixed_parent_and_orphan_sources(self):
         box = Solid.make_box(1, 1, 1)
         orphan = Face.make_rect(1, 1)
@@ -538,6 +547,7 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shared topo_parent"):
             topo_distance_to([box1.faces()[0], box2.faces()[0]])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_key_error_checking(self):
         box1 = Solid.make_box(1, 1, 1)
         box2 = Solid.make_box(1, 1, 1, Plane((2, 0, 0)))
@@ -555,10 +565,12 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shared topo_parent"):
             key(box2.faces()[0])
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_vertices(self):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.vertices()), 8)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_vertex(self):
         sl = ShapeList([Edge.make_circle(1)])
         self.assertAlmostEqual(tuple(sl.vertex()), (1, 0, 0), 5)
@@ -567,11 +579,13 @@ class TestShapeList(unittest.TestCase):
             sl.vertex()
         self.assertEqual(len(Edge().vertices()), 0)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_edges(self):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.edges()), 8)
         self.assertEqual(len(Edge().edges()), 0)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_edge(self):
         sl = ShapeList([Edge.make_circle(1)])
         self.assertAlmostEqual(sl.edge().length, 2 * 1 * math.pi, 5)
@@ -579,11 +593,13 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected exactly one edge"):
             sl.edge()
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_wires(self):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.wires()), 2)
         self.assertEqual(len(Wire().wires()), 0)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_wire(self):
         sl = ShapeList([Wire.make_circle(1)])
         self.assertAlmostEqual(sl.wire().length, 2 * 1 * math.pi, 5)
@@ -596,6 +612,7 @@ class TestShapeList(unittest.TestCase):
         self.assertEqual(len(sl.faces()), 9)
         self.assertEqual(len(Face().faces()), 0)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_face(self):
         sl = ShapeList(
             [Vertex(1, 1, 1), Edge.make_line((0, 0), (1, 1)), Face.make_rect(2, 1)]
@@ -672,11 +689,13 @@ class TestShapeListEmptyAxis(unittest.TestCase):
         axis._wrapped = None
         return axis
 
+    @pytest.mark.occt_only(reason="empties an Axis through its OCP gp_Ax1")
     def test_group_by_empty_axis(self):
         faces = Box(1, 1, 1).faces()
         with self.assertRaisesRegex(ValueError, "Cannot group by an empty axis"):
             faces.group_by(self._empty_axis())
 
+    @pytest.mark.occt_only(reason="empties an Axis through its OCP gp_Ax1")
     def test_sort_by_empty_axis(self):
         faces = Box(1, 1, 1).faces()
         with self.assertRaisesRegex(ValueError, "Cannot sort by an empty axis"):

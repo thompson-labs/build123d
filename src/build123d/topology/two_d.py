@@ -1213,27 +1213,15 @@ class Face(Mixin2D[TopoDS_Face]):
         """
         if self.is_empty:
             raise ValueError("an empty face has no convexity")
-        surface = BRepAdaptor_Surface(self.wrapped)
-        outward = BRepGProp_Face(self.wrapped)
-        u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(self.wrapped)
+        view = kernel.face_view(self.wrapped)
         fractions = (0.15, 0.5, 0.85)
         kinds: set[Convexity] = set()
         for u_frac in fractions:
             for v_frac in fractions:
-                u_val = u_min + (u_max - u_min) * u_frac
-                v_val = v_min + (v_max - v_min) * v_frac
-                props = BRepLProp_SLProps(surface, u_val, v_val, 2, TOLERANCE)
-                if not props.IsCurvatureDefined():
+                found = _ev.face_curvatures(view, u_frac, v_frac)
+                if found is None:
                     continue
-                point, normal = gp_Pnt(), gp_Vec()
-                outward.Normal(u_val, v_val, point, normal)
-                if normal.Magnitude() < 1e-12:
-                    continue
-                # curvatures signed toward the outward normal: negative bends away
-                sign = 1.0 if props.Normal().Dot(gp_Dir(normal)) > 0 else -1.0
-                low = sign * props.MinCurvature()
-                high = sign * props.MaxCurvature()
-                low, high = min(low, high), max(low, high)
+                low, high = found
                 bends_away = low < -TOLERANCE
                 bends_into = high > TOLERANCE
                 if bends_away and bends_into:
@@ -3704,6 +3692,7 @@ kernel.guard_unported(
     ported={
         "area_without_holes",
         "axis_of_rotation",
+        "convexity",
         "center_location",
         "geometry",
         "is_circular_convex",
