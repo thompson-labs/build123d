@@ -282,9 +282,7 @@ class ShapeHistory:
                         found.append((source, KEPT))
                         continue
                     try:
-                        on = all(
-                            source.closest_point(p)[2] < tolerance for p in probes
-                        )
+                        on = all(source.closest_point(p)[2] < tolerance for p in probes)
                     except kernel.KernelError:
                         on = False
                     if on:
@@ -643,7 +641,9 @@ def _lies_on(points: tuple[Any, ...], sub: Any, tolerance: float) -> bool:
         return False
 
 
-def merged_faces(body: Body, tolerance: float = 1e-6) -> tuple[Body, ShapeHistory] | None:
+def merged_faces(
+    body: Body, tolerance: float = 1e-6
+) -> tuple[Body, ShapeHistory] | None:
     """A solid with the faces that lie on one surface merged, as the kernel's
     ``merge_faces`` gives it, and the record of what became of its faces and
     edges, read from the geometry: each face or edge of the result comes from
@@ -658,7 +658,9 @@ def merged_faces(body: Body, tolerance: float = 1e-6) -> tuple[Body, ShapeHistor
     for kind, olds in (("faces", old_faces), ("edges", old_edges)):
         probes = [(old, _probe(old)) for old in olds]
         for new in getattr(result, kind)():
-            sources = [old for old, points in probes if _lies_on(points, new, tolerance)]
+            sources = [
+                old for old, points in probes if _lies_on(points, new, tolerance)
+            ]
             if kind == "faces":
                 sources = [
                     old
@@ -679,4 +681,3 @@ def merged_faces(body: Body, tolerance: float = 1e-6) -> tuple[Body, ShapeHistor
             how = KEPT if same else MODIFIED
             step[_key(new)] = [(old, how) for old in sources]
     return result, ShapeHistory([step])
-

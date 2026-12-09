@@ -1210,8 +1210,7 @@ class Solid(Mixin3D[Body]):
                 # a taper that closes the profile ends the kernel's extrusion
                 # at the apex or ridge where it does, short of the distance
                 reached = max(
-                    (Vector(*v.point) - _origin).dot(pull)
-                    for v in outside.vertices()
+                    (Vector(*v.point) - _origin).dot(pull) for v in outside.vertices()
                 )
                 if reached < direction.length - TOLERANCE:
                     raise RuntimeError(failure)
@@ -1238,9 +1237,11 @@ class Solid(Mixin3D[Body]):
                 # an offset that closes the loop up comes back turned round
                 center = np.asarray(tuple(_origin), dtype=float)
                 axis = np.asarray(tuple(normal), dtype=float)
-                if _winding(near_curves, center, axis) * _winding(
-                    far_curves, center, axis
-                ) <= 0:
+                if (
+                    _winding(near_curves, center, axis)
+                    * _winding(far_curves, center, axis)
+                    <= 0
+                ):
                     raise RuntimeError(failure)
                 if len(far_curves) == len(near_curves):
                     for near_curve, far_curve in zip(near_curves, far_curves):
@@ -1418,7 +1419,9 @@ class Solid(Mixin3D[Body]):
         if not isinstance(base, sc.Face) or base.body is not body:
             raise ValueError("the profile must be a face of the extrusion")
         targets = [
-            b for b in kernel.bodies(target.wrapped, "extrude until") if b.kind == "solid"
+            b
+            for b in kernel.bodies(target.wrapped, "extrude until")
+            if b.kind == "solid"
         ]
         if not targets:
             raise ValueError("No target object provided")
@@ -2361,12 +2364,16 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
     if ruled:
         raise gap("loft", "a ruled loft through several sections to a vertex")
     # the rows placed along the loft by the distances between their centres
-    centres = [np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections]
+    centres = [
+        np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections
+    ]
     centres.append(np.asarray(apex, dtype=float))
     steps = [float(np.linalg.norm(b - a)) for a, b in zip(centres, centres[1:])]
     total = sum(steps)
     if total <= 0:
-        raise ValueError("the sections and the vertex of a loft can't all be at one place")
+        raise ValueError(
+            "the sections and the vertex of a loft can't all be at one place"
+        )
     params = [sum(steps[:i]) / total for i in range(len(centres))]
     return _build(
         "loft",
@@ -2400,7 +2407,10 @@ def _sweep(
         frame = Solid._set_sweep_mode(None, path, mode)
         # a fixed frame along a direction sweeps sections square to it
         _origin, normal = _profile_plane(loops, "sweep")
-        if isinstance(mode, Vector) and abs(abs(normal.dot(mode.normalized())) - 1) > 1e-6:
+        if (
+            isinstance(mode, Vector)
+            and abs(abs(normal.dot(mode.normalized())) - 1) > 1e-6
+        ):
             raise gap(
                 "sweep",
                 "a sweep in a fixed frame whose direction is not square to the section",
@@ -2409,8 +2419,12 @@ def _sweep(
         axis = _frenet_axis(curves)
         if axis is not None:
             frame = tuple(axis)
-        elif any(Vector(*c.curvature_at(sum(c.interval) / 2)).length > 1e-9 for c in curves):
-            raise gap("sweep", "a sweep in Frenet mode along a path that is not a helix")
+        elif any(
+            Vector(*c.curvature_at(sum(c.interval) / 2)).length > 1e-9 for c in curves
+        ):
+            raise gap(
+                "sweep", "a sweep in Frenet mode along a path that is not a helix"
+            )
     profile = [c for loop in loops for c in loop]
     body = _build(
         "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
@@ -2459,7 +2473,9 @@ def _reversed_loop(loop: list[kernel.Curve]) -> list[kernel.Curve]:
     return [c.reversed() for c in reversed(loop)]
 
 
-def _polar_angle(point: Any, center: np.ndarray, x_dir: np.ndarray, y_dir: np.ndarray) -> float:
+def _polar_angle(
+    point: Any, center: np.ndarray, x_dir: np.ndarray, y_dir: np.ndarray
+) -> float:
     offset = np.asarray(point, dtype=float) - center
     return math.atan2(float(offset.dot(y_dir)), float(offset.dot(x_dir)))
 
@@ -2502,7 +2518,9 @@ def _split_at_angles(
                     base = unwrapped[i]
                     for _ in range(60):
                         middle = (low + high) / 2
-                        theta = _polar_angle(curve.point_at(middle), center, x_dir, y_dir)
+                        theta = _polar_angle(
+                            curve.point_at(middle), center, x_dir, y_dir
+                        )
                         theta = base + ((theta - base + math.pi) % two_pi - math.pi)
                         if theta < value:
                             low = middle
@@ -2525,7 +2543,13 @@ def _split_at_angles(
     # start at the piece beginning at the first angle
     first = angles[0]
     starts = [
-        abs(((_polar_angle(c.start_point, center, x_dir, y_dir) - first + math.pi) % two_pi) - math.pi)
+        abs(
+            (
+                (_polar_angle(c.start_point, center, x_dir, y_dir) - first + math.pi)
+                % two_pi
+            )
+            - math.pi
+        )
         for _, c in pieces
     ]
     begin = int(np.argmin(starts))
@@ -2533,7 +2557,9 @@ def _split_at_angles(
     return curves[begin:] + curves[:begin]
 
 
-def _compatible_sections(sections: list[list[kernel.Curve]]) -> list[list[kernel.Curve]]:
+def _compatible_sections(
+    sections: list[list[kernel.Curve]],
+) -> list[list[kernel.Curve]]:
     """Loft sections made to run the same way round and start together,
     with the same number of curves where that is possible"""
     frames = [_loop_frame(s) for s in sections]

@@ -1120,7 +1120,8 @@ class TestProjectToShape(unittest.TestCase):
         self.assertEqual(len(projection.faces()), 2)
 
     @pytest.mark.kernel_gap(
-        "projection", reason="the kernel's projection of an edge onto these faces is empty"
+        "projection",
+        reason="the kernel's projection of an edge onto these faces is empty",
     )
     def test_pending_edges_onto_the_part(self):
         with BuildPart() as part:
@@ -1269,7 +1270,8 @@ class TestProjectToShape(unittest.TestCase):
         self.assertGreater(visible.faces()[0].center().Z, 0)
 
     @pytest.mark.kernel_gap(
-        "projection", reason="the kernel's projection of an edge onto these faces is empty"
+        "projection",
+        reason="the kernel's projection of an edge onto these faces is empty",
     )
     def test_hit_modes_for_an_edge(self):
         stepped = Box(20, 20, 2) + Pos(0, 0, 4) * Box(4, 20, 6)
@@ -1584,7 +1586,8 @@ class TestThicken(unittest.TestCase):
         self.assertAlmostEqual(Compound(children=[unit]).volume, 2, 5)
 
     @pytest.mark.kernel_gap(
-        "closed-sheet", reason="thickens the only face of a sphere, which needs it as a sheet"
+        "closed-sheet",
+        reason="thickens the only face of a sphere, which needs it as a sheet",
     )
     def test_thicken(self):
         with BuildPart() as bp:

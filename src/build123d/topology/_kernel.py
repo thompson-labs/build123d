@@ -832,9 +832,7 @@ def lumps_with_indices(body: Body) -> list[tuple[Body, list[int], list[int]]]:
     of the lumps.
     """
     if body.kind != "solid" or body.solid_count() <= 1:
-        return [
-            (body, list(range(len(body.faces()))), list(range(len(body.edges()))))
-        ]
+        return [(body, list(range(len(body.faces()))), list(range(len(body.edges()))))]
     record = json.loads(body.to_record_json())
     regions = record["regions"]
     shells = record["shells"]

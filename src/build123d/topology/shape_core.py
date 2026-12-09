@@ -2432,9 +2432,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 # missed: the whole body is on one side
                 center = whole["center"]
                 point, (u, v), _distance = normal_face.closest_point(center)
-                ahead = np.dot(
-                    np.subtract(center, point), normal_face.normal_at(u, v)
-                )
+                ahead = np.dot(np.subtract(center, point), normal_face.normal_at(u, v))
                 (tops if ahead > 0 else bottoms).append(body)
                 continue
             for side, record, found in (
