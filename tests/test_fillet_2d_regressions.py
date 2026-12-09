@@ -27,6 +27,7 @@ license:
 """
 
 import pytest
+
 from build123d import (
     Align,
     Axis,
@@ -57,7 +58,9 @@ def _assert_valid_fillet(sk, number_of_edges: int = 4):
     assert len(sk.edges()) == number_of_edges
 
 
-@pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+@pytest.mark.kernel_gap(
+    "fillet-whole-curve", reason="a 2D round that takes a whole curve is refused"
+)
 def test_fillet_line_full_edge_consumed():
     """Fillet consuming an entire Line edge between two circle arcs.
     Regresses ChFi2d_FilletAlgo failure producing open wire.
@@ -76,7 +79,9 @@ def test_fillet_line_full_edge_consumed():
         _assert_valid_fillet(sk)
 
 
-@pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+@pytest.mark.kernel_gap(
+    "fillet-whole-curve", reason="a 2D round that takes a whole curve is refused"
+)
 def test_fillet_line_full_edge_consumed_all_verts():
     """Fillet consuming an entire Line edge between two circle arcs.
     Regresses ChFi2d_FilletAlgo failure producing `ValueError: Could not
@@ -96,7 +101,9 @@ def test_fillet_line_full_edge_consumed_all_verts():
     _assert_valid_fillet(sk)
 
 
-@pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+@pytest.mark.kernel_gap(
+    "fillet-whole-curve", reason="a 2D round that takes a whole curve is refused"
+)
 def test_fillet_line_all_edges_consumed():
     """Fillet where all edges of the sketch are consumed.
     Regresses 'Face can only be created with closed wires'.
@@ -118,7 +125,9 @@ def test_fillet_line_all_edges_consumed():
     _assert_valid_fillet(sk, 1)
 
 
-@pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+@pytest.mark.kernel_gap(
+    "fillet-whole-curve", reason="a 2D round that takes a whole curve is refused"
+)
 def test_fillet_arc_cutout_all_edges_consumed():
     """all_verts=False fixed by main solver switch;
     all_verts=True required the additional precision fix in _norm_on_period.
@@ -149,7 +158,9 @@ def test_fillet_arc_cutout_all_edges_consumed():
         _assert_valid_fillet(sk, egds)
 
 
-@pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+@pytest.mark.kernel_gap(
+    "fillet-whole-curve", reason="a 2D round that takes a whole curve is refused"
+)
 def test_fillet_spline_full_edge_consumed():
     """Fillet consuming an entire Spline edge between two circle arcs.
     Regresses ChFi2d_FilletAlgo failure producing open wire for certain splines.

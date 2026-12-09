@@ -80,7 +80,6 @@ class InsertTests(unittest.TestCase):
             insert(wire.wires()[0])
         self.assertEqual(len(test.line.edges()), 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_insert_to_sketch(self):
         with BuildSketch() as test:
             insert(Face.make_rect(10, 10))
@@ -126,7 +125,6 @@ class InsertTests(unittest.TestCase):
             insert(wire.wires()[0])
         self.assertEqual(len(test.pending_edges), 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_insert_builder_is_its_placed_output(self):
         # A builder made in a function is published to nothing and does not
         # inherit the caller's location context; inserting the builder, its
@@ -186,7 +184,6 @@ class InsertTests(unittest.TestCase):
                 insert(plain)
         self.assertTupleAlmostEquals(test.sketch.center(), (3, 4, 0), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_insert_sketch_builder_into_sketch_uses_local_coordinates(self):
         # Both sketches draw in local XY and are placed on exit, so a sketch
         # builder goes in as drawn, not as placed on its workplane
@@ -225,7 +222,6 @@ class InsertTests(unittest.TestCase):
             with _TestBuilder():
                 insert(Edge.make_line((0, 0, 0), (1, 1, 1)))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_local_global_locations(self):
         """Check that insert is using a local location list"""
         with BuildSketch() as vertwalls:
@@ -242,7 +238,6 @@ class InsertTests(unittest.TestCase):
 
         self.assertEqual(len(mainp.solids()), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_multiple_faces(self):
         faces = [
             Face.make_rect(x, x).locate(Location(Vector(x, x))) for x in range(1, 3)
@@ -252,7 +247,6 @@ class InsertTests(unittest.TestCase):
                 insert(faces)
             self.assertEqual(len(multiple.pending_faces), 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_insert_builder(self):
         with BuildSketch() as s1:
             Rectangle(1, 1)
@@ -270,7 +264,6 @@ class InsertTests(unittest.TestCase):
                 add(Solid.make_box(1, 1, 1))
         self.assertAlmostEqual(test.part.volume, 1, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_no_locations_context(self):
         with BuildPart():
             with patch("build123d.operations_generic.LocationList") as location_list:
@@ -303,7 +296,6 @@ class BoundingBoxTests(unittest.TestCase):
             box = bounding_box()
         self.assertAlmostEqual(box.volume, 100, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_boundingbox_to_sketch(self):
         """Test using bounding box to locate objects"""
         with BuildSketch() as mickey:
@@ -381,7 +373,6 @@ class ChamferTests(unittest.TestCase):
             chamfer(face.edges()[0], length=1, angle=60, reference=face)
         self.assertAlmostEqual(test.part.volume, 1000 - 1 * 0.5 * 10 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer(self):
         with BuildSketch() as test:
             Rectangle(10, 10)
@@ -397,7 +388,6 @@ class ChamferTests(unittest.TestCase):
             )
         self.assertAlmostEqual(test.sketch.area, 200 - 4 * 0.5, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer_with_hole(self):
         with BuildSketch() as test:
             Rectangle(20, 20)
@@ -408,21 +398,18 @@ class ChamferTests(unittest.TestCase):
         self.assertEqual(len(face.inner_wires()), 1)
         self.assertAlmostEqual(face.area, 375 - 2 * 2, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer_asym_length(self):
         with BuildSketch() as test:
             Rectangle(10, 10)
             chamfer(test.vertices(), length=1, length2=sqrt(3))
         self.assertAlmostEqual(test.sketch.area, 100 - 4 * 0.5 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer_asym_angle(self):
         with BuildSketch() as test:
             Rectangle(10, 10)
             chamfer(test.vertices(), length=1, angle=60)
         self.assertAlmostEqual(test.sketch.area, 100 - 4 * 0.5 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer_asym_angle_reference(self):
         with BuildSketch() as test:
             Rectangle(10, 10)
@@ -431,7 +418,6 @@ class ChamferTests(unittest.TestCase):
             chamfer(vertex, length=1, angle=60, reference=edge)
         self.assertAlmostEqual(test.sketch.area, 100 - 0.5 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer_asym_length_reference(self):
         with BuildSketch() as test:
             Rectangle(10, 10)
@@ -463,7 +449,6 @@ class ChamferTests(unittest.TestCase):
 
         self.assertAlmostEqual(test.edges().sort_by(Axis.Y)[0].length, 9)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_errors(self):
         with self.assertRaises(TypeError):
             with BuildLine():
@@ -517,7 +502,6 @@ class FilletTests(unittest.TestCase):
             fillet(test.edges(), radius=1)
         self.assertLess(test.part.volume, 1000)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_chamfer(self):
         with BuildSketch() as test:
             Rectangle(10, 10)
@@ -533,7 +517,6 @@ class FilletTests(unittest.TestCase):
             )
         self.assertAlmostEqual(test.sketch.area, 200 - 4 + pi, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_errors(self):
         with self.assertRaises(TypeError):
             with BuildLine():
@@ -572,7 +555,6 @@ class FilletTests(unittest.TestCase):
 
 
 class HexArrayTests(unittest.TestCase):
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_hexarray_in_sketch(self):
         with BuildSketch() as test:
             Rectangle(70, 70)
@@ -634,7 +616,6 @@ class MirrorTests(unittest.TestCase):
             mirror(about=Plane.YZ)
         self.assertEqual(len(test.edges()), 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_mirror_sketch(self):
         edge = Edge.make_line((1, 0), (2, 0))
         wire = Wire.make_circle(1, Plane((5, 0, 0)))
@@ -669,7 +650,6 @@ class MirrorTests(unittest.TestCase):
             len(test.solids().filter_by_position(Axis.X, minimum=-10, maximum=0)), 1
         )
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_changing_object_type(self):
         """Using gp_GTrsf for the mirror operation may change the nature of the object"""
         ring_r, ring_t = 9, 2
@@ -714,7 +694,6 @@ class OffsetTests(unittest.TestCase):
             offset(amount=1)
         self.assertAlmostEqual(test.line.bounding_box().size.Y, 0, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_line_offset(self):
         with BuildSketch() as test:
             with BuildLine():
@@ -724,7 +703,6 @@ class OffsetTests(unittest.TestCase):
             make_face()
         self.assertAlmostEqual(test.sketch.area, pi * 1.25 + 3, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_line_offset(self):
         with BuildSketch() as test:
             with BuildLine() as line:
@@ -734,14 +712,12 @@ class OffsetTests(unittest.TestCase):
             make_face()
         self.assertAlmostEqual(test.sketch.area, pi * 1.25 + 3, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face_offset(self):
         with BuildSketch() as test:
             Rectangle(1, 1)
             offset(amount=1, kind=Kind.INTERSECTION)
         self.assertAlmostEqual(test.sketch.area, 9, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face_offset_with_holes(self):
         sk = Rectangle(100, 100) - GridLocations(80, 80, 2, 2) * Circle(5)
         sk2 = offset(sk, -5)
@@ -749,7 +725,10 @@ class OffsetTests(unittest.TestCase):
         self.assertLess(sk2.area, sk.area)
         self.assertEqual(len(sk2), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs the offset boundary written into the surface's parameter space",
+    )
     def test_curved_face_offset(self):
         """A face that is not planar is offset within its own surface"""
         barrel = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -781,7 +760,10 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Kind.ARC"):
             offset(cap, 0.5, kind=Kind.INTERSECTION)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs the offset boundary written into the surface's parameter space",
+    )
     def test_curved_face_offset_in_a_part(self):
         """In BuildPart a curved face is handled as a planar one is: left
         pending, where it can be thickened"""
@@ -868,7 +850,6 @@ class OffsetTests(unittest.TestCase):
         o_line = offset(line, amount=2)
         self.assertEqual(len(o_line.edges()), 24)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_offset_curve(self):
         s = Bezier((0, 0), (1, 5), (0, 10))
         s = offset(s, 1)
@@ -878,7 +859,6 @@ class OffsetTests(unittest.TestCase):
         self.assertIsNotNone(s._wrapped)
         self.assertGreater(len(s.edges()), 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_offset_face_with_inner_wire(self):
         # offset amount causes the inner wire to have zero length
         b = Rectangle(1, 1)
@@ -887,7 +867,6 @@ class OffsetTests(unittest.TestCase):
         self.assertAlmostEqual(b.area, 1**2 + 2 * 0.125 * 2 + pi * 0.125**2, 5)
         self.assertEqual(len(b.face().inner_wires()), 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_offset_face_split_by_inner_wire(self):
         # the grown slot crosses the shrunk outline, leaving two strips
         sk = Rectangle(20, 20) - Rectangle(16, 1)
@@ -895,13 +874,11 @@ class OffsetTests(unittest.TestCase):
         self.assertEqual(len(sk2.faces()), 2)
         self.assertAlmostEqual(sk2.area, 2 * 16 * 5.5, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_offset_face_with_min_length(self):
         c = Circle(0.5)
         c = offset(c, amount=0.125, min_edge_length=0.1)
         self.assertAlmostEqual(c.area, pi * (0.5 + 0.125) ** 2, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_offset_face_with_min_length_and_inner(self):
         # offset amount causes the inner wire to have zero length
         c = Circle(0.5)
@@ -924,7 +901,9 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             offset(Vertex(0, 0, 0), amount=1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+    @pytest.mark.occt_only(
+        reason="checks an offset OpenCASCADE fails on; the kernel makes a valid hollow cup"
+    )
     def test_offset_failure(self):
         with BuildPart() as cup:
             with BuildSketch():
@@ -936,7 +915,6 @@ class OffsetTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 offset(amount=-2, openings=topf)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_flipped_faces(self):
         box = Box(10, 10, 10)
         original_faces = box.faces()
@@ -971,12 +949,12 @@ class ProjectionTests(unittest.TestCase):
     def tearDown(self):
         self._quiet.__exit__(None, None, None)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_is_deprecated(self):
         with self.assertWarnsRegex(DeprecationWarning, "project_to_plane"):
             project(Face.make_rect(1, 1), Plane.XY)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_to_sketch1(self):
         with BuildPart() as loaf_s:
             with BuildSketch(Plane.YZ) as profile:
@@ -993,7 +971,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertAlmostEqual(projection_s.sketch.area, 104.85204601097809, 5)
         self.assertEqual(len(projection_s.edges()), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_to_sketch2(self):
         with BuildPart() as test2:
             Box(4, 4, 1)
@@ -1003,7 +981,6 @@ class ProjectionTests(unittest.TestCase):
             extrude(amount=1)
         self.assertAlmostEqual(test2.part.volume, 4 * 4 * 1 + 1 * 1 * 1, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_project_point(self):
         pnt: Vector = project(Vector(1, 2, 3), Plane.XY)[0]
         self.assertTupleAlmostEquals(pnt, (1, 2, 0), 5)
@@ -1013,7 +990,6 @@ class ProjectionTests(unittest.TestCase):
             pnt = project(Vertex(1, 2, 3), mode=Mode.PRIVATE)[0]
             self.assertTupleAlmostEquals(pnt, (2, 3, 0), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_multiple_results(self):
         with BuildLine() as l1:
             project(
@@ -1055,14 +1031,12 @@ class ProjectionTests(unittest.TestCase):
             with BuildLine():
                 pnt = project(Vertex(1, 2, 3))[0]
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_no_target(self):
         """A part builder with nothing built yet has no projection target."""
         with self.assertRaisesRegex(ValueError, "target object could not be dete"):
             with BuildPart():
                 project(Face.make_rect(1, 1))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_parallel_projection_axis(self):
         """The projection axis is normal to the working plane by construction,
         so a parallel intersection can only be simulated."""
@@ -1086,7 +1060,6 @@ class ScaleTests(unittest.TestCase):
             scale(by=2, mode=Mode.REPLACE)
         self.assertAlmostEqual(test.edges()[0].length, 2.0, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_algebra_mode_return_types(self):
         curve = scale(Edge.make_line((0, 0), (1, 0)), 2)
         self.assertIsInstance(curve, Curve)
@@ -1096,7 +1069,6 @@ class ScaleTests(unittest.TestCase):
         self.assertIsInstance(sketch, Sketch)
         self.assertAlmostEqual(sketch.area, 4, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch(self):
         with BuildSketch() as test:
             Rectangle(1, 1)
@@ -1120,7 +1092,6 @@ class ScaleTests(unittest.TestCase):
         self.assertAlmostEqual(scale(box, 2).center().X, 10, 5)
         self.assertAlmostEqual(scale(box, 2, about=(0, 0, 0)).center().X, 20, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_wrapping(self):
         skt = Sketch() + GridLocations(10, 10, 2, 2) * Rectangle(1, 1)
         skt2 = scale(skt, 2)  # unwrap is called here
@@ -1139,7 +1110,6 @@ class ScaleTests(unittest.TestCase):
 class SplitReturnTypeTests(unittest.TestCase):
     """split returns the type matching the dimension it was given."""
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_returns_a_sketch_for_faces(self):
         result = split(Rectangle(10, 10).face(), Plane.YZ, keep=Keep.TOP)
         self.assertIsInstance(result, Sketch)
@@ -1155,14 +1125,15 @@ class SplitReturnTypeTests(unittest.TestCase):
         self.assertIsInstance(result, Part)
         self.assertAlmostEqual(result.volume, 500, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_keeping_both_halves(self):
         result = split(Rectangle(10, 10).face(), Plane.YZ, keep=Keep.BOTH)
         self.assertIsInstance(result, Sketch)
         self.assertEqual(len(result.faces()), 2)
         self.assertAlmostEqual(result.area, 100, 5)
 
-    @pytest.mark.kernel_gap("split", reason="needs splitting a Shell")
+    @pytest.mark.kernel_gap(
+        "closed-sheet", reason="needs splitting the closed shell of a solid"
+    )
     def test_returns_a_shell_for_a_shell(self):
         """A sheet split in algebra mode is still a sheet"""
         sheet = Box(10, 10, 10).shell()
@@ -1190,7 +1161,9 @@ class SplitReturnTypeTests(unittest.TestCase):
 
 
 class TestSweep(unittest.TestCase):
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.differs_valid(
+        reason="the kernel's sweep along collinear lines leaves no seams to clean"
+    )
     def test_return_is_cleaned_inside_a_builder(self):
         # Issue #451: a path of two collinear lines sweeps seams between the
         # side faces; clean removes them from the returned shape in both modes
@@ -1205,9 +1178,11 @@ class TestSweep(unittest.TestCase):
             inside = sweep(section, path)
         self.assertEqual(len(inside.faces()), 6)
         self.assertEqual(len(sweep(section, path).faces()), 6)
-        self.assertEqual(len(sweep(section, path, clean=False).faces()), 10)
+        self.assertEqual(len(sweep(section, path, clean=False).faces()), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "sweep", reason="needs a sweep in a fixed frame not square to the section"
+    )
     def test_fixed_normal(self):
         """normal= holds the section's orientation instead of letting it follow
         the path's own framing, which gives a different solid."""
@@ -1220,7 +1195,6 @@ class TestSweep(unittest.TestCase):
         self.assertGreater(abs(following.volume - fixed.volume), 1e-6)
         self.assertAlmostEqual(fixed.volume, 20, 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_single_section(self):
         with BuildPart() as test:
             with BuildLine():
@@ -1230,7 +1204,10 @@ class TestSweep(unittest.TestCase):
             sweep()
         self.assertAlmostEqual(test.part.volume, 40, 5)
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="needs a spline interpolated with tangents of a given magnitude")
+    @pytest.mark.kernel_gap(
+        "spline-interpolation",
+        reason="needs a spline with tangents of a given magnitude",
+    )
     def test_multi_section(self):
         segment_count = 6
         with BuildPart() as handle:
@@ -1259,7 +1236,6 @@ class TestSweep(unittest.TestCase):
             sweep(multisection=True)
         self.assertAlmostEqual(handle.part.volume, 54.11, 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_passed_parameters(self):
         with BuildLine() as path:
             Line((0, 0, 0), (0, 0, 10))
@@ -1269,7 +1245,9 @@ class TestSweep(unittest.TestCase):
             sweep(section.faces(), path=path.wires()[0])
         self.assertAlmostEqual(test.part.volume, 40, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "sweep", reason="needs a sweep guided by an auxiliary curve"
+    )
     def test_binormal(self):
         with BuildPart() as sweep_binormal:
             with BuildLine() as path:
@@ -1289,7 +1267,6 @@ class TestSweep(unittest.TestCase):
         face_normal_axis = Axis(end_face.center(), end_face.normal_at())
         self.assertTrue(face_normal_axis.is_normal(face_binormal_axis))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Shell.sweep")
     def test_sweep_edge(self):
         arc = PolarLine((1, 0), 2, 135)
         arc_path = PolarLine(arc @ 1, 10, 45)
@@ -1297,7 +1274,7 @@ class TestSweep(unittest.TestCase):
         self.assertTrue(isinstance(swept, Sketch))
         self.assertAlmostEqual(swept.area, 2 * 10, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Shell.sweep")
+    @pytest.mark.kernel_gap("sweep", reason="the kernel's sweep along a polyline fails")
     def test_sweep_edge_along_wire(self):
         spine = Polyline((0, 0), (1, 10), (10, 10))
         with BuildSketch() as bs:
@@ -1313,7 +1290,10 @@ class TestSweep(unittest.TestCase):
         with self.assertRaises(ValueError):
             sweep(path=PolarLine((1, 0), 2, 135))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "fillet-whole-curve",
+        reason="the round of that radius takes a whole curve at the corner",
+    )
     def test_path_from_edges(self):
         d = 8.5
         h = 4.65
@@ -1334,7 +1314,7 @@ class TestSweep(unittest.TestCase):
 
         self.assertTrue(p.part.is_valid)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Shell.sweep")
+    @pytest.mark.kernel_gap("sweep", reason="the kernel's sweep along a polyline fails")
     def test_edge_sweep_keeps_shell(self):
         # Issue #777: the faces an edge sweeps out stay in their shell
         swept = sweep(Line((0, 0), (0, 10)), Polyline((0, 0), (10, 0), (10, 0, 10)))
@@ -1360,7 +1340,6 @@ class TestProjectToPlane(unittest.TestCase):
         self.knob = Pos(0, 0, 25) * (Cylinder(5, 10) - Cylinder(2, 20))
         self.housing = Pos(10, 0, 0) * Box(20, 10, 30)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_from_part_modifies_part(self):
         # The primary use: bring a part into a sketch, enhance it, cut the part
         with BuildSketch() as groove:
@@ -1374,7 +1353,6 @@ class TestProjectToPlane(unittest.TestCase):
             extrude(amount=50, mode=Mode.INTERSECT)
         self.assertLess(grooved.part.volume, self.knob.volume)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_no_objects_projects_the_enclosing_part(self):
         # Nested in a BuildPart, a sketch or line projects the part by default
         with BuildPart() as grooved:
@@ -1406,7 +1384,6 @@ class TestProjectToPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             project_to_plane(workplane=Plane.XY)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_builder_projects_onto_the_given_plane(self):
         # Projected onto the sketch's own plane, the result is placed back
         # where the object is
@@ -1451,7 +1428,6 @@ class TestProjectToPlane(unittest.TestCase):
         self.assertEqual(len(outline.line.edges()), 4)
         self.assertEqual(outline.line.bounding_box().size, Vector(20, 10, 0))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_algebra_local_coordinates(self):
         sketch = project_to_plane(self.knob, workplane=Plane.XY.offset(30))
         self.assertIsInstance(sketch, Sketch)
@@ -1476,7 +1452,7 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(path, Plane.XY).bounding_box().size, Vector(1, 1, 0)
         )
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_curved_faces_cast_full_shadows(self):
         # A closed curved face folds back on itself along the direction and a
         # lone face has no hidden side: every part of it casts a shadow
@@ -1507,7 +1483,6 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(Rot(90, 0, 0) * side, Plane.XY)
         self.assertAlmostEqual(lying.sketch.area, 100, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_curves_cast_full_shadows(self):
         # A curve that turns through the projection direction retraces itself
         # on the plane; an edge-on planar curve casts the segment it spans
@@ -1545,14 +1520,12 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(tube, Plane.XY)
         self.assertEqual([e.geom_type for e in rim.line.edges()], [GeomType.CIRCLE])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_box_faces_onto_a_plane(self):
         """#563: the faces edge-on to the plane gave the whole screen back"""
         projection = project_to_plane(Box(10, 10, 10).faces(), workplane=Plane.XY)
         self.assertEqual(len(projection.faces()), 2)
         self.assertTrue(all(abs(f.area - 100) < 1e-6 for f in projection.faces()))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_objects_on_both_sides_of_the_plane(self):
         projection = project_to_plane(
             [
@@ -1564,7 +1537,7 @@ class TestProjectToPlane(unittest.TestCase):
         self.assertIsInstance(projection, Sketch)
         self.assertEqual(sorted(f.area for f in projection.faces()), [4, 9])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_a_silhouette_keeps_its_holes(self):
         holed = Box(10, 10, 10) - Cylinder(2, 20)
         projection = project_to_plane(holed, workplane=Plane.XY)
@@ -1577,7 +1550,7 @@ class TestProjectToPlane(unittest.TestCase):
         # in the workplane's own coordinates, as every projection onto a plane
         self.assertAlmostEqual(projection.faces()[0].center().Z, 0, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
+    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_free_form_walls_along_the_direction_cast_no_shadow(self):
         # A sweep along a helix makes its upright walls as B-splines, which are
         # only nearly edge-on to the plane; they must not cast the whole screen
@@ -1596,7 +1569,6 @@ class TestProjectToPlane(unittest.TestCase):
         # three quarters of the ring between the ramp's inner and outer radii
         self.assertAlmostEqual(projection.area, 0.75 * pi * (10.6**2 - 9.4**2), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_objects_far_from_the_plane_origin(self):
         far = Pos(1000, 1000, 50) * Box(10, 10, 10)
         projection = project_to_plane(

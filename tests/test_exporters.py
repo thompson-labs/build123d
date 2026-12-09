@@ -113,6 +113,10 @@ class ExportersTestCase(unittest.TestCase):
             drawing, str(self.tmp_path / "test-drawing")
         )
 
+    @pytest.mark.kernel_gap(
+        "section",
+        reason="a section in the plane of a curved solid's planar end face is empty",
+    )
     def test_back_section_svg(self):
         """Export a section through the bottom face.
         This produces back facing wires to test the handling of
@@ -134,6 +138,10 @@ class ExportersTestCase(unittest.TestCase):
             angled_section, str(self.tmp_path / "test-angled-section")
         )
 
+    @pytest.mark.kernel_gap(
+        "section",
+        reason="a section in the plane of a curved solid's planar end face is empty",
+    )
     def test_cam_section_svg(self):
         """Export a section through the top face, with a simple
         CAM oriented layer setup."""

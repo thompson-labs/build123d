@@ -176,7 +176,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(s.bounding_box().min, (-0.5, -0.5, -0.5), 3)
         self.assertTupleAlmostEquals(s.bounding_box().max, (0.5, 0.5, 0.5), 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_convex_polyhedron(self):
         base = Box(30, 20, 20)
         base += Box(20, 30, 20)
@@ -222,7 +221,6 @@ class ObjectTests(unittest.TestCase):
 
     # Face
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_rect(self):
         r = Face.make_rect(2, 1)
 
@@ -234,7 +232,6 @@ class ObjectTests(unittest.TestCase):
 
     # Sketch
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_rect_min(self):
         r = Rectangle(1, 2, align=(Align.MIN, Align.MIN))
 
@@ -245,7 +242,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (0.0, 0.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (1.0, 2.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_rect_center(self):
         r = Rectangle(1, 2, align=(Align.CENTER, Align.CENTER))
 
@@ -256,7 +252,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (-0.5, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (0.5, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_rect_max(self):
         r = Rectangle(1, 2, align=Align.MAX)
 
@@ -267,7 +262,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (-1.0, -2.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (0.0, 0.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_circle_min(self):
         r = Circle(1, align=(Align.MIN, Align.MIN))
 
@@ -278,7 +272,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (0.0, 0.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (2.0, 2.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_circle_center(self):
         r = Circle(1, align=(Align.CENTER, Align.CENTER))
 
@@ -289,7 +282,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (-1.0, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (1.0, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_circle_max(self):
         r = Circle(1, align=Align.MAX)
 
@@ -300,7 +292,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (-2.0, -2.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (0.0, 0.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_ellipse_min(self):
         r = Ellipse(1, 2, align=(Align.MIN, Align.MIN))
 
@@ -311,7 +302,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (0.0, 0.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (2.0, 4.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_ellipse_center(self):
         r = Ellipse(1, 2, align=(Align.CENTER, Align.CENTER))
 
@@ -322,7 +312,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(r.bounding_box().min, (-1.0, -2.0, 0.0), 6)
         self.assertTupleAlmostEquals(r.bounding_box().max, (1.0, 2.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_ellipse_max(self):
         r = Ellipse(1, 2, align=Align.MAX)
 
@@ -362,7 +351,6 @@ class AlgebraTests(unittest.TestCase):
 
     # Shapes
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shape_plus(self):
         f1 = Face.make_rect(1, 3)
         f2 = Face.make_rect(3, 1)
@@ -471,7 +459,10 @@ class AlgebraTests(unittest.TestCase):
 
     # Sketch
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "seam-vertex",
+        reason="a circle's seam vertex stays through a fuse, so the arc across it is two edges",
+    )
     def test_sketch_plus(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.6)
@@ -498,7 +489,10 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.6, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.6, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
+    )
     def test_sketch_minus(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.2)
@@ -517,7 +511,10 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.5, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.5, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
+    )
     def test_sketch_minus_2(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.7)
@@ -544,7 +541,6 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.5, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.5, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_and(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.4)
@@ -630,7 +626,6 @@ class AlgebraTests(unittest.TestCase):
         self.assertTrue(isinstance(l, Edge))
         self.assertAlmostEqual(l.length, 1, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_bad_dims(self):
         e1 = Edge.make_line((0, 1), (1, 1))
         f1 = Face.make_rect(1, 1)
@@ -795,35 +790,30 @@ class AlgebraTests(unittest.TestCase):
 
     # Sketch + - & Empty
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_empty_plus_sketch(self):
         b = Rectangle(1, 2)
         r = Sketch() + b
         self.assertAlmostEqual(b.area, r.area, 5)
         self.assertEqual(r._dim, 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_plus_empty(self):
         b = Rectangle(1, 2)
         r = b + Sketch()
         self.assertAlmostEqual(b.area, r.area, 5)
         self.assertEqual(r._dim, 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_empty_minus_sketch(self):
         b = Rectangle(1, 2)
         r = Sketch() - b
         self.assertTrue(r.is_empty)
         self.assertIsInstance(r, Sketch)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_minus_empty(self):
         b = Rectangle(1, 2)
         r = b - Sketch()
         self.assertAlmostEqual(b.area, r.area, 5)
         self.assertEqual(r._dim, 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_sketch_algebra_returns_sketch(self):
         difference = Circle(10) - Rectangle(5, 5)
         self.assertTrue(isinstance(difference, Sketch))
@@ -838,21 +828,18 @@ class AlgebraTests(unittest.TestCase):
         self.assertTrue(isinstance(intersection, Sketch))
         self.assertEqual(intersection._dim, 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_empty_and_sketch(self):
         b = Rectangle(1, 3)
         r = Sketch() & b
         self.assertTrue(r.is_empty)
         self.assertIsInstance(r, Sketch)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_and_empty(self):
         b = Rectangle(1, 2)
         r = b & Sketch()
         self.assertTrue(r.is_empty)
         self.assertIsInstance(r, Sketch)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_1d_2d_minus(self):
         line = Line((0, 0), (1, 1))
         rectangle = Rectangle(1, 1)
@@ -871,19 +858,22 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(vertices[0], (0.5, 0.5, 0.0), 6)
         self.assertTupleAlmostEquals(vertices[1], (1.0, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a face's vertices in another order; checked as a set"
+    )
     def test_2d_3d_minus(self):
         rectangle = Pos(0.5, 0, 0) * Rectangle(1, 1)
         box = Box(1, 1, 1)
         r = rectangle - box
         vertices = r.vertices()
         self.assertEqual(len(vertices), 4)
-        self.assertTupleAlmostEquals(vertices[0], (0.5, -0.5, 0.0), 6)
-        self.assertTupleAlmostEquals(vertices[1], (0.5, 0.5, 0.0), 6)
-        self.assertTupleAlmostEquals(vertices[2], (1.0, 0.5, 0.0), 6)
-        self.assertTupleAlmostEquals(vertices[3], (1.0, -0.5, 0.0), 6)
+        found = sorted(tuple(round(c, 6) for c in v) for v in vertices)
+        expected = sorted(
+            [(0.5, -0.5, 0.0), (0.5, 0.5, 0.0), (1.0, 0.5, 0.0), (1.0, -0.5, 0.0)]
+        )
+        for point, wanted in zip(found, expected):
+            self.assertTupleAlmostEquals(point, wanted, 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_minus_keeps_the_kind_cut_from(self):
         # What is left of a line is a curve, whatever was taken from it
         line = Line((-5, 0), (5, 0))
@@ -907,7 +897,6 @@ class AlgebraTests(unittest.TestCase):
         longer = (line - Rectangle(6, 6)) + Line((5, 0), (5, 5))
         self.assertAlmostEqual(sum(edge.length for edge in longer.edges()), 9, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_3d_2d_minus(self):
         box = Box(1, 1, 1)
         rectangle = Rectangle(1, 1)
@@ -920,7 +909,6 @@ class AlgebraTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _ = box - line
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_2d_1d_minus(self):
         rectangle = Rectangle(1, 1)
         line = Line((0, 0), (1, 1))
@@ -1038,7 +1026,6 @@ class LocationTests(unittest.TestCase):
         self.assertTupleAlmostEquals(p.bounding_box().min, (-1.0, -0.25, -1.0), 6)
         self.assertTupleAlmostEquals(p.bounding_box().max, (1.0, 0.25, 1.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_wheels(self):
         plane = Plane.ZX
         rotations = [Rot(Y=a) for a in (0, 45, 90, 135)]
@@ -1085,7 +1072,6 @@ class OperationsTests(unittest.TestCase):
         self.assertAlmostEqual(b.volume, 6.0, 6)
         self.assertAlmostEqual(c.volume, 5.804696, 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_fillet_2d(self):
         r = Rectangle(1, 2)
         c = fillet(r.vertices(), radius=0.2)
@@ -1104,7 +1090,6 @@ class OperationsTests(unittest.TestCase):
         self.assertAlmostEqual(b.volume, 6.0, 6)
         self.assertAlmostEqual(c.volume, 5.56266, 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_chamfer_2d(self):
         r = Rectangle(1, 2)
         c = chamfer(r.vertices(), length=0.2)
@@ -1112,14 +1097,12 @@ class OperationsTests(unittest.TestCase):
         self.assertAlmostEqual(r.area, 2.0, 6)
         self.assertAlmostEqual(c.area, 1.92, 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_extrude(self):
         s = Circle(1)
         p = extrude(s, amount=1)
         p = chamfer(p.edges().filter_by(GeomType.CIRCLE), 0.3)
         self.assertEqual(len(p.edges().filter_by(GeomType.CIRCLE)), 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_extrude_both(self):
         s = Circle(1)
         p = extrude(s, amount=1, both=True)
@@ -1127,12 +1110,10 @@ class OperationsTests(unittest.TestCase):
 
 
 class RightMultipleTests(unittest.TestCase):
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_rmul(self):
         c = [Location((1, 2, 3))] * Circle(1)
         self.assertTupleAlmostEquals(c[0].position, (1, 2, 3), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_rmul_error(self):
         with self.assertRaisesRegex(
             TypeError, r"Circle cannot be multiplied by Vector"

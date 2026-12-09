@@ -503,6 +503,26 @@ def _moved_ellipse(curve: Any, matrix: Matrix4) -> Any:
     return whole.trimmed(start, end)
 
 
+def lone_face(value: Any) -> bool:
+    """A face view that is the only face of a closed body: it has no sheet of
+    its own, so it is placed or transformed with its body"""
+    return (
+        isinstance(value, sc.Face)
+        and value.body.kind == "solid"
+        and len(value.body.faces()) == 1
+    )
+
+
+def lone_shell(value: Any) -> bool:
+    """A shell view of a sheet with one face: the sheet alone would read as a
+    face, so it is placed or transformed with its body and viewed again"""
+    return (
+        isinstance(value, sc.Shell)
+        and value.body.kind == "sheet"
+        and len(value.body.faces()) == 1
+    )
+
+
 def moved(value: Any, matrix: Matrix4) -> Any:
     """A value placed by ``matrix`` on top of where it is
 
@@ -511,6 +531,10 @@ def moved(value: Any, matrix: Matrix4) -> Any:
     """
     if isinstance(value, (Body, Group)):
         return value.moved(matrix)
+    if lone_face(value):
+        return moved(value.body, matrix).faces()[0]
+    if lone_shell(value):
+        return moved(value.body, matrix).shells()[0]
     if isinstance(value, VIEWS):
         return moved(to_free(value), matrix)
     if isinstance(value, Curve):
@@ -545,6 +569,10 @@ def transformed(value: Any, matrix: Matrix4) -> Any:
     scale or a mirror must: the value keeps its placement, and its geometry
     is changed so that it lands where ``matrix`` puts it.
     """
+    if lone_face(value):
+        return transformed(value.body, matrix).faces()[0]
+    if lone_shell(value):
+        return transformed(value.body, matrix).shells()[0]
     if isinstance(value, VIEWS):
         value = to_free(value)
     placement = placement_of(value)
@@ -837,10 +865,76 @@ def _record_of_shells(
 
 
 def result_values(body: Body | None) -> list[Body]:
-    """The bodies of an operation's result: none, or its lumps"""
+    """The bodies of an operation's result: none, or its lumps
+
+    A sheet comes back as its faces, each a one-face sheet: a boolean of
+    faces gives faces, as it does upstream, not a shell sewn of them.
+    """
     if body is None or body.kind == "empty":
         return []
+    if body.kind == "sheet":
+        faces = body.faces()
+        if len(faces) > 1:
+            return [face.to_sheet() for face in faces]
+        return [body]
     return lumps(body)
+
+
+def lumps_with_indices(body: Body) -> list[tuple[Body, list[int], list[int]]]:
+    """A body's lumps, as :func:`lumps`, each with the record indices in
+    ``body`` of its faces and of its edges, in the lump's own order
+
+    ``lump.faces()[i]`` is ``body.faces()[faces[i]]``, and the same for edges,
+    which is what an operation's history (indexed on ``body``) needs to speak
+    of the lumps.
+    """
+    if body.kind != "solid" or body.solid_count() <= 1:
+        return [
+            (body, list(range(len(body.faces()))), list(range(len(body.edges()))))
+        ]
+    record = json.loads(body.to_record_json())
+    regions = record["regions"]
+    shells = record["shells"]
+    found = []
+    for region in regions[1:]:
+        if region["void"]:
+            continue
+        own_shells = list(region["shells"])
+        voids = [
+            r
+            for r in regions[1:]
+            if r["void"] and r["shells"] and r["shells"][0] in own_shells[1:]
+        ]
+        # the renumbering of _record_of_shells: faces as the shells list them,
+        # edges walking each face's loops (backwards in a reversed face), then
+        # the shells' wire edges
+        face_order: list[int] = []
+        forward: dict[int, bool] = {}
+        for s in own_shells:
+            for oriented in shells[s].get("faces", []):
+                if oriented["face"] not in forward:
+                    forward[oriented["face"]] = oriented["forward"]
+                    face_order.append(oriented["face"])
+        edge_order: list[int] = []
+        seen: set[int] = set()
+        for old in face_order:
+            for loop in record["faces"][old]["loops"]:
+                uses = loop.get("edges", [])
+                for use in uses if forward[old] else reversed(uses):
+                    if use["edge"] not in seen:
+                        seen.add(use["edge"])
+                        edge_order.append(use["edge"])
+        for s in own_shells:
+            for w in shells[s].get("wires", []):
+                if w not in seen:
+                    seen.add(w)
+                    edge_order.append(w)
+        lump = Body.from_record_json(
+            json.dumps(_record_of_shells(record, shells, own_shells, voids)),
+            trusted=True,
+        )
+        found.append((lump, face_order, edge_order))
+    return found
 
 
 # ---- geometry types ----

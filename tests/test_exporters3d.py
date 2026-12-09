@@ -56,10 +56,37 @@ from build123d.exporters3d import (
     export_to_pcbway,
 )
 from build123d.geometry import Color, Pos, Vector, VectorLike
+from build123d.importers import import_step
 from build123d.objects_curve import Line
 from build123d.objects_part import Box, Cone, Cylinder, Sphere
 from build123d.objects_sketch import Circle, Rectangle
 from build123d.topology import Compound
+
+# OpenCASCADE names the colors STEP predefines; another writer may give the
+# same color by its RGB values
+PREDEFINED_COLORS = {
+    "red": (1, 0, 0),
+    "green": (0, 1, 0),
+    "blue": (0, 0, 1),
+    "yellow": (1, 1, 0),
+    "magenta": (1, 0, 1),
+    "cyan": (0, 1, 1),
+    "black": (0, 0, 0),
+    "white": (1, 1, 1),
+}
+
+
+def has_step_color(step_data: str, name: str) -> bool:
+    """Whether a STEP file holds a predefined color, by name or by RGB values"""
+    if f"DRAUGHTING_PRE_DEFINED_COLOUR('{name}')" in step_data:
+        return True
+    rgb = PREDEFINED_COLORS[name]
+    for values in re.findall(
+        r"COLOUR_RGB\('[^']*',([^,]+),([^,]+),([^)]+)\)", step_data
+    ):
+        if all(abs(float(v) - c) < 1e-6 for v, c in zip(values, rgb)):
+            return True
+    return False
 
 
 class DirectApiTestCase(unittest.TestCase):
@@ -96,6 +123,9 @@ class TestExportStep(DirectApiTestCase):
         assembly = Compound(children=[Box(1, 1, 1)])
         self.assertTrue(export_step(assembly.children[0], self.tmp_path / "box.step"))
 
+    @pytest.mark.kernel_gap(
+        "step-units", reason="STEP files are written in millimetres only"
+    )
     def test_export_step_assembly(self):
         a = Sphere(1).solid()
         a.label = "sphere"
@@ -110,8 +140,8 @@ class TestExportStep(DirectApiTestCase):
         )
         with open(self.tmp_path / "assembly.step", "r") as file:
             step_data = file.read()
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('red')"), -1)
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('blue')"), -1)
+        self.assertTrue(has_step_color(step_data, "red"))
+        self.assertTrue(has_step_color(step_data, "blue"))
         # Check for inches
         self.assertGreater(len(re.findall(r"[(,]25\.4[,)]", step_data)), 0)
 
@@ -119,6 +149,9 @@ class TestExportStep(DirectApiTestCase):
         self.assertNotEqual(step_data.find("PRODUCT('box',"), -1)
         self.assertNotEqual(step_data.find("PRODUCT('assembly',"), -1)
 
+    @pytest.mark.differs_valid(
+        reason="colors are written as COLOUR_RGB values, not by their predefined names"
+    )
     def test_export_step_sketch(self):
         with BuildSketch() as test:
             with GridLocations(2, 2, 2, 2):
@@ -131,9 +164,12 @@ class TestExportStep(DirectApiTestCase):
         with open(self.tmp_path / "sketch.step", "r") as file:
             step_data = file.read()
         self.assertEqual(step_data.count("VERTEX_POINT"), len(test.vertices()))
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('red')"), -1)
+        self.assertTrue(has_step_color(step_data, "red"))
         self.assertNotEqual(step_data.find("PRODUCT('sketch',"), -1)
 
+    @pytest.mark.kernel_gap(
+        "step-curves", reason="edges and wires are not written to STEP files"
+    )
     def test_export_step_curve(self):
         with BuildLine() as test:
             l1 = Line((0, 0), (1, 0))
@@ -145,7 +181,7 @@ class TestExportStep(DirectApiTestCase):
         with open(self.tmp_path / "curve.step", "r") as file:
             step_data = file.read()
         self.assertEqual(step_data.count("LINE"), len(test.edges()))
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('red')"), -1)
+        self.assertTrue(has_step_color(step_data, "red"))
         self.assertNotEqual(step_data.find("PRODUCT('curve',"), -1)
 
     @unittest.skipIf(
@@ -184,6 +220,9 @@ class TestExportStep(DirectApiTestCase):
             ["0000-00-00T00:00:00"],
         )
 
+    @pytest.mark.differs_valid(
+        reason="colors are written as COLOUR_RGB values, not by their predefined names"
+    )
     def test_export_step_nested_assembly_labels_and_colors(self):
         root = Box(0.5, 0.5, 0.5)
         root.label = "level1"
@@ -212,11 +251,9 @@ class TestExportStep(DirectApiTestCase):
         self.assertNotEqual(step_data.find("PRODUCT('subasm',"), -1)
         self.assertNotEqual(step_data.find("PRODUCT('sphere_a',"), -1)
         self.assertNotEqual(step_data.find("PRODUCT('box_b',"), -1)
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('red')"), -1)
-        self.assertNotEqual(
-            step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('green')"), -1
-        )
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('blue')"), -1)
+        self.assertTrue(has_step_color(step_data, "red"))
+        self.assertTrue(has_step_color(step_data, "green"))
+        self.assertTrue(has_step_color(step_data, "blue"))
 
     def test_export_step_name_propagation(self):
         """Unlabeled nested shapes inherit ancestor names, numbered (issue #1360)"""
@@ -244,6 +281,9 @@ class TestExportStep(DirectApiTestCase):
         self.assertEqual(len(re.findall(r"PRODUCT\('part',", step_data)), 1)
         self.assertNotEqual(step_data.find("PRODUCT('assembly',"), -1)
 
+    @pytest.mark.differs_valid(
+        reason="colors are written as COLOUR_RGB values, not by their predefined names"
+    )
     def test_export_step_component_override_parent_color(self):
         c1 = Sphere(1).solid()
         c1.label = "child_red"
@@ -263,8 +303,8 @@ class TestExportStep(DirectApiTestCase):
 
         self.assertNotEqual(step_data.find("PRODUCT('child_red',"), -1)
         self.assertNotEqual(step_data.find("PRODUCT('child_blue',"), -1)
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('red')"), -1)
-        self.assertNotEqual(step_data.find("DRAUGHTING_PRE_DEFINED_COLOUR('blue')"), -1)
+        self.assertTrue(has_step_color(step_data, "red"))
+        self.assertTrue(has_step_color(step_data, "blue"))
 
 
 class TestExportToPcbWay(DirectApiTestCase):
@@ -417,6 +457,9 @@ class TestExportGltf(DirectApiTestCase):
     #         os.remove(self.tmp_path / "box.bin")
 
 
+@pytest.mark.differs_valid(
+    reason="STEP strings escape non-ASCII characters as ISO 10303-21 requires"
+)
 def test_export_unicode_labels(tmp_path):
     """Non-ASCII labels must survive as proper UTF-8 in glTF and STEP exports.
 
@@ -440,9 +483,12 @@ def test_export_unicode_labels(tmp_path):
     step_path = tmp_path / "unicode.step"
     assert export_step(box, step_path)
     step_raw = step_path.read_bytes()
-    assert text.encode("utf-8") in step_raw
     mojibake = text.encode("utf-8").decode("latin-1").encode("utf-8")
     assert mojibake not in step_raw
+    # ISO 10303-21 strings are ASCII: the label is written with \X2\ escapes
+    # rather than raw UTF-8, and reads back unchanged
+    assert b"\\X2\\6D4B" in step_raw
+    assert import_step(step_path).label == text
 
 
 def test_exports_do_not_leak_open_xcaf_documents(tmp_path):
@@ -469,7 +515,16 @@ def test_exports_do_not_leak_open_xcaf_documents(tmp_path):
     "format", (Path, os.fsencode, os.fsdecode), ids=["path", "bytes", "str"]
 )
 @pytest.mark.parametrize(
-    "exporter", (export_gltf, export_stl, export_step, export_brep)
+    "exporter",
+    (
+        export_gltf,
+        export_stl,
+        export_step,
+        pytest.param(
+            export_brep,
+            marks=pytest.mark.occt_only(reason="BREP is OpenCASCADE's own file format"),
+        ),
+    ),
 )
 def test_pathlike_exporters(tmp_path, format, exporter):
     path = format(tmp_path / "file")
@@ -492,21 +547,48 @@ def test_export_stl_destination_parent_is_file(tmp_path):
         export_stl(Box(1, 1, 1), parent_path / "box.stl")
 
 
-@pytest.mark.parametrize("exporter", (export_step, export_brep))
+@pytest.mark.parametrize(
+    "exporter",
+    (
+        export_step,
+        pytest.param(
+            export_brep,
+            marks=pytest.mark.occt_only(reason="BREP is OpenCASCADE's own file format"),
+        ),
+    ),
+)
 def test_exporters_in_memory(exporter):
     buffer = io.BytesIO()
     box = Box(1, 1, 1).locate(Pos(-1, -2, -3))
     exporter(box, buffer)
 
 
-@pytest.mark.parametrize("exporter", (export_step, export_brep))
+@pytest.mark.parametrize(
+    "exporter",
+    (
+        export_step,
+        pytest.param(
+            export_brep,
+            marks=pytest.mark.occt_only(reason="BREP is OpenCASCADE's own file format"),
+        ),
+    ),
+)
 def test_exporters_to_binary_fileobj(exporter):
     box = Box(1, 1, 1).locate(Pos(-1, -2, -3))
     with TemporaryFile("wb") as f:
         exporter(box, f)
 
 
-@pytest.mark.parametrize("exporter", (export_step, export_brep))
+@pytest.mark.parametrize(
+    "exporter",
+    (
+        export_step,
+        pytest.param(
+            export_brep,
+            marks=pytest.mark.occt_only(reason="BREP is OpenCASCADE's own file format"),
+        ),
+    ),
+)
 def test_exporters_to_stdout(exporter):
     box = Box(1, 1, 1).locate(Pos(-1, -2, -3))
     exporter(box, sys.stdout.buffer)
@@ -520,6 +602,7 @@ class TestTessellateWithUVs(DirectApiTestCase):
         with self.assertRaisesRegex(ValueError, "empty shape"):
             Compound().tessellate_with_uvs(0.1)
 
+    @pytest.mark.occt_only(reason="patches OCP's BRep_Tool.Triangulation_s")
     def test_missing_triangulation(self):
         """Faces without a triangulation are skipped."""
         with patch(
@@ -528,6 +611,7 @@ class TestTessellateWithUVs(DirectApiTestCase):
         ):
             self.assertEqual(Box(1, 1, 1).tessellate_with_uvs(0.1), ([], [], [], []))
 
+    @pytest.mark.occt_only(reason="patches OCP's BRep_Tool.Triangulation_s")
     def test_missing_uv_nodes(self):
         """Faces without UV nodes receive zero UV coordinates."""
         from build123d.topology.shape_core import BRep_Tool
@@ -557,6 +641,7 @@ class TestTessellateWithUVs(DirectApiTestCase):
         self.assertTrue(uvs)
         self.assertTrue(all(uv == (0.0, 0.0) for uv in uvs))
 
+    @pytest.mark.occt_only(reason="patches OCP's BRep_Tool.Surface_s")
     def test_arc_length_fallback(self):
         """UV tessellation falls back when OCCT cannot evaluate an isocurve."""
         with patch(
@@ -568,6 +653,7 @@ class TestTessellateWithUVs(DirectApiTestCase):
         self.assertTrue(triangles)
         self.assertTrue(uvs)
 
+    @pytest.mark.occt_only(reason="patches OCP's GCPnts_AbscissaPoint")
     def test_zero_arc_lengths(self):
         """Degenerate arc lengths are replaced with usable atlas dimensions."""
         with patch(

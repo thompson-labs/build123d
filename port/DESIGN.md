@@ -18,7 +18,7 @@ build123d class wraps which:
 | Class | `.wrapped` |
 |---|---|
 | `Solid` | `sc.Body` of kind `"solid"` with one lump (one outer shell, any voids) |
-| `Shell` | `sc.Shell` view of a body, or a `"sheet"` `Body` |
+| `Shell` | `sc.Shell` view of a body, or a `"sheet"` `Body` of several faces (a one-face sheet is held by its shell view, see 11) |
 | `Face` | `sc.Face` view of a body, or a `"sheet"` `Body` with one face |
 | `Wire` | a free `sc.Wire` (an ordered chain of `sc.Curve`s), or a `kernel.Chain` (a tuple of `sc.Edge` views: a face's loop, edges picked from a body) |
 | `Edge` | `sc.Edge` view of a body, or a free `sc.Curve` |
@@ -236,6 +236,17 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `oriented-bounding-box` | the oriented bounding box of nothing |
 | `uv-tessellation`, `to-splines`, `heal`, `convexity` | as named (`convexity`: a vertex at a face corner) |
 | `occt-shape` | an OCP object reached a Shape constructor |
+| `step-units`, `step-curves`, `step-import` | STEP in units other than mm; edges and wires in STEP; files the reader refuses |
+| `brep`, `perspective-drawing` | OCCT's BREP format; a `Drawing` with a `focus` |
+| `moved-ellipse` | a moved or rotated ellipse keeps a parameter range that does not fit its NURBS form |
+| `mesh-primitives` | `brep_from_stl` detection, tuned to OCCT's tessellation |
+| `unbounded-face`, `extrusion-direction`, `surface-kind` | an infinite face; surfaces the kernel has no extrusion/revolution kind for |
+| `uv-face`, `uv-write` | a face's parameter-space copy for pcurves the binding doesn't read; writing shapes into a face's parameter space |
+| `surface-constraints`, `surface-from-points`, `gordon-point`, `gordon-rational`, `face-on-surface` | surface filling and fitting; Gordon surfaces from points or rational curves; a loop round a periodic surface |
+| `offset-2d`, `offset-profile` | offsets of open wires and curved faces; planar profiles whose offset changes topology |
+| `fillet-whole-curve` | a 2D round that takes a whole curve |
+| `conical-projection`, `silhouette`, `unfold`, `occt-object` | as named |
+| `seam-vertex`, `merge-faces` | a circle's seam vertex kept through a fuse; flat spline faces that `clean()` cannot merge |
 
 Add new ids freely; keep them short and lower-case with hyphens.
 
@@ -326,3 +337,69 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 - Tangent constructions take an `Axis` as an endless line and solve for
   points, lines and circles analytically; other curve types raise
   `kernel_gap("tangent-constructions")`.
+
+## 10. Files, meshes and pickles
+
+- Meshing goes through `build123d._meshing`: `mesh_bodies` / `mesh_value`
+  give per-body `BodyMesh` buffers (positions, normals, uvs, triangles and
+  each triangle's face). A build123d deflection is relative, as OCCT's is:
+  `relative_tolerance(body, deflection)` is `deflection` times the body's
+  largest extent.
+- A mesh becomes a body with `body_from_triangles` (the kernel fits planes
+  and cylinders to a closed mesh; an open one is sewn from its facets) or
+  `triangle_body` (one flat face per triangle, sewn; what `Mesher.read`
+  returns, as OCCT's reader does).
+- `Shape.clean()` merges the faces of each body that lie on one surface
+  (`sc.merge_faces`); results of booleans and blends are clean already. A
+  planar sheet of one face also has the edges of its loops that lie on one
+  line or one circle joined (`_sheets.tidied_sheet`), as OCCT's
+  UnifySameDomain joins them.
+- Pickling: `persistence.serialize_shape` writes `b"b3d-kernel-value\x01"`
+  and then the value, tagged by kind: `B` body (its `.smb` bytes and
+  placement), `C` curve, `P` point, `G` group, `H` chain, `W` free wire,
+  and `F`/`E`/`V`/`S` for a face, edge, vertex or shell view (its index and
+  its body).
+- STEP goes through `sc.export_step_assembly` / `sc.import_step_assembly`
+  with a tree of `sc.StepNode`; colours are written as `COLOUR_RGB`.
+- 2D export reads each edge's free curve (`kernel.to_free`): circles and
+  ellipses by their recognised centre and axes, anything else as the exact
+  NURBS of `curve.to_nurbs()`.
+
+## 11. Faces, shells and sketches
+
+- **Planar faces** are built by `_sheets.planar_face(outer, inners, frame)`
+  on an explicit frame (`plane_frame(plane)`), so a face made on a Plane is
+  parameterised by that plane, and its domain is the face's own bounds.
+  `Face.make_rect` and the sketch objects go through it.
+- **Booleans of sheets give faces.** The kernel returns a multi-face sheet;
+  `kernel.result_values` splits it into one-face sheets, and
+  `_sheets.like_first` puts planar results back on the frame of the first
+  sheet operand, as an OCCT boolean keeps the surface of the face it trims.
+  When the kernel finds nothing in common between a solid and a planar sheet,
+  `_sheets.common_on_boundary` gives the parts of the sheet on the solid's
+  faces in its plane (a section through a cylinder's end face).
+- **A one-face Shell** is held by the shell view of its sheet
+  (`body.shells()[0]`), since the sheet alone reads as a Face; a Shell of the
+  only face of a closed body (a sphere) is that body's closed shell view.
+  `kernel.lone_shell` / `kernel.lone_face` values are moved and transformed
+  with their body and viewed again.
+- **Sewing** (`Shell(faces)`, `+` with a Shell operand) uses `sc.sew`; a
+  result with more than one shell, more than two faces on an edge, or an
+  unsewn edge lying on another is refused with ValueError.
+  `Face.sew_faces` groups faces by the edges they share.
+- **2D split** of a face or shell by a plane is a boolean with a half-space
+  box, each piece then sorted to its side of the plane.
+- **Turning a sheet over** is `sc.reverse_sheet` (in `solidcore_py/src/sheets.rs`).
+- **Extruded and revolved faces** follow OCCT's orientation: an extruded
+  face's normal is direction x tangent, with u along the curve; a revolved
+  face's normal is the turning direction x the profile tangent
+  (`_sheets.extruded`, `_sheets.revolved`).
+- **Planar offsets.** `offset()` of a planar face offsets each loop with
+  the binding's `Wire.offset_2d` to the side worked out from which way the
+  loop turns (`_sheets.turns_left`), not `"outside"`/`"inside"`, which fail
+  when the offset on the other side collapses. `Kind.TANGENT` is treated as
+  `Kind.INTERSECTION`. A zero `offset_2d` returns the face itself.
+- **Projection onto a plane** is exact: the projection is affine, so lines,
+  splines and rational splines map control point by control point, and a
+  circle or ellipse maps to the ellipse of its projected conjugate
+  semi-diameters (`_sheets.projected_curve`).

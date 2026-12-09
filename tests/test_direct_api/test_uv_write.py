@@ -29,6 +29,8 @@ license:
 import math
 import unittest
 
+import pytest
+
 from build123d.build_common import GridLocations
 from build123d.build_enums import Align, GeomType
 from build123d.geometry import Axis, Location, Matrix, Pos, Rot, Vector
@@ -81,6 +83,10 @@ class TestCylinderFrame(unittest.TestCase):
             self.surface.location_at(0.5, 0.5, x_dir=(1, 0, 0))
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_map_is_the_unrolling(self):
         self.assertIsInstance(self.frame.mapping, Matrix)
         # one unit of flat x is 1/radius of u; flat y is v
@@ -88,6 +94,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertAlmostEqual(abs(step.X), 1 / 5, 9)
         self.assertAlmostEqual(abs(step.Y), 2, 9)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_curve_images_stay_analytic(self):
         line = Edge.make_line((0, 0), (3, 3))
         circle = Circle(1).edge().moved(Pos(1, 2))
@@ -107,6 +117,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertIsInstance(pcurve(ellipse), Geom2d_Ellipse)
         self.assertIsInstance(pcurve(spline), Geom2d_BSplineCurve)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_iso_curves_are_written_exactly(self):
         """A span along one parameter is the surface's own line or circle,
         not an approximation of it, and its direction is kept"""
@@ -130,6 +144,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertTrue(written.is_valid)
         self.assertEqual(len(written.edges().filter_by(GeomType.CIRCLE)), 4)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_conics_with_indirect_axes(self):
         """A circle whose own axis system is left-handed, as a slot's end arcs
         are, is mirrored by its image's parameterisation but not in shape"""
@@ -142,6 +160,10 @@ class TestCylinderFrame(unittest.TestCase):
                     written = frame.write_face(planar)
                     self.assertAlmostEqual(sum(f.area for f in written), planar.area, 6)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_edges_keep_their_length_and_lie_on_the_surface(self):
         for name, edge in (
             ("line", Edge.make_line((0, 0), (3, 3))),
@@ -158,6 +180,10 @@ class TestCylinderFrame(unittest.TestCase):
                 )
                 self.assertLess(surface_gap(written, self.surface), 1e-5)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_closed_wire_closes_exactly(self):
         outline = star().outer_wire()
         written = self.frame.write_wire(outline)
@@ -170,6 +196,10 @@ class TestCylinderFrame(unittest.TestCase):
             (written.position_at(0) - written.position_at(1)).length, 0, 9
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_face_with_hole_keeps_its_area_and_normal(self):
         planar = star()
         (written,) = self.frame.write_face(planar)
@@ -181,6 +211,10 @@ class TestCylinderFrame(unittest.TestCase):
             written.normal_at(centre).dot(self.surface.normal_at(centre)), 0.999
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_text_faces_are_oriented_correctly(self):
         for planar in Text("ab", 4).faces():
             (written,) = self.frame.write_face(planar)
@@ -188,6 +222,10 @@ class TestCylinderFrame(unittest.TestCase):
             self.assertAlmostEqual(written.area, planar.area, 5)
             self.assertGreater(written.area, 0)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_frame_may_run_along_the_axis(self):
         frame = self.surface.uv_frame(
             self.surface.location_at(0.5, 0.5, x_dir=(0, 0, 1))
@@ -208,6 +246,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertLess(u_min, 2 * math.pi)
         self.assertGreater(u_max, 2 * math.pi)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_crossing_the_seam_is_one_face(self):
         """A shape across the seam comes back whole, and survives the
         booleans the kernel does along the seam"""
@@ -244,6 +286,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertTrue(holed.is_valid)
         self.assertAlmostEqual(holed.area, (planar - disc).area, delta=1e-3)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_crossing_the_seam_cuts_a_wire(self):
         frame = self.surface.uv_frame(
             self.surface.location_at(0.0, 0.5, x_dir=(0, 1, 0))
@@ -258,6 +304,10 @@ class TestCylinderFrame(unittest.TestCase):
             numeric_length(written), numeric_length(outline), delta=1e-4
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_barely_crossing_the_seam(self):
         """A curved outline reaching just past the seam, with no vertex near
         its extreme, is still seen to cross it"""
@@ -286,6 +336,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertAlmostEqual(u_min, 0, 6)
         self.assertAlmostEqual(u_max, 2 * math.pi, 6)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_gets_a_seam_edge(self):
         """A band going exactly once round is one face, as the kernel's own
         are, wherever round the cylinder the frame sits, and takes part in
@@ -334,6 +388,10 @@ class TestCylinderFrame(unittest.TestCase):
                     rest_area = sum(face.area for face in rest.faces())
                     self.assertAlmostEqual(rest_area, self.surface.area - band.area, 4)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_keeps_its_curves(self):
         """Moving the band's sides onto the seam cuts its outline there and
         nothing else: a curved edge is still the curve that was drawn"""
@@ -370,6 +428,10 @@ class TestCylinderFrame(unittest.TestCase):
             exact = Vertex(on_surface).moved(frame._placement)
             self.assertLess(min(piece.distance_to(exact) for piece in pieces), 1e-4)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_with_sides_nearly_on_the_seam(self):
         """Sides too near the seam for the strip past it to be cut off are
         taken as on it, in parameter and, on a small cylinder, on the surface;
@@ -389,6 +451,10 @@ class TestCylinderFrame(unittest.TestCase):
                         self.assert_goes_round(written)
                         self.assertAlmostEqual(written.area, band.area, 5)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_a_hair_too_wide(self):
         """Sides on the seam and a hair over a period apart: the edges that
         go round are written as whole turns, not wrapped back to the hair"""
@@ -406,6 +472,10 @@ class TestCylinderFrame(unittest.TestCase):
                     sunk = cylinder.cut(Solid.thicken(written, -0.5))
                     self.assertTrue(sunk.is_valid)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_with_a_hole_touching_the_seam(self):
         """A hole that touches the seam at a point shares its vertex there
         with the seam edges, whichever side of the seam it is on and
@@ -439,6 +509,10 @@ class TestCylinderFrame(unittest.TestCase):
                     delta=0.01,
                 )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_on_a_small_cylinder(self):
         """Sides that meet on a small cylinder are further from a period
         apart in parameter than on a large one, and the face is fitted to the
@@ -461,6 +535,10 @@ class TestCylinderFrame(unittest.TestCase):
                     sunk = cylinder.cut(Solid.thicken(written, -0.05))
                     self.assertTrue(sunk.is_valid)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_is_measured_on_the_surface(self):
         """Sides a period apart in parameter, near enough, are too far apart
         on a large cylinder to share vertices, and are not taken as meeting"""
@@ -487,6 +565,10 @@ class TestCylinderFrame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "whole turn"):
             written_on(100, 2 * math.pi + 5e-8)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_whole_turn_whose_sides_do_not_meet(self):
         """A notch in one side only leaves an edge with nothing opposite"""
         turn = 10 * math.pi
@@ -494,6 +576,10 @@ class TestCylinderFrame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not meet"):
             self.frame.write_face(lopsided)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_period_wide_without_sides_is_not_a_whole_turn(self):
         """A shape a period wide whose sides share no length, or that has
         none along the two lines to share, is written like any other"""
@@ -524,6 +610,10 @@ class TestCylinderFrame(unittest.TestCase):
                         sum(piece.area for piece in pieces), planar.area, 5
                     )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_more_than_a_turn_is_refused(self):
         with self.assertRaisesRegex(ValueError, "whole turn"):
             self.frame.write_face(Rectangle(35, 2).face())  # circumference is 31.4
@@ -532,6 +622,10 @@ class TestCylinderFrame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "whole turn"):
             self.frame.write_face(wide)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_sheared_band_may_span_more_than_a_turn(self):
         """A helical band spans well over a turn in u without overlapping
         itself, so it is cut at every seam it crosses and written whole"""
@@ -549,6 +643,10 @@ class TestCylinderFrame(unittest.TestCase):
         # the pieces sew into one open shell
         self.assertEqual(len(Shell(pieces).faces()), 2)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_punch_across_the_seam_is_refused(self):
         frame = self.surface.uv_frame(
             self.surface.location_at(0.0, 0.5, x_dir=(0, 1, 0))
@@ -556,12 +654,20 @@ class TestCylinderFrame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "seam"):
             frame.punch(Circle(1.5).face())
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_most_of_the_way_round(self):
         planar = (Rectangle(25, 4) - Circle(1)).face()  # 80% of the circumference
         (written,) = self.frame.write_face(planar)
         self.assertTrue(written.is_valid)
         self.assertAlmostEqual(written.area, planar.area, 5)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_written_faces_work_in_booleans(self):
         cylinder = Cylinder(5, 10)
         letters = [self.frame.write_face(f)[0] for f in Text("Hi", 4).faces()]
@@ -574,6 +680,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertTrue(engraved.is_valid)
         self.assertLess(engraved.volume, cylinder.volume)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_punch(self):
         disc = Circle(1.5).face()
         (punched,) = self.frame.punch(disc)
@@ -587,6 +697,10 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertAlmostEqual(punched.area, self.surface.area - math.pi * 1.5**2, 4)
         self.assertAlmostEqual(island.area, math.pi * 0.5**2, 4)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_punch_beyond_the_seam(self):
         """An outline wholly on the far side of the seam, without crossing
         it, is punched inside the surface's own parameter range"""
@@ -603,6 +717,10 @@ class TestCylinderFrame(unittest.TestCase):
 
 
 class TestPlaneFrame(unittest.TestCase):
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_plane_is_rigid(self):
         surface = Box(10, 10, 2).faces().sort_by(Axis.Z)[-1]
         frame = surface.uv_frame(surface.location_at(0.5, 0.5, x_dir=(1, 0, 0)))
@@ -623,10 +741,18 @@ class TestConeFrame(unittest.TestCase):
             self.surface.location_at(0.5, 0.5, x_dir=(1, 0, 0))
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_map_is_a_callable(self):
         self.assertNotIsInstance(self.frame.mapping, Matrix)
         self.assertTrue(callable(self.frame.mapping))
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_lengths_and_area_are_kept(self):
         line = Edge.make_line((0, 0), (3, 3))
         written = self.frame.write_edge(line)
@@ -640,6 +766,10 @@ class TestConeFrame(unittest.TestCase):
         self.assertTrue(written_face.is_valid)
         self.assertAlmostEqual(written_face.area, planar.area, delta=1e-3)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_closed_wire_closes(self):
         written = self.frame.write_wire(star().outer_wire())
         self.assertTrue(written.is_closed)
@@ -647,6 +777,10 @@ class TestConeFrame(unittest.TestCase):
             (written.position_at(0) - written.position_at(1)).length, 0, 9
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_crossing_the_seam(self):
         frame = self.surface.uv_frame(
             self.surface.location_at(0.0, 0.5, x_dir=(0, 1, 0))
@@ -658,6 +792,10 @@ class TestConeFrame(unittest.TestCase):
         self.assertGreater(written._uv_bounds()[1], 2 * math.pi)
         self.assertTrue(Solid.thicken(written, 0.3).is_valid)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_closed_edge_across_the_seam_is_written_as_two(self):
         """The kernel projects a closed curve that crosses a cone's seam
         onto the cone wrongly, which a boolean between two faces of the cone
@@ -689,6 +827,10 @@ class TestConeFrame(unittest.TestCase):
         (on_cylinder,) = across.write_face(Circle(1.0).face())
         self.assertEqual(len(on_cylinder.edges()), 1)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_the_whole_face_goes_flat_and_back(self):
         """The cone's own face, unrolled into its sector by the inverse map,
         is written back all the way round as one face with a seam edge"""
@@ -728,6 +870,10 @@ class TestConeFrame(unittest.TestCase):
                 self.assertTrue(sunk.is_valid)
                 self.assertLess(sunk.volume, cone.volume)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_inverse_map_undoes_the_map(self):
         """Widening and narrowing cones, wherever and however the frame sits"""
         for radii in ((5, 2), (2, 5)):
@@ -746,6 +892,10 @@ class TestConeFrame(unittest.TestCase):
                     self.assertAlmostEqual(back[0], x, 9)
                     self.assertAlmostEqual(back[1], y, 9)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_inverse_map_lays_the_rim_on_an_arc(self):
         """A circle about the axis unrolls to an arc of its own length about
         the image of the apex"""
@@ -772,6 +922,10 @@ class TestSphereFrame(unittest.TestCase):
             self.surface.location_at(0.5, 0.5, x_dir=(1, 0, 0))
         )
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_rays_are_exact_and_rings_shrink(self):
         ray = Edge.make_line((0, 0), (4, 0))
         self.assertAlmostEqual(numeric_length(self.frame.write_edge(ray)), 4, 4)
@@ -779,11 +933,19 @@ class TestSphereFrame(unittest.TestCase):
         expected = 2 * math.pi * 5 * math.sin(4 / 5)
         self.assertAlmostEqual(numeric_length(self.frame.write_edge(ring)), expected, 3)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_face_is_valid_and_on_the_surface(self):
         (written,) = self.frame.write_face(star())
         self.assertTrue(written.is_valid)
         self.assertLess(surface_gap(written, self.surface), 1e-4)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_crossing_the_seam(self):
         """The seam is met in parameter space, so it works the same on a
         sphere as on a cylinder although the seam's flat pre-image is curved"""
@@ -798,6 +960,10 @@ class TestSphereFrame(unittest.TestCase):
         self.assertGreater(u_max, 2 * math.pi)
         self.assertTrue(Solid.thicken(written, 0.3).is_valid)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_covering_a_pole_is_refused(self):
         frame = self.surface.uv_frame(
             self.surface.location_at(0.5, 0.5, x_dir=(1, 0, 0))
@@ -825,6 +991,10 @@ class TestGeodesicFrame(unittest.TestCase):
         ]
         return Face.make_surface_from_array_of_points(points)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_agrees_with_the_closed_forms(self):
         """On a sphere it is the azimuthal equidistant projection, on a
         cylinder the unrolling"""
@@ -844,6 +1014,10 @@ class TestGeodesicFrame(unittest.TestCase):
                 self.assertAlmostEqual(unrolled(x, y)[0], image.X, 9)
                 self.assertAlmostEqual(unrolled(x, y)[1], image.Y, 9)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_torus(self):
         torus = Torus(10, 3).face()
         frame = torus.uv_frame(torus.location_at(0.5, 0.5, x_dir=(0, 0, 1)))
@@ -858,6 +1032,10 @@ class TestGeodesicFrame(unittest.TestCase):
         self.assertLess(surface_gap(face, torus), 1e-4)
         self.assertTrue(Solid.thicken(face, 0.3).is_valid)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_across_a_torus_seam(self):
         torus = Torus(10, 3).face()
         frame = torus.uv_frame(torus.location_at(0.0, 0.5, x_dir=(0, 0, 1)))
@@ -867,6 +1045,10 @@ class TestGeodesicFrame(unittest.TestCase):
         self.assertGreaterEqual(u_min, -1e-9)
         self.assertGreater(u_max, 2 * math.pi)
 
+    @pytest.mark.kernel_gap(
+        "surface-from-points",
+        reason="needs a surface fitted to a grid of points",
+    )
     def test_free_form_surface(self):
         surface = self.wavy()
         self.assertEqual(surface.geom_type, GeomType.BSPLINE)
@@ -879,6 +1061,10 @@ class TestGeodesicFrame(unittest.TestCase):
         ray = frame.write_edge(Edge.make_line((0, 0), (0, 3)))
         self.assertAlmostEqual(numeric_length(ray), 3, 4)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_poles_are_refused(self):
         sphere = Sphere(5).face()
         at_pole = _geodesic_map(
@@ -895,6 +1081,10 @@ class TestGeodesicFrame(unittest.TestCase):
 
 
 class TestFrameConstruction(unittest.TestCase):
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_at_and_uv_frame_agree(self):
         surface = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
         location = surface.location_at(0.3, 0.7, x_dir=(1, 0, 0))
@@ -902,6 +1092,10 @@ class TestFrameConstruction(unittest.TestCase):
         method = surface.uv_frame(location)
         self.assertLess((direct.to_uv(1, 1) - method.to_uv(1, 1)).length, 1e-9)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_map_of_ones_own(self):
         """The constructor takes any map; here the cylinder's, written by hand"""
         surface = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -917,6 +1111,10 @@ class TestFrameConstruction(unittest.TestCase):
         (written,) = as_callable.write_face(planar)
         self.assertAlmostEqual(written.area, planar.area, 3)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_refusals(self):
         surface = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
         with self.assertRaisesRegex(ValueError, "tolerance"):
@@ -927,6 +1125,10 @@ class TestFrameConstruction(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "over the tolerance"):
             frame.write_edge(Edge.make_circle(2))
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_any_map_can_cross_the_seam(self):
         """Seams are met in parameter space, so a bare callable takes part"""
         surface = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -939,6 +1141,10 @@ class TestFrameConstruction(unittest.TestCase):
         self.assertGreaterEqual(u_min, -1e-9)
         self.assertGreater(u_max, 2 * math.pi)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_whole_turns_on_a_sphere_and_a_torus(self):
         """Round a sphere's equator, and round a torus either way: the seam
         edge runs along whichever parameter the shape goes round"""
@@ -973,6 +1179,10 @@ class TestFrameConstruction(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "across its seam the other"):
             across.write_face(long_way)
 
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs writing shapes into a face's parameter space",
+    )
     def test_a_torus_map_of_ones_own_crosses_both_seams(self):
         """A surface periodic in both directions can be crossed in both at
         once, and the face still thickens

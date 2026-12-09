@@ -79,8 +79,6 @@ license:
     limitations under the License.
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
 import ctypes
 import math
 import os
@@ -92,32 +90,15 @@ from os import PathLike, fsdecode
 from typing import Literal
 from uuid import UUID
 
-import OCP.TopAbs as ta
+import numpy as np
 from lib3mf import Lib3MF
-from OCP.BRep import BRep_Tool
-from OCP.BRepBuilderAPI import (
-    BRepBuilderAPI_Copy,
-    BRepBuilderAPI_MakeFace,
-    BRepBuilderAPI_MakePolygon,
-    BRepBuilderAPI_MakeSolid,
-    BRepBuilderAPI_Sewing,
-)
-from OCP.BRepGProp import BRepGProp
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.gp import gp_Pnt
-from OCP.GProp import GProp_GProps
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shell
 
+from build123d._meshing import triangle_body, mesh_bodies, relative_tolerance
 from build123d.build_enums import MeshType, Unit
 from build123d.geometry import TOLERANCE, Color, Location
+from build123d.topology import _kernel as kernel
 from build123d.topology.composite import Compound
-from build123d.topology._occt import downcast
-from build123d.topology.shape_core import Shape
-from build123d.topology.three_d import Solid
-from build123d.topology.two_d import Shell
+from build123d.topology.shape_core import Shape, _matrix_of
 
 
 class Mesher:
@@ -270,47 +251,33 @@ class Mesher:
 
     @staticmethod
     def _mesh_shape(
-        ocp_mesh: Shape,
+        shape: Shape,
         linear_deflection: float,
         angular_deflection: float,
     ):
-        """Mesh the shape into vertices and triangles"""
-        loc = TopLoc_Location()  # Face locations
-        BRepMesh_IncrementalMesh(
-            theShape=ocp_mesh.wrapped,
-            theLinDeflection=linear_deflection,
-            isRelative=True,
-            theAngDeflection=angular_deflection,
-            isInParallel=True,
-        )
+        """Mesh the shape into vertices and triangles
 
-        ocp_mesh_vertices = []
-        triangles = []
-        offset = 0
-        skipped = 0  # faces the mesher produced no triangulation for
-        for facet in ocp_mesh.faces():
-            # Triangulate the face
-            poly_triangulation = BRep_Tool.Triangulation_s(facet.wrapped, loc)
-            if poly_triangulation is None:
-                skipped += 1
-                continue
-            trsf = loc.Transformation()
-            # Store the vertices in the triangulated face
-            node_count = poly_triangulation.NbNodes()
-            for i in range(1, node_count + 1):
-                gp_pnt = poly_triangulation.Node(i).Transformed(trsf)
-                pnt = (gp_pnt.X(), gp_pnt.Y(), gp_pnt.Z())
-                ocp_mesh_vertices.append(pnt)
+        The deflection is relative to the size of each solid or face, as
+        OpenCASCADE's relative deflection is.
 
-            # Store the triangles from the triangulated faces
-            if not facet:
-                continue
-            facet_reversed = facet.wrapped.Orientation() == ta.TopAbs_REVERSED
-            order = [1, 3, 2] if facet_reversed else [1, 2, 3]
-            for tri in poly_triangulation.Triangles():
-                triangles.append([tri.Value(i) + offset - 1 for i in order])
-            offset += node_count
-        return ocp_mesh_vertices, triangles, skipped
+        Returns:
+            vertices, triangles (anticlockwise seen from outside) and the
+            number of faces left without triangles
+        """
+        bodies = kernel.bodies(shape.wrapped, "meshing")
+        vertices: list[tuple[float, float, float]] = []
+        triangles: list[list[int]] = []
+        skipped = 0
+        for body in bodies:
+            mesh = mesh_bodies(
+                [body], relative_tolerance(body, linear_deflection), angular_deflection
+            )[0]
+            meshed = set(np.unique(mesh.triangle_faces).tolist())
+            skipped += sum(1 for face in body.faces() if face.index not in meshed)
+            offset = len(vertices)
+            vertices.extend(tuple(p) for p in mesh.positions.tolist())
+            triangles.extend((mesh.triangles.astype(np.int64) + offset).tolist())
+        return vertices, triangles, skipped
 
     @staticmethod
     def _create_3mf_mesh(
@@ -426,10 +393,14 @@ class Mesher:
             # Create a 3MF mesh object
             mesh_3mf: Lib3MF.MeshObject = self.model.AddMeshObject()
 
-            # Mesh a placed copy of the shape
-            copied = BRepBuilderAPI_Copy(b3d_shape.wrapped).Shape()
+            # Mesh the shape where the placement puts it
+            placed = b3d_shape
+            if placement != Location():
+                placed = Shape.cast(
+                    kernel.moved(b3d_shape.wrapped, _matrix_of(placement))
+                )
             ocp_mesh_vertices, triangles, skipped = Mesher._mesh_shape(
-                Shape.cast(copied.Moved(placement.wrapped)),
+                placed,
                 linear_deflection,
                 angular_deflection,
             )
@@ -488,56 +459,23 @@ class Mesher:
             components.AddComponent(mesh_3mf, self.wrapper.GetIdentityTransform())
 
     def _get_shape(self, mesh_3mf: Lib3MF.MeshObject) -> Shape:
-        """Build build123d object from lib3mf mesh"""
-        # Extract all the vertices
-        gp_pnts = [gp_Pnt(*p.Coordinates[0:3]) for p in mesh_3mf.GetVertices()]
+        """Build build123d object from lib3mf mesh
 
-        # Extract all the triangle and create a Shell from generated Faces
-        shell_builder = BRepBuilderAPI_Sewing()
-        for i in range(mesh_3mf.GetTriangleCount()):
-            # Extract the vertex indices for this triangle
-            tri_indices = mesh_3mf.GetTriangle(i).Indices[0:3]
-            # Convert to a list of gp_Pnt
-            ocp_vertices = [gp_pnts[tri_indices[i]] for i in range(3)]
-            # Create the triangular face using the polygon
-            polygon_builder = BRepBuilderAPI_MakePolygon(
-                ocp_vertices[0], ocp_vertices[1], ocp_vertices[2], Close=True
-            )
-            face_builder = BRepBuilderAPI_MakeFace(polygon_builder.Wire())
-            facet = face_builder.Face()
-            facet_properties = GProp_GProps()
-            BRepGProp.SurfaceProperties_s(facet, facet_properties)
-            if facet_properties.Mass() != 0:  # Area==0 is an invalid facet
-                shell_builder.Add(facet)
-
-        # Create the Shell(s) - if the object has voids there will be multiple
-        shell_builder.Perform()
-        occ_sewed_shape = downcast(shell_builder.SewedShape())
-
-        if isinstance(occ_sewed_shape, TopoDS_Compound):
-            bd_shells = []
-            explorer = TopExp_Explorer(occ_sewed_shape, TopAbs_ShapeEnum.TopAbs_SHELL)
-            while explorer.More():
-                # occ_shells.append(downcast(explorer.Current()))
-                bd_shells.append(Shell(TopoDS.Shell(explorer.Current())))
-                explorer.Next()
-        else:
-            assert isinstance(occ_sewed_shape, TopoDS_Shell)
-            bd_shells = [Shell(occ_sewed_shape)]
-
-        outer_shell = max(bd_shells, key=lambda s: math.prod(s.bounding_box().size))
-        inner_shells = [s for s in bd_shells if s is not outer_shell]
-
-        # The the shell isn't water tight just return it else create a solid
-        if not outer_shell.is_manifold:
-            return outer_shell
-
-        solid_builder = BRepBuilderAPI_MakeSolid(outer_shell.wrapped)
-        for inner_shell in inner_shells:
-            solid_builder.Add(inner_shell.wrapped)
-        shape_obj = Solid(solid_builder.Solid())
-
-        return shape_obj
+        Each triangle becomes a flat Face; they are sewn into a Solid where
+        the mesh is closed, else into a Shell.
+        """
+        positions = np.array(
+            [p.Coordinates[0:3] for p in mesh_3mf.GetVertices()], dtype=np.float64
+        )
+        triangles = np.array(
+            [
+                mesh_3mf.GetTriangle(i).Indices[0:3]
+                for i in range(mesh_3mf.GetTriangleCount())
+            ],
+            dtype=np.int64,
+        ).reshape(-1, 3)
+        body, _kind = triangle_body(positions, triangles)
+        return Shape.cast(body)
 
     def read(self, file_name: PathLike | str | bytes) -> list[Shape]:
         """read
@@ -559,7 +497,7 @@ class Mesher:
         reader.ReadFromFile(file_name)
         self.unit = Mesher._map_3mf_to_b3d_unit[self.model.GetUnit()]
 
-        # Extract 3MF meshes and translate to OCP meshes
+        # Extract 3MF meshes and translate them to shapes
         mesh_iterator: Lib3MF.MeshObjectIterator = self.model.GetMeshObjects()
         for _i in range(mesh_iterator.Count()):
             mesh_iterator.MoveNext()

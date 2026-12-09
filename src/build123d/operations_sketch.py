@@ -37,6 +37,8 @@ from build123d.build_common import flatten_sequence, validate_inputs
 from build123d.build_enums import Mode, Transition
 from build123d.build_sketch import BuildSketch
 from build123d.geometry import Plane, Vector, VectorLike
+from build123d.topology import _sheets
+from build123d.topology._kernel import KernelError, sc
 from build123d.topology import (
     Compound,
     Curve,
@@ -324,6 +326,10 @@ def trace(
 
     new_faces: list[Face] = []
     for to_trace in trace_wires:
+        traced = _traced(to_trace, line_width)
+        if traced is not None:
+            new_faces.append(traced)
+            continue
         trace_pen = to_trace.perpendicular_line(line_width, 0)
         new_faces.extend(
             Shell.sweep(trace_pen, to_trace, transition=Transition.RIGHT).faces()
@@ -340,3 +346,45 @@ def trace(
         else Sketch(combined_faces.wrapped)
     )
     return result
+
+
+def _traced(path: Wire, width: float) -> Face | None:
+    """The band ``width`` wide centred on a planar wire, with mitred corners
+    and square ends: what sweeping a line across the wire along it covers.
+    None for a wire that is not planar."""
+    plane = path.common_plane()
+    if plane is None:
+        return None
+    # the plane fixes the normal up to its sign: the wire's own location,
+    # from the plane it was drawn on, settles it
+    up = plane.z_dir
+    if up.dot(path.location.z_axis.direction) < 0:
+        up = -up
+    normal = tuple(up)
+    wire = _sheets.binding_wire(path.wrapped)
+    half = width / 2
+    try:
+        if path.is_closed:
+            outer = wire.offset_2d(half, "outside", "intersection", normal=normal)
+            inner = wire.offset_2d(half, "inside", "intersection", normal=normal)
+            if len(outer) != 1:
+                return None
+            ring = Face(_sheets.planar_face(outer[0], inner[:1]))
+            return -ring if ring.normal_at().dot(up) < 0 else ring
+        left = wire.offset_2d(half, "left", "intersection", normal=normal)
+        right = wire.offset_2d(half, "right", "intersection", normal=normal)
+    except KernelError:
+        return None
+    if len(left) != 1 or len(right) != 1:
+        return None
+    left_curves, right_curves = list(left[0].curves), list(right[0].curves)
+    loop = (
+        left_curves
+        + [sc.Curve.line(left_curves[-1].end_point, right_curves[-1].end_point)]
+        + [c.reversed() for c in reversed(right_curves)]
+        + [sc.Curve.line(right_curves[0].start_point, left_curves[0].start_point)]
+    )
+    face = Face(_sheets.planar_face(sc.Wire(loop, sequence=True)))
+    if face.normal_at().dot(up) < 0:
+        face = -face
+    return face

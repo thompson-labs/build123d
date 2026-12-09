@@ -108,6 +108,7 @@ from build123d.geometry import (
 from build123d.pack_utils import _pack2d
 
 from . import _kernel as kernel
+from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -1416,7 +1417,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             return self
         # The kernel's booleans and blends merge faces on one surface as they
-        # go, so their results are clean already
+        # go, so their results are clean already; faces made apart (a mesh's
+        # facets, say) are merged here
+        self.wrapped = _merged_faces(self.wrapped)
         return self
 
     def closest_points(self, other: Shape | VectorLike) -> tuple[Vector, Vector]:
@@ -2298,7 +2301,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self._dim == 1:
             # edges and wires are cut where they cross the plane
             return self._split_by_plane(tools[0], keep)  # type: ignore[attr-defined]
-        if self._dim != 3:
+        if self._dim not in (2, 3):
             raise gap("split", f"splitting a {type(self).__name__}")
         plane = tools[0]
         # half spaces big enough to hold the shape wherever the plane is
@@ -2334,6 +2337,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         tops = side(top_tool) if keep != Keep.BOTTOM else []
         bottoms = side(bottom_tool) if keep != Keep.TOP else []
+        split_side = getattr(self, "_split_side", None)
+        if split_side is not None:  # a shell's pieces are sewn back into shells
+            tops, bottoms = split_side(tops), split_side(bottoms)
         if keep == Keep.ALL:
             return ShapeList(self._pieces(tops + bottoms, None))
         top = self._one_or_list(self._pieces(tops, None))
@@ -2395,7 +2401,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
     ]:
         """Triangulated approximation with per-vertex normals and UV coordinates.
 
-        Extracts UV coordinates from OpenCASCADE's surface parameterization for
+        Extracts UV coordinates from the kernel's surface parameterization for
         each face, normalizes them to [0, 1], and optionally packs all faces
         into a single UV atlas so textures can span the entire model.
 
@@ -2424,7 +2430,112 @@ class Shape(NodeMixin, Generic[TOPODS]):
             - normals: list of Vector per-vertex normals
             - uvs: list of (u, v) texture coordinates per vertex
         """
-        raise gap("uv-tessellation", "a mesh with surface parameters")
+        if self.is_empty:
+            raise ValueError("Cannot tessellate an empty shape")
+        # deferred: the mesh helpers import the topology package
+        # pylint: disable=import-outside-toplevel
+        from build123d._meshing import mesh_bodies, relative_tolerance
+
+        all_vertices: list[Vector] = []
+        all_triangles: list[tuple[int, int, int]] = []
+        all_normals: list[Vector] = []
+        all_uvs: list[tuple[float, float]] = []
+
+        # Per-face UV data for atlas packing
+        face_uv_ranges: list[dict] = []
+        offset = 0
+
+        for body in kernel.bodies(self.wrapped, "tessellate"):
+            mesh = mesh_bodies(
+                [body],
+                relative_tolerance(body, tolerance),
+                angular_tolerance,
+                uvs=True,
+            )[0]
+            faces = {face.index: face for face in body.faces()}
+            for face_index, first, count in mesh.face_ranges():
+                face = faces[face_index]
+                is_reversed = not face.is_forward
+                stop = first + count
+                all_vertices.extend(Vector(*p) for p in mesh.positions[first:stop])
+                assert mesh.normals is not None
+                all_normals.extend(Vector(*n) for n in mesh.normals[first:stop])
+
+                if mesh.uvs is not None:
+                    uv_raw = mesh.uvs[first:stop]
+                    uv_min = uv_raw.min(axis=0)
+                    uv_max = uv_raw.max(axis=0)
+                    uv_range = uv_max - uv_min
+                    uv_range[uv_range < TOLERANCE] = 1.0
+
+                    # Arc-lengths of the isoparametric curves through the
+                    # middle of the face give its physical aspect ratio
+                    arc_w, arc_h = _iso_lengths(face, uv_min, uv_max)
+                    if arc_w < TOLERANCE:
+                        arc_w = 1.0
+                    if arc_h < TOLERANCE:
+                        arc_h = 1.0
+
+                    # Normalize UVs to [0, 1] per face
+                    uv_norm = (uv_raw - uv_min) / uv_range
+                    if is_reversed:
+                        uv_norm[:, 0] = 1.0 - uv_norm[:, 0]
+                    face_uv_ranges.append(
+                        {"start": len(all_uvs), "count": count, "w": arc_w, "h": arc_h}
+                    )
+                    all_uvs.extend((float(u), float(v)) for u, v in uv_norm)
+                else:
+                    face_uv_ranges.append(
+                        {"start": len(all_uvs), "count": count, "w": 1.0, "h": 1.0}
+                    )
+                    all_uvs.extend((0.0, 0.0) for _ in range(count))
+
+                # Triangles, anticlockwise seen from outside
+                in_face = mesh.triangles[mesh.triangle_faces == face_index]
+                all_triangles.extend(
+                    (int(a) - first + offset, int(b) - first + offset, int(c) - first + offset)
+                    for a, b, c in in_face
+                )
+                offset += count
+
+        # Atlas packing: scale per-face UVs to world-space proportions and pack
+        # them into a single [0, 1] texture atlas.
+        if atlas_packing and face_uv_ranges:
+            # Each face occupies a rectangle sized by its physical arc-lengths so
+            # islands keep their real-world aspect ratios in the atlas.
+            positions = _pack2d(
+                face_uv_ranges,
+                width_fn=lambda r: tcast(dict, r)["w"],
+                length_fn=lambda r: tcast(dict, r)["h"],
+            )
+
+            # Normalize the overall packed extent into [0, 1].
+            pack_w = max(x + r["w"] for (x, _), r in zip(positions, face_uv_ranges))
+            pack_h = max(y + r["h"] for (_, y), r in zip(positions, face_uv_ranges))
+            scale = max(pack_w, pack_h)
+            if scale < TOLERANCE:
+                scale = 1.0
+            inv_scale = 1.0 / scale
+
+            for (px, py), info in zip(positions, face_uv_ranges):
+                start = info["start"]
+                count = info["count"]
+                # Island origin and size in normalized atlas space, inset on
+                # every side by the requested gutter (clamped so it never
+                # exceeds half the island).
+                bw = info["w"] * inv_scale
+                bh = info["h"] * inv_scale
+                gutter_u = min(atlas_gutter, bw * 0.5)
+                gutter_v = min(atlas_gutter, bh * 0.5)
+                bx = px * inv_scale + gutter_u
+                by = py * inv_scale + gutter_v
+                bw -= 2.0 * gutter_u
+                bh -= 2.0 * gutter_v
+                for j in range(start, start + count):
+                    u, v = all_uvs[j]
+                    all_uvs[j] = (u * bw + bx, v * bh + by)
+
+        return all_vertices, all_triangles, all_normals, all_uvs
 
     def to_splines(
         self, degree: int = 3, tolerance: float = 1e-3, nurbs: bool = False
@@ -4140,6 +4251,24 @@ def _transformed_direction(transformation: Matrix, direction: VectorLike) -> Vec
     return Vector(*turned).normalized()
 
 
+def _iso_lengths(
+    face: Any, uv_min: Any, uv_max: Any, samples: int = 32
+) -> tuple[float, float]:
+    """The lengths of a face's isoparametric curves through the middle of its
+    parameter range: along u, then along v"""
+    (u_min, v_min), (u_max, v_max) = uv_min, uv_max
+    u_mid, v_mid = (u_min + u_max) * 0.5, (v_min + v_max) * 0.5
+
+    def length(points: list) -> float:
+        array = np.asarray(points)
+        return float(np.linalg.norm(np.diff(array, axis=0), axis=1).sum())
+
+    steps = np.linspace(0.0, 1.0, samples + 1)
+    along_u = [face.point_at(u_min + t * (u_max - u_min), v_mid) for t in steps]
+    along_v = [face.point_at(u_mid, v_min + t * (v_max - v_min)) for t in steps]
+    return length(along_u), length(along_v)
+
+
 def _kernel_call(function: Callable, *args: Any) -> Any:
     """Call the kernel"""
     return function(*args)
@@ -4525,6 +4654,14 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
         return _curve_solid_boolean(tools, args, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
+    found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
+    # planar faces keep the parameterisation of the face they came from
+    return _sheets.like_first(found, arg_bodies + tool_bodies)
+
+
+def _kernel_boolean_of(
+    arg_bodies: list[Any], tool_bodies: list[Any], operation: str
+) -> list[Any]:
     if operation == "fuse":
         everything = arg_bodies + tool_bodies
         if len(everything) == 1:
@@ -4540,7 +4677,11 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
             return []
         first = arg_bodies[0] if len(arg_bodies) == 1 else sc.fuse(*arg_bodies)
         second = tool_bodies[0] if len(tool_bodies) == 1 else sc.fuse(*tool_bodies)
-        return kernel.result_values(sc.intersect(first, second))
+        found = kernel.result_values(sc.intersect(first, second))
+        if not found:
+            # a sheet on a solid's face in its plane
+            found = _sheets.common_on_boundary(first, second)
+        return found
     raise ValueError(f"Unknown boolean operation {operation}")
 
 
@@ -4883,3 +5024,22 @@ class _TopologyHooks(TopologyHooks):
 
 
 set_topology_hooks(_TopologyHooks())
+
+
+def _merged_faces(value: Any) -> Any:
+    """A value with the faces of each of its bodies that lie on one surface
+    merged across the edges between them"""
+    if isinstance(value, kernel.Group):
+        items = tuple(_merged_faces(item) for item in value.items)
+        if all(a is b for a, b in zip(items, value.items)):
+            return value
+        return kernel.Group(items, value.placement)
+    if isinstance(value, Body) and value.kind in ("solid", "sheet"):
+        if len(value.faces()) >= 2:
+            try:
+                value = sc.merge_faces(value)
+            except kernel.KernelError:
+                pass
+        # a planar face's edges on one line or circle are made one
+        return _sheets.tidied_sheet(value)
+    return value
