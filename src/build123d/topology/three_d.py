@@ -231,7 +231,9 @@ class Mixin3D(Shape[TOPODS]):
             if not isinstance(view, kernel.EdgeView) or not any(
                 view.body is body for body in own
             ):
-                raise ValueError(f"Some edges given to {operation} are not part of this shape")
+                raise ValueError(
+                    f"Some edges given to {operation} are not part of this shape"
+                )
             if len(set(view.faces())) < 2 or _is_smooth(view):
                 # a seam, where a face meets itself, and an edge where two
                 # faces meet tangentially have no crease to blend
@@ -418,7 +420,9 @@ class Mixin3D(Shape[TOPODS]):
         for face in openings:
             view = face.wrapped
             if not isinstance(view, kernel.FaceView) or view.body is not body:
-                raise ValueError(f"Some faces given to {operation} are not part of this shape")
+                raise ValueError(
+                    f"Some faces given to {operation} are not part of this shape"
+                )
             views.append(view)
         if kind == Kind.ARC and _has_edges_rounded_by_arcs(body, views, thickness):
             raise gap(
@@ -938,7 +942,6 @@ class Solid(Mixin3D[Body]):
             # Solid + Edge: find where edge endpoints touch solid boundary
             # Pre-calculate bounding boxes (optimal=False for speed, used for filtering)
             self_faces = [(f, f.bounding_box(optimal=False)) for f in self.faces()]
-
 
             for ov in other.vertices():
                 for sf, _ in self_faces:
@@ -1566,9 +1569,7 @@ class Solid(Mixin3D[Body]):
         for face in faces:
             view = face.wrapped
             if not isinstance(view, kernel.FaceView) or view.body is not body:
-                raise DraftAngleError(
-                    "Draft could not be added to a face.", face=face
-                )
+                raise DraftAngleError("Draft could not be added to a face.", face=face)
             indices.append(view.index)
         direction = tuple(neutral_plane.z_dir)
         try:

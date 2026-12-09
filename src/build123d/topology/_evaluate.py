@@ -104,9 +104,7 @@ def segments(value: Any) -> list[tuple[Any, bool]]:
     edges = list(value)
     if len(edges) == 1:
         return [(edges[0], True)]
-    ends = [
-        (edge_point(e, e.interval[0]), edge_point(e, e.interval[1])) for e in edges
-    ]
+    ends = [(edge_point(e, e.interval[0]), edge_point(e, e.interval[1])) for e in edges]
 
     def near(a: np.ndarray, b: np.ndarray) -> bool:
         return float(np.linalg.norm(a - b)) <= JOIN_TOLERANCE * max(

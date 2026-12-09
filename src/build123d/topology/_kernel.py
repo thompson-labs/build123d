@@ -199,9 +199,7 @@ class Point:
 
     __slots__ = ("base", "placement", "xyz", "__weakref__")
 
-    def __init__(
-        self, x: float, y: float, z: float, placement: Matrix4 | None = None
-    ):
+    def __init__(self, x: float, y: float, z: float, placement: Matrix4 | None = None):
         self.base = (float(x), float(y), float(z))
         self.placement = None if is_identity(placement) else placement
         self.xyz = (
@@ -784,7 +782,9 @@ def _record_of_shells(
             if use["face"] in face_map
         ]
         edges.append(edge)
-    vertices = [record["vertices"][old] for old in sorted(vertex_map, key=vertex_map.get)]
+    vertices = [
+        record["vertices"][old] for old in sorted(vertex_map, key=vertex_map.get)
+    ]
     shell_map = {s: i for i, s in enumerate(own_shells)}
     new_shells = []
     for s in own_shells:
