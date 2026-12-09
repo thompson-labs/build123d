@@ -109,7 +109,7 @@ from build123d.pack_utils import _pack2d
 from . import _kernel as kernel
 from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
-from .history import ShapeHistory, recorded_boolean, recorded_operation
+from .history import ShapeHistory, merged_faces, recorded_boolean, recorded_operation
 
 if TYPE_CHECKING:  # pragma: no cover
     from build123d.build_part import BuildPart  # pylint: disable=R0801
@@ -1447,7 +1447,17 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             return self
         # The kernel's booleans and blends merge faces on one surface as they
-        # go, so their results are clean already
+        # go; what other builders leave (an extrusion of collinear edges) is
+        # merged here
+        records: list[ShapeHistory] = []
+        value = _cleaned(self.wrapped, records)
+        if value is self.wrapped:
+            return self
+        record = self._history_here()
+        self.wrapped = value
+        for unified in records:
+            record = unified if record is None else record.merge(unified)
+        self._made_by(record)
         return self
 
     def closest_points(self, other: Shape | VectorLike) -> tuple[Vector, Vector]:
@@ -4540,6 +4550,24 @@ def _boolean(
         raise
     except kernel.KernelError as err:
         raise ValueError(f"The {operation} of these shapes failed: {err}") from err
+
+
+def _cleaned(value: Any, records: list) -> Any:
+    """A value with the faces of its solids that lie on one surface merged,
+    or the value itself when nothing merges; the records of the merges are
+    appended to ``records``"""
+    if isinstance(value, Body):
+        found = merged_faces(value)
+        if found is None:
+            return value
+        records.append(found[1])
+        return found[0]
+    if isinstance(value, Group) and value.placement is None:
+        items = [_cleaned(item, records) for item in value.items]
+        if all(a is b for a, b in zip(items, value.items)):
+            return value
+        return Group(items)
+    return value
 
 
 def _held_bodies(value: Any) -> list[Body]:

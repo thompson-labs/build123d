@@ -33,8 +33,6 @@ from collections.abc import Iterable
 from math import radians, tan
 from typing import TypeAlias, cast
 
-from OCP.Standard import Standard_ConstructionError, Standard_Failure
-from OCP.StdFail import StdFail_NotDone
 from typing_extensions import deprecated
 
 from build123d.build_common import (
@@ -60,6 +58,7 @@ from build123d.objects_curve import BaseLineObject
 from build123d.objects_part import BasePartObject
 from build123d.objects_sketch import BaseSketchObject
 from build123d.topology.silhouette import curve_shadow, face_shadow
+from build123d.topology._kernel import KernelError, KernelGapError
 from build123d.topology import (
     Compound,
     ShapeHistory,
@@ -830,12 +829,10 @@ def offset(
                     )
                 else:
                     inner_wires.append(offset_wire)
-            except (
-                RuntimeError,
-                Standard_Failure,
-                Standard_ConstructionError,
-                StdFail_NotDone,
-            ):
+            except KernelGapError:
+                raise
+            except (RuntimeError, ValueError, KernelError):
+                # the hole closes up at this offset
                 pass
 
         # inner wires may go beyond the outer wire so subtract faces

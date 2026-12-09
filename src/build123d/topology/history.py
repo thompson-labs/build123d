@@ -625,3 +625,58 @@ def recorded_boolean(
         found, history = recorded_operation("intersect", first, [second], True)
         return found, ShapeHistory([fused] if fused else []).merge(history)
     raise ValueError(f"Unknown boolean operation {operation}")
+
+
+def _probe(sub: Any) -> tuple[Any, ...]:
+    """A point inside a face, or the ends and middle of an edge"""
+    if isinstance(sub, sc.Face):
+        (u0, u1), (v0, v1) = sub.uv_bounds()
+        return (sub.closest_point(sub.point_at((u0 + u1) / 2, (v0 + v1) / 2))[0],)
+    start, end = sub.interval
+    return tuple(sub.point_at(t) for t in (start, (start + end) / 2, end))
+
+
+def _lies_on(points: tuple[Any, ...], sub: Any, tolerance: float) -> bool:
+    try:
+        return all(sub.closest_point(p)[-1] < tolerance for p in points)
+    except kernel.KernelError:
+        return False
+
+
+def merged_faces(body: Body, tolerance: float = 1e-6) -> tuple[Body, ShapeHistory] | None:
+    """A solid with the faces that lie on one surface merged, as the kernel's
+    ``merge_faces`` gives it, and the record of what became of its faces and
+    edges, read from the geometry: each face or edge of the result comes from
+    those of ``body`` that lie on it. None when nothing merges."""
+    if body.kind != "solid":
+        return None
+    result = sc.merge_faces(body)
+    old_faces, old_edges = body.faces(), body.edges()
+    if len(result.faces()) == len(old_faces) and len(result.edges()) == len(old_edges):
+        return None
+    step: Step = {_key(result): [(body, MODIFIED)]}
+    for kind, olds in (("faces", old_faces), ("edges", old_edges)):
+        probes = [(old, _probe(old)) for old in olds]
+        for new in getattr(result, kind)():
+            sources = [old for old, points in probes if _lies_on(points, new, tolerance)]
+            if kind == "faces":
+                sources = [
+                    old
+                    for old in sources
+                    if np.dot(
+                        new.normal_at_point(_probe(old)[0]) or (0, 0, 0),
+                        old.normal_at_point(_probe(old)[0]) or (0, 0, 0),
+                    )
+                    > 0.5
+                ]
+                same = len(sources) == 1 and abs(
+                    sources[0].area() - new.area()
+                ) <= tolerance * max(1.0, new.area())
+            else:
+                same = len(sources) == 1 and abs(
+                    sources[0].length() - new.length()
+                ) <= tolerance * max(1.0, new.length())
+            how = KEPT if same else MODIFIED
+            step[_key(new)] = [(old, how) for old in sources]
+    return result, ShapeHistory([step])
+

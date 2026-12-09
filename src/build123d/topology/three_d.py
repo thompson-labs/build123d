@@ -227,10 +227,15 @@ class Mixin3D(Shape[TOPODS]):
         edge_list: Iterable[Edge],
         size: float,
         records: list | None = None,
+        size2: float | None = None,
+        face: Face | None = None,
     ) -> list[Body]:
         """The bodies of self with ``edge_list`` filleted or chamfered by the
         kernel, each edge on the body it belongs to; the record of what it did
-        is appended to ``records`` if given"""
+        is appended to ``records`` if given
+
+        A chamfer with ``size2`` is ``size`` back along ``face`` (or the first
+        face of each edge) and ``size2`` along the other face."""
         edges = list(edge_list)
         own = kernel.bodies(self.wrapped, operation)
         by_body: dict[int, list] = {}
@@ -254,15 +259,37 @@ class Mixin3D(Shape[TOPODS]):
             if id(body) not in by_body:
                 blended.append(body)
                 continue
-            result, record = sc.blend(
-                body, by_body[id(body)], size, kind=kind, history=True
-            )
+            edges_here = by_body[id(body)]
+            if size2 is None:
+                function, arguments = sc.blend, (body, edges_here, size)
+                options: dict = {"kind": kind}
+            else:
+                sides = []
+                for view in edges_here:
+                    side = view.faces()[0] if face is None else face.wrapped
+                    if side not in view.faces():
+                        raise ValueError("Some edges are not part of the face")
+                    sides.append(side)
+                function, arguments = sc.chamfer_sides, (body, edges_here, sides, size)
+                options = {"distance2": size2}
+            record = None
+            if records is not None:
+                try:
+                    result, record = function(*arguments, history=True, **options)
+                except KernelGapError:
+                    raise
+                except KernelError:
+                    # the kernel can fail to record a blend it can build
+                    record = None
+            if record is None:
+                result = function(*arguments, **options)
             blended.append(result)
-            side_by_side.update(
-                ShapeHistory.from_kernel(
-                    record, [body], result, blended=by_body[id(body)]
-                )._flattened()
-            )
+            if record is not None:
+                side_by_side.update(
+                    ShapeHistory.from_kernel(
+                        record, [body], result, blended=edges_here
+                    )._flattened()
+                )
         if records is not None:
             records.append(ShapeHistory([side_by_side], before=[self.wrapped]))
         return blended
@@ -321,12 +348,18 @@ class Mixin3D(Shape[TOPODS]):
             if any(edge for edge in edge_list if edge not in face.edges()):
                 raise ValueError("Some edges are not part of the face")
 
-        if length2 is not None and length2 != length:
-            raise gap("asymmetric-chamfer", "a chamfer with two different lengths")
+        asymmetric = length2 is not None and length2 != length
         try:
             records: list[ShapeHistory] = []
             new_shape = self._make_3d_result(
-                self._blend("chamfer", edge_list, length, records)
+                self._blend(
+                    "chamfer",
+                    edge_list,
+                    length,
+                    records,
+                    size2=length2 if asymmetric else None,
+                    face=face if asymmetric else None,
+                )
             )
             if not new_shape.is_valid:
                 raise KernelError("the chamfered shape is not valid")
@@ -1157,6 +1190,7 @@ class Solid(Mixin3D[Body]):
         # A hole's walls lean the other way to the outside's with flip_inner,
         # so that the material narrows everywhere
         hole_taper = -taper if flip_inner else taper
+        body: Body | None = None
         if abs(pull.dot(normal)) > 1 - TOLERANCE:
             # the kernel drafts the walls of the extrusion, keeping planes
             # and cones
@@ -1183,11 +1217,12 @@ class Solid(Mixin3D[Body]):
                     raise RuntimeError(failure)
                 holes = [tapered(loop, hole_taper) for loop in loops[1:]]
                 body = sc.cut(outside, *holes) if holes else outside
-            except (RuntimeError, KernelError) as err:
-                if isinstance(err, KernelGapError):
-                    raise
-                raise RuntimeError(failure) from err
-        else:
+            except (RuntimeError, KernelError):
+                # the draft cannot build every taper that a loft can
+                body = None
+            if body is not None and not body.check().valid:
+                body = None
+        if body is None:
             # a loft from each loop to its offset at the far end
             offset = direction.length * math.tan(math.radians(taper))
 
@@ -1199,6 +1234,26 @@ class Solid(Mixin3D[Body]):
                 )
                 if len(far) != 1:
                     raise RuntimeError(failure)
+                near_curves, far_curves = list(wire.curves), list(far[0].curves)
+                # an offset that closes the loop up comes back turned round
+                center = np.asarray(tuple(_origin), dtype=float)
+                axis = np.asarray(tuple(normal), dtype=float)
+                if _winding(near_curves, center, axis) * _winding(
+                    far_curves, center, axis
+                ) <= 0:
+                    raise RuntimeError(failure)
+                if len(far_curves) == len(near_curves):
+                    for near_curve, far_curve in zip(near_curves, far_curves):
+                        # a side the offset turned round has closed up
+                        a, b = near_curve.interval
+                        c, d = far_curve.interval
+                        if (
+                            Vector(*near_curve.tangent_at((a + b) / 2)).dot(
+                                Vector(*far_curve.tangent_at((c + d) / 2))
+                            )
+                            <= 0
+                        ):
+                            raise RuntimeError(failure)
                 shift = kernel.as_matrix(
                     [
                         [1, 0, 0, direction.X],
@@ -1206,14 +1261,17 @@ class Solid(Mixin3D[Body]):
                         [0, 0, 1, direction.Z],
                     ]
                 )
-                return sc.loft(
-                    [list(wire.curves), [c.moved(shift) for c in far[0].curves]],
-                    ruled=True,
-                )
+                sections = [near_curves, [c.moved(shift) for c in far_curves]]
+                if len(far_curves) != len(near_curves):
+                    # sides the offset merged or added: matched by angle
+                    sections = _compatible_sections(sections)
+                return sc.loft(sections, ruled=True)
 
             try:
                 outside = lofted(loops[0], 1.0)
-                holes = [lofted(loop, 1.0 if not flip_inner else -1.0) for loop in loops[1:]]
+                holes = [
+                    lofted(loop, 1.0 if not flip_inner else -1.0) for loop in loops[1:]
+                ]
                 body = sc.cut(outside, *holes) if holes else outside
             except KernelGapError:
                 raise

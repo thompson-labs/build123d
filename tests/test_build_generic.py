@@ -336,27 +336,18 @@ class ChamferTests(unittest.TestCase):
             chamfer(test.edges(), length=1)
         self.assertLess(test.part.volume, 1000)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_part_chamfer_asym_length(self):
         with BuildPart() as test:
             Box(10, 10, 10)
             chamfer(test.edges().filter_by(Axis.Z), length=1, length2=sqrt(3))
         self.assertAlmostEqual(test.part.volume, 1000 - 4 * 0.5 * 10 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_part_chamfer_asym_angle(self):
         with BuildPart() as test:
             Box(10, 10, 10)
             chamfer(test.edges().filter_by(Axis.Z), length=1, angle=60)
         self.assertAlmostEqual(test.part.volume, 1000 - 4 * 0.5 * 10 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_part_chamfer_asym_length_reference(self):
         with BuildPart() as test:
             Box(10, 10, 10)
@@ -364,9 +355,6 @@ class ChamferTests(unittest.TestCase):
             chamfer(face.edges()[0], length=1, length2=sqrt(3), reference=face)
         self.assertAlmostEqual(test.part.volume, 1000 - 1 * 0.5 * 10 * sqrt(3), 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_part_chamfer_asym_angle_reference(self):
         with BuildPart() as test:
             Box(10, 10, 10)

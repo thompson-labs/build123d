@@ -228,17 +228,11 @@ class TestMixin3D(unittest.TestCase):
         chamfer_box = box.chamfer(0.1, None, box.edges().sort_by(Axis.Z)[-1:])
         self.assertAlmostEqual(chamfer_box.volume, 1 - 0.005, 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_chamfer_asym_length(self):
         box = Solid.make_box(1, 1, 1)
         chamfer_box = box.chamfer(0.1, 0.2, box.edges().sort_by(Axis.Z)[-1:])
         self.assertAlmostEqual(chamfer_box.volume, 1 - 0.01, 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_chamfer_asym_length_with_face(self):
         box = Solid.make_box(1, 1, 1)
         face = box.faces().sort_by(Axis.Z)[0]
@@ -335,7 +329,7 @@ class TestMixin3D(unittest.TestCase):
     def test_is_inside(self):
         self.assertTrue(Solid.make_box(1, 1, 1).is_inside((0.5, 0.5, 0.5)))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("dprism", reason="needs a prismatic feature")
     def test_dprism(self):
         # face
         f = Face.make_rect(0.5, 0.5)

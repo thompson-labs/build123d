@@ -176,7 +176,6 @@ class ObjectTests(unittest.TestCase):
         self.assertTupleAlmostEquals(s.bounding_box().min, (-0.5, -0.5, -0.5), 3)
         self.assertTupleAlmostEquals(s.bounding_box().max, (0.5, 0.5, 0.5), 3)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_convex_polyhedron(self):
         base = Box(30, 20, 20)
         base += Box(20, 30, 20)

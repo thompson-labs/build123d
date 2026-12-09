@@ -204,7 +204,6 @@ class TestSolid(unittest.TestCase):
         self.assertTrue(tapered_holed.is_valid)
         self.assertLess(tapered_holed.volume, tapered.volume)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_draft_falls_back_to_loft(self):
         # A cross with rounded inner corners, as cut for a Phillips recess,
         # cannot be drafted at this angle but can be lofted
@@ -261,7 +260,7 @@ class TestSolid(unittest.TestCase):
         with self.assertRaises(ValueError):
             Solid.loft([Wire.make_rect(1, 1)])
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("loft", reason="needs a loft between two vertices")
     def test_loft_with_vertices(self):
         loft = Solid.loft(
             [Vertex(0, 0, -1), Wire.make_rect(1, 1.5), Vertex(0, 0, 1)], True
@@ -312,7 +311,7 @@ class TestSolid(unittest.TestCase):
         swept = Solid.sweep(section, path)
         self.assertAlmostEqual(swept.volume, 5 * (1 - 0.1**2), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("sweep", reason="needs a sweep through several sections")
     def test_sweep_multi(self):
         f0 = Face.make_rect(1, 1)
         f1 = Pos(X=10) * Circle(1).face()
@@ -354,7 +353,7 @@ class TestSolid(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "degenerate edge"):
                     Solid.extrude_linear_with_rotation(face, (0, 0, 0), (0, 0, 10), 90)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("sweep", reason="needs a sweep along a path with corners")
     def test_sweep_warns_when_invalid(self):
         # The kernel reports success for a sweep that folds over itself
         path = Wire.make_polygon([(0, 20), (20, 20), (20, 0)], close=False)
