@@ -173,6 +173,10 @@ def _curves_of(shape: Shape) -> list[kernel.Curve]:
 def _param_at_fraction(edge: Any, fraction: float) -> float:
     """The curve parameter a fraction of an edge's length from its start"""
     start, end = edge.interval
+    if abs(fraction) <= 1e-9:
+        fraction = 0.0
+    elif abs(fraction - 1.0) <= 1e-9:
+        fraction = 1.0
     if fraction <= 0.0:
         return start if fraction == 0.0 else _ev.edge_parameter(edge, fraction)
     if fraction >= 1.0:
@@ -580,6 +584,68 @@ def _with_ends(
     if np.linalg.norm(np.subtract(end, curve.end_point)) > 1e-12:
         result = result.joined(kernel.Curve.line(curve.end_point, tuple(end)))
     return result
+
+
+def _self_crossings(
+    curve: kernel.Curve, tolerance: float, samples: int = 256
+) -> list[Vector]:
+    """The points where a curve crosses itself.
+
+    The curve is sampled into a polyline, crossing segment pairs that are not
+    neighbours are found, and each is refined with Newton steps on the curve.
+    """
+    params = [_param_at_fraction(curve, i / samples) for i in range(samples + 1)]
+    pts = np.array([curve.point_at(t) for t in params])
+    starts, ends = pts[:-1], pts[1:]
+    step = float(np.max(np.linalg.norm(ends - starts, axis=1)))
+    found: list[Vector] = []
+    for i in range(samples - 2):
+        # closest approach between segment i and every later non-adjacent one
+        p0, d0 = starts[i], ends[i] - starts[i]
+        q0, d1 = starts[i + 2 :], ends[i + 2 :] - starts[i + 2 :]
+        r = p0 - q0
+        a = d0 @ d0
+        e = np.einsum("ij,ij->i", d1, d1)
+        b = d1 @ d0
+        c = r @ d0
+        f = np.einsum("ij,ij->i", d1, r)
+        denom = a * e - b * b
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s = np.clip(np.where(denom > 1e-30, (b * f - c * e) / denom, 0.0), 0, 1)
+            t = np.clip(np.where(e > 1e-30, (b * s + f) / e, 0.0), 0, 1)
+            s = np.clip(np.where(a > 1e-30, (b * t - c) / a, 0.0), 0, 1)
+        gap = np.linalg.norm(p0 + np.outer(s, d0) - (q0 + t[:, None] * d1), axis=1)
+        for k in np.nonzero(gap < 0.1 * step)[0]:
+            j = i + 2 + int(k)
+            if i == 0 and j == samples - 1 and curve.is_closed:
+                continue
+            u = params[i] + s[k] * (params[i + 1] - params[i])
+            v = params[j] + t[k] * (params[j + 1] - params[j])
+            for _ in range(30):
+                pu, pv = np.asarray(curve.point_at(u)), np.asarray(curve.point_at(v))
+                du = np.asarray(curve.derivative_at(u))
+                dv = np.asarray(curve.derivative_at(v))
+                jac = np.column_stack([du, -dv])
+                delta = np.linalg.lstsq(jac, pv - pu, rcond=None)[0]
+                u += delta[0]
+                v += delta[1]
+                if np.linalg.norm(delta) < 1e-14:
+                    break
+            lo, hi = curve.interval
+            if not (lo <= u <= hi and lo <= v <= hi):
+                continue
+            pu, pv = np.asarray(curve.point_at(u)), np.asarray(curve.point_at(v))
+            if np.linalg.norm(pu - pv) > tolerance:
+                continue
+            ends_at = [np.asarray(curve.start_point), np.asarray(curve.end_point)]
+            point = (pu + pv) / 2
+            if abs(u - v) < 1e-9 or (
+                curve.is_closed
+                and any(np.linalg.norm(point - x) <= tolerance for x in ends_at)
+            ):
+                continue
+            found.append(Vector(*point))
+    return found
 
 
 def _axis_edge(axis: Axis, reach: Shape) -> Edge:
@@ -2971,28 +3037,34 @@ class Edge(Mixin1D[Any]):
                 pos + other.direction * (-1 * self_bbox_w_edge.diagonal),
                 pos + other.direction * self_bbox_w_edge.diagonal,
             )
-        if other is None or other.is_empty:
-            raise gap("self-intersection", "the points where an edge crosses itself")
+        if other is not None and not isinstance(other, Edge):
+            raise ValueError("other must be an Axis or an Edge")
+        if other is not None and other.is_empty:
+            other = None
 
         # To determine the 2D plane to work on
         plane = self.common_plane(other)
         if plane is None:
             raise ValueError("All objects must be on the same plane")
 
-        mine, theirs = _curve_of(self.wrapped), _curve_of(other.wrapped)
-        try:
-            crossings = mine.intersections(theirs, tolerance)
-        except kernel.KernelError:
-            crossings = []
+        mine = _curve_of(self.wrapped)
+        if other is None:
+            found_points = _self_crossings(mine, tolerance)
+        else:
+            try:
+                crossings = mine.intersections(_curve_of(other.wrapped), tolerance)
+            except kernel.KernelError:
+                crossings = []
+            found_points = [Vector(*point) for _t, _u, point in crossings]
         points: list[Vector] = []
-        for _t, _u, point in crossings:
-            found = Vector(*point)
+        for found in found_points:
             if all((found - p).length > tolerance for p in points):
                 points.append(found)
         return ShapeList(
             p
             for p in points
-            if self.distance_to(p) <= TOLERANCE and other.distance_to(p) <= TOLERANCE
+            if self.distance_to(p) <= TOLERANCE
+            and (other is None or other.distance_to(p) <= TOLERANCE)
         )
 
     def find_tangent(
