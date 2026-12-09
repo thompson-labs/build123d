@@ -1,16 +1,17 @@
 //! Solids from closed planar profiles: the kernel's straight extrusion
-//! ([`solidcore_ops::sweep::extrude`]).
+//! ([`solidcore_ops::sweep::extrude`], with its options in [`crate::solids`]), and planar faces.
 //!
 //! The kernel takes a profile as bounded curves: lines between two points, arcs between two
-//! angles, splines over all of their knots. A [`Curve`] value is a record curve over an
-//! interval and is handed over as the profile curve it is. Ellipses, polylines and splines
-//! trimmed to part of their knots are refused with `KernelGapError`: the kernel's profile has
-//! no such curve, and trimming a spline is not an operation the kernel offers its callers.
+//! angles, splines over all of their knots. `extrude` hands each [`Curve`] over as the sweep
+//! curves the kernel makes of it exactly ([`crate::profile`]: an ellipse or a spline cut to its
+//! interval, a polyline as its segments). `planar_face` takes a [`Curve`] as the profile curve
+//! it is: there ellipses, polylines and splines trimmed to part of their knots are refused with
+//! `KernelGapError`.
 
 use pyo3::prelude::*;
 use solidcore_ops::datum::curve_circle;
 use solidcore_ops::eval_curve::ExactCurve;
-use solidcore_ops::sweep::{extrude as ops_extrude, Curve as SweepCurve, DraftCorner};
+use solidcore_ops::sweep::Curve as SweepCurve;
 use solidcore_record::brep::Curve as Record;
 
 use crate::body::Body;
@@ -100,36 +101,30 @@ fn degree(knots: usize, points: usize, operation: &str) -> KResult<usize> {
         .ok_or_else(|| argument(operation))
 }
 
-/// The closed planar `profile` (its curves in order, end to end) extruded `distance` along
-/// `direction` into a solid.
+/// The closed planar `profile` (its curves in order, end to end; outer loop and holes
+/// together) extruded `distance` along `direction` into a solid. `taper` (radians, positive
+/// inward) drafts the walls and `corner` (`"curvature"`, `"tangent"` or `"round"`) says how a
+/// drafted profile's sharp corners close; `both` extrudes `distance` to each side; `cap=False`
+/// leaves the walls as a sheet (see [`crate::solids::extrude_held`]).
 #[pyfunction]
+#[pyo3(signature = (profile, direction, distance, *, taper = 0.0, corner = "curvature", cap = true, both = false))]
+#[allow(clippy::too_many_arguments)]
 fn extrude(
     py: Python<'_>,
     profile: Vec<PyRef<'_, Curve>>,
     direction: [f64; 3],
     distance: f64,
+    taper: f64,
+    corner: &str,
+    cap: bool,
+    both: bool,
 ) -> PyResult<Body> {
-    let held: Vec<(Record, [f64; 2])> = profile
-        .iter()
-        .map(|c| (c.record().clone(), c.bounds()))
-        .collect();
+    let corner = crate::solids::corner_of(corner)?;
+    let held = crate::profile::hold(&profile);
     detach(py, || {
-        if held.is_empty() {
-            return Err(argument("extrude"));
-        }
-        let curves = held
-            .iter()
-            .map(|(c, i)| profile_curve(c, *i, "extrude"))
-            .collect::<KResult<Vec<_>>>()?;
-        ops_extrude(
-            &curves,
-            direction,
-            distance,
-            0.0,
-            DraftCorner::Curvature,
-            true,
+        crate::solids::extrude_held(
+            &held, direction, distance, taper, corner, cap, both, "extrude",
         )
-        .kernel("extrude")
         .map(Body::from_ops)
     })
 }

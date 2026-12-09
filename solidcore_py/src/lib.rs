@@ -16,6 +16,8 @@ mod geomtype;
 mod history;
 mod mesh;
 mod place;
+mod profile;
+mod solids;
 mod step;
 mod sweep;
 mod topology;
@@ -34,7 +36,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mesh::register(m)?;
     step::register(m)?;
     sweep::register(m)?;
-    // per-operation history
+    // solids from profiles, solid modelling, history
+    solids::register(m)?;
     history::register(m)?;
     Ok(())
 }
