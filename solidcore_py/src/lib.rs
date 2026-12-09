@@ -13,6 +13,7 @@ mod body;
 mod curve;
 // curves, wires and planar profiles
 mod curve_ext;
+mod wire;
 mod errors;
 mod geomtype;
 mod mesh;
@@ -35,5 +36,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mesh::register(m)?;
     step::register(m)?;
     sweep::register(m)?;
+    // curves, wires and planar profiles
+    wire::register(m)?;
     Ok(())
 }
