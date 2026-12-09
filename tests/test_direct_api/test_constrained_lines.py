@@ -29,8 +29,6 @@ license:
 import math
 
 import pytest
-from OCP.BRep import BRep_Tool
-from OCP.gp import gp_Pnt2d
 
 from build123d import Axis, Edge, Plane, Tangency, Vector
 from build123d.build_enums import GeomType
@@ -42,6 +40,19 @@ from build123d.topology.constrained_lines import (
     _make_2tan_lines,
     _make_tan_oriented_lines,
 )
+
+try:  # tests that need these are marked occt_only
+    from OCP.BRep import BRep_Tool
+    from OCP.gp import gp_Pnt2d
+except ImportError:
+    pass
+
+
+def has_curve(edge: Edge) -> bool:
+    """Does an edge carry a 3D curve"""
+    if type(edge.wrapped).__module__.startswith("OCP"):
+        return bool(BRep_Tool.Curve_s(edge.wrapped, float(), float()))
+    return not edge.is_empty and edge.length > 0
 
 
 @pytest.fixture
@@ -55,6 +66,7 @@ def unit_circle() -> Edge:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.occt_only(reason="builds the line from OpenCASCADE 2D points")
 def test_edge_from_line():
     line = _edge_from_line(gp_Pnt2d(0, 0), gp_Pnt2d(1, 0))
     assert Edge(line).length == 1
@@ -95,7 +107,7 @@ def test_two_constrained_circles_tangents1(unit_circle):
         # Tangent lines should not intersect the circle interior
         dmin = c1.distance_to(ln)
         assert dmin >= -1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_two_constrained_circles_tangents2(unit_circle):
@@ -112,7 +124,7 @@ def test_two_constrained_circles_tangents2(unit_circle):
         # Tangent lines should not intersect the circle interior
         dmin = c1.distance_to(ln)
         assert dmin >= -1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_curve_and_point_tangent(unit_circle):
@@ -127,7 +139,7 @@ def test_curve_and_point_tangent(unit_circle):
         # It should also touch the circle at exactly one point
         dist_to_circle = unit_circle.distance_to(ln)
         assert math.isclose(dist_to_circle, 0.0, abs_tol=TOLERANCE)
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_invalid_tangent_raises(unit_circle):
@@ -162,7 +174,7 @@ def test_oriented_tangents_with_x_axis(unit_circle, angle_deg):
         unit_circle, Axis((0, -2), (1, 0)), 0, edge_factory=Edge
     )
     assert len(lines) == 0
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_oriented_tangents_with_y_axis(unit_circle):
@@ -173,7 +185,7 @@ def test_oriented_tangents_with_y_axis(unit_circle):
     # They should roughly touch the circle (tangent distance ≈ 0)
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_oriented_constrained_tangents_with_y_axis(unit_circle):
@@ -184,7 +196,7 @@ def test_oriented_constrained_tangents_with_y_axis(unit_circle):
     assert len(lines) == 1
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_invalid_oriented_tangent_raises(unit_circle):
@@ -218,7 +230,7 @@ def test_make_constrained_lines0(unit_circle):
     assert len(lines) == 4
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_make_constrained_lines1(unit_circle):
@@ -226,7 +238,7 @@ def test_make_constrained_lines1(unit_circle):
     assert len(lines) == 2
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_make_constrained_lines3(unit_circle):
@@ -235,7 +247,7 @@ def test_make_constrained_lines3(unit_circle):
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
         assert abs((ln @ 1).Y) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_make_constrained_lines4(unit_circle):
@@ -244,7 +256,7 @@ def test_make_constrained_lines4(unit_circle):
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
         assert abs((ln @ 1).X) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_make_constrained_lines5(unit_circle):
@@ -254,7 +266,7 @@ def test_make_constrained_lines5(unit_circle):
     assert len(lines) == 1
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_make_constrained_lines6(unit_circle):
@@ -264,7 +276,7 @@ def test_make_constrained_lines6(unit_circle):
     assert len(lines) == 1
     for ln in lines:
         assert unit_circle.distance_to(ln) < 1e-6
-    assert all(BRep_Tool.Curve_s(e.wrapped, float(), float()) for e in lines)
+    assert all(has_curve(e) for e in lines)
 
 
 def test_make_constrained_lines_raises(unit_circle):

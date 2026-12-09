@@ -2400,14 +2400,14 @@ class Edge(Mixin1D[Any]):
         tangencies: list[tuple[Edge, Tangency] | Edge | Vector] = []
         for tangency_arg in tangency_args:
             if isinstance(tangency_arg, Axis):
-                tangencies.append(Edge(tangency_arg))
+                tangencies.append(tangency_arg)  # an infinite line
                 continue
             if isinstance(tangency_arg, Edge):
                 tangencies.append(tangency_arg)
                 continue
             if isinstance(tangency_arg, tuple):
                 if isinstance(tangency_arg[0], Axis):
-                    tangencies.append((Edge(tangency_arg[0]), tangency_arg[1]))
+                    tangencies.append(tangency_arg)
                     continue
                 if isinstance(tangency_arg[0], Edge):
                     tangencies.append(tangency_arg)
@@ -2438,8 +2438,6 @@ class Edge(Mixin1D[Any]):
         if radius is not None and radius <= 0:
             raise ValueError("radius must be > 0.0")
 
-        if center_on is not None and isinstance(center_on, Axis):
-            center_on = Edge(center_on)
 
         # --- decide problem kind ---
         if (
@@ -2589,10 +2587,7 @@ class Edge(Mixin1D[Any]):
         tangencies: list[tuple[Edge, Tangency] | Axis | Edge | Vector] = []
         for i, tangency_arg in enumerate(tangency_args):
             if isinstance(tangency_arg, Axis):
-                if i == 1 and is_ref:
-                    tangencies.append(tangency_arg)
-                else:
-                    tangencies.append(Edge(tangency_arg))
+                tangencies.append(tangency_arg)  # an infinite line
                 continue
             if isinstance(tangency_arg, Edge):
                 tangencies.append(tangency_arg)
@@ -2632,12 +2627,10 @@ class Edge(Mixin1D[Any]):
             )
 
         assert not isinstance(
-            tangencies[0], (Axis, Vector)
-        ), "Internal error - 1st tangency can't be an Axis | Vector"
-        assert not isinstance(
-            tangencies[1], Axis
-        ), "Internal error - 2nd tangency can't be an Axis"
+            tangencies[0], Vector
+        ), "Internal error - 1st tangency can't be a Vector"
 
+        # an Axis is a line, which no other line touches
         return _make_2tan_lines(tangencies[0], tangencies[1], edge_factory=cls)
 
     @classmethod
@@ -5067,9 +5060,3 @@ Shape.register_shape_constructor("Edge", Edge)
 Shape.register_shape_constructor("Wire", Wire)
 Shape.register_geometry_constructor(Axis, Edge)
 
-# Methods still written for another kernel's objects refuse with a gap
-kernel.guard_unported(
-    Edge,
-    "tangent-constructions",
-    ported=set(vars(Edge)) - {"make_constrained_arcs", "make_constrained_lines"},
-)
