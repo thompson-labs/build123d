@@ -9,6 +9,7 @@
 
 use pyo3::prelude::*;
 
+mod blends;
 mod body;
 mod curve;
 mod errors;
@@ -36,8 +37,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mesh::register(m)?;
     step::register(m)?;
     sweep::register(m)?;
-    // solids from profiles, solid modelling, history
+    // solids from profiles, solid modelling, blends, history
     solids::register(m)?;
+    blends::register(m)?;
     history::register(m)?;
     Ok(())
 }
