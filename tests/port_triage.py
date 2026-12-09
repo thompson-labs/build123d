@@ -17,6 +17,11 @@ When build123d runs on a kernel other than OpenCASCADE, ``kernel_gap`` and
 ``xfail``; one that passes shows up as ``xpassed`` so its marker can be
 removed. Set ``BUILD123D_PORT_RAW=1`` to leave them as ordinary tests.
 
+The kernel is detected from what importing build123d loads: ``solidcore_py``
+means solidcore (even while OCP is still imported by modules not yet ported),
+otherwise ``OCP`` means OpenCASCADE. ``BUILD123D_PORT_KERNEL=occt`` (or
+``solidcore``) overrides the detection.
+
 With ``BUILD123D_PORT_REPORT=path.json`` set, the outcome of every test and
 its triage markers are written to that file at the end of the session (on the
 controller only, when run with pytest-xdist).
@@ -36,6 +41,7 @@ TRIAGE_MARKERS = ("kernel_gap", "occt_only", "differs_valid")
 EXPECTED_TO_FAIL = ("kernel_gap", "occt_only")
 REPORT_ENV = "BUILD123D_PORT_REPORT"
 RAW_ENV = "BUILD123D_PORT_RAW"
+KERNEL_ENV = "BUILD123D_PORT_KERNEL"
 _PROPERTY = "port_triage"
 
 
@@ -59,24 +65,23 @@ def triage_of(item) -> list[dict]:
     return found
 
 
-def _on_occt() -> bool:
-    """True when the build123d under test runs on OpenCASCADE."""
+def kernel_name() -> str:
+    """The kernel the build123d under test runs on: solidcore, occt or unknown."""
+    forced = os.environ.get(KERNEL_ENV)
+    if forced:
+        return forced
     try:
         import build123d  # noqa: F401  pylint: disable=import-outside-toplevel,unused-import
     except Exception:  # pylint: disable=broad-except
-        return False
-    return "OCP" in sys.modules
-
-
-def kernel_name() -> str:
+        return "unknown"
     if "solidcore_py" in sys.modules:
         return "solidcore"
-    return "occt" if _on_occt() else "unknown"
+    return "occt" if "OCP" in sys.modules else "unknown"
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
-    expect_failures = not _on_occt() and not os.environ.get(RAW_ENV)
+    expect_failures = kernel_name() != "occt" and not os.environ.get(RAW_ENV)
     problems = []
     for item in items:
         triage = triage_of(item)
