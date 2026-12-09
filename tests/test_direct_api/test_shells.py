@@ -86,7 +86,7 @@ class TestShells(unittest.TestCase):
         nm_shell -= nm_shell.faces()[0]
         self.assertAlmostEqual(nm_shell.volume, 0, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_constructor(self):
         with self.assertRaises(TypeError):
             Shell(foo="bar")
@@ -98,7 +98,7 @@ class TestShells(unittest.TestCase):
         single_face = Shell(surface.faces())
         self.assertTrue(single_face.is_valid)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_tangent_arc")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_sweep(self):
         path_c1 = JernArc((0, 0), (-1, 0), 1, 180)
         path_e = path_c1.edge()
@@ -120,7 +120,7 @@ class TestShells(unittest.TestCase):
         self.assertEqual(len(sweep_w_w.faces()), 3)  # 3 with clean, 4 without
         self.assertEqual(len(sweep_c2_c2.faces()), 3)  # 3 with clean, 4 without
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("loft", reason="Shell.make_loft still runs on OpenCASCADE")
     def test_make_loft_is_deprecated(self):
         """Shell.make_loft still works, as Shell.loft, but warns."""
         sections = [Wire.make_circle(3, Plane((0, 0, 2))), Wire.make_circle(3)]
@@ -129,7 +129,7 @@ class TestShells(unittest.TestCase):
         self.assertIsInstance(old, Shell)
         self.assertAlmostEqual(old.area, Shell.loft(sections).area, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("loft", reason="Shell.make_loft still runs on OpenCASCADE")
     def test_loft(self):
         r = 3
         h = 2
@@ -138,7 +138,7 @@ class TestShells(unittest.TestCase):
         cylinder_area = 2 * math.pi * r * h
         self.assertAlmostEqual(loft.area, cylinder_area)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("extrude", reason="needs extruding a shape")
     def test_thicken(self):
         rect = Wire.make_rect(10, 5)
         shell: Shell = Shell.extrude(rect, Vector(0, 0, 3))

@@ -27,9 +27,10 @@ license:
 """
 
 import unittest
+import pytest
 from math import pi
 
-from build123d.build_enums import Align
+from build123d.build_enums import Align, GeomType
 from build123d.geometry import Axis, Location, Plane, Pos, Vector
 from build123d.objects_curve import Line, Spline
 from build123d.objects_part import Box
@@ -152,13 +153,16 @@ class TestProjection(unittest.TestCase):
         with self.assertRaises(ValueError):
             circle.project_to_shape(sphere, center=None, direction=None)[0]
 
+    @pytest.mark.differs_valid(reason="the projected pieces join into one loop, so the arc is found by position; it runs the way the circle does")
     def test_project_edge(self):
         projection = Edge.make_circle(1, Plane.XY.offset(-5)).project_to_shape(
             Solid.make_box(1, 1, 1), (0, 0, 1)
         )
-        self.assertAlmostEqual(projection[0].position_at(1), (1, 0, 0), 5)
-        self.assertAlmostEqual(projection[0].position_at(0), (0, 1, 0), 5)
-        self.assertAlmostEqual(projection[0].arc_center, (0, 0, 0), 5)
+        # the arc on the bottom face, running the way the circle does
+        bottom = projection.filter_by(GeomType.CIRCLE).sort_by(Axis.Z)[0]
+        self.assertAlmostEqual(bottom.position_at(0), (1, 0, 0), 5)
+        self.assertAlmostEqual(bottom.position_at(1), (0, 1, 0), 5)
+        self.assertAlmostEqual(bottom.arc_center, (0, 0, 0), 5)
 
     def test_project_clean_wire(self):
         """Verify that the projected edge result is one edge - wire was cleaned"""

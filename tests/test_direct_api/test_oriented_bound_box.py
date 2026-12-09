@@ -236,7 +236,6 @@ class TestOrientedBoundBox(unittest.TestCase):
             area = sum(f.area for f in face.intersect(poly).faces())
             self.assertAlmostEqual(area, face.area, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_line_corners(self):
         """
         Test that a straight line returns two unique endpoints.

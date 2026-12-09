@@ -174,7 +174,7 @@ class TestSolid(unittest.TestCase):
         taper1 = Solid.extrude_taper(o_rect_hole, o_rect_hole.normal_at(), 5)
         self.assertAlmostEqual(taper0.volume, taper1.volume, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_extrude_taper_follows_direction(self):
         # Issues #553, #987: the winding of the profile must not set the direction
         points = [(0, 0), (0, -20), (-10, -21), (-11, 0)]
@@ -200,7 +200,7 @@ class TestSolid(unittest.TestCase):
         self.assertTrue(tapered.is_valid)
         self.assertGreater(tapered.volume, star.area * 2)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_ellipse")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_extrude_taper_curved_profile(self):
         # The sides of an ellipse cannot be drafted, so it is lofted
         ellipse = Face(Wire(Edge.make_ellipse(8, 4)))
@@ -258,7 +258,7 @@ class TestSolid(unittest.TestCase):
         area = sum(f.area for f in intersect.faces())
         self.assertAlmostEqual(area, 1, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_make_loft_is_deprecated(self):
         """Solid.make_loft still works, as Solid.loft, but warns."""
         sections = [Wire.make_rect(2, 2), Wire.make_circle(1, Plane((0, 0, 1)))]
@@ -267,7 +267,7 @@ class TestSolid(unittest.TestCase):
         self.assertIsInstance(old, Solid)
         self.assertAlmostEqual(old.volume, Solid.loft(sections).volume, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_loft(self):
         loft = Solid.loft([Wire.make_rect(2, 2), Wire.make_circle(1, Plane((0, 0, 1)))])
         self.assertAlmostEqual(loft.volume, (4 + math.pi) / 2, 1)
@@ -275,7 +275,7 @@ class TestSolid(unittest.TestCase):
         with self.assertRaises(ValueError):
             Solid.loft([Wire.make_rect(1, 1)])
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_loft_with_vertices(self):
         loft = Solid.loft(
             [Vertex(0, 0, -1), Wire.make_rect(1, 1.5), Vertex(0, 0, 1)], True
@@ -314,7 +314,7 @@ class TestSolid(unittest.TestCase):
         extrusion = Solid.extrude_until(square, box, (0, 0, 1), Until.PREVIOUS)
         self.assertAlmostEqual(extrusion.volume, 2, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_sweep(self):
         path = Edge.make_spline([(0, 0), (3, 5), (7, -2)])
         section = Wire.make_circle(1, Plane(path @ 0, z_dir=path % 0))
@@ -322,7 +322,7 @@ class TestSolid(unittest.TestCase):
         swept = Solid.sweep(section, path)
         self.assertAlmostEqual(swept.volume, path.length * area, 0)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_hollow_sweep(self):
         path = Edge.make_line((0, 0, 0), (0, 0, 5))
         section = (Rectangle(1, 1) - Rectangle(0.1, 0.1)).faces()[0]
@@ -344,7 +344,7 @@ class TestSolid(unittest.TestCase):
         )
         self.assertAlmostEqual(swept.volume, 20.75, 2)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("sweep", reason="needs a sweep")
     def test_sweep_refuses_a_degenerate_profile(self):
         # The boundary of a sphere or cone face has an edge collapsed to a point,
         # which crashes or hangs the kernel's sweep
@@ -362,7 +362,7 @@ class TestSolid(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "degenerate edge"):
                     Solid.extrude_linear_with_rotation(face, (0, 0, 0), (0, 0, 10), 90)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sweep_warns_when_invalid(self):
         # The kernel reports success for a sweep that folds over itself
         path = Wire.make_polygon([(0, 20), (20, 20), (20, 0)], close=False)

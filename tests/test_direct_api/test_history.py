@@ -530,7 +530,7 @@ class TestAlgebraSelect(unittest.TestCase):
         self.assertEqual(len(rounded.faces(Select.LAST)), 4)
         self.assertEqual(len(rounded.edges(Select.NEW)), 16)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("history", reason="Select.LAST needs the operation's history")
     def test_joined_lines(self):
         """Connected edges are joined without a boolean; the join records too."""
         bent = Line((0, 0), (1, 0)) + Line((1, 0), (1, 1))

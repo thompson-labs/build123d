@@ -55,7 +55,7 @@ from build123d.topology import (
 
 
 class TestCompound(unittest.TestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_three_point_arc")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_make_text(self):
         arc = Edge.make_three_point_arc((-50, 0, 0), (0, 20, 0), (50, 0, 0))
         text = Compound.make_text("test", 10, text_path=arc)
@@ -114,7 +114,7 @@ class TestCompound(unittest.TestCase):
         with self.assertRaises(ValueError):
             test_compound.center(CenterOf.GEOMETRY)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_triad(self):
         triad = Compound.make_triad(10)
         bbox = triad.bounding_box()
@@ -127,7 +127,7 @@ class TestCompound(unittest.TestCase):
         self.assertLess(bbox.size.Z, 12.5)
         self.assertEqual(triad.volume, 0)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_volume(self):
         e = Edge.make_line((0, 0), (1, 1))
         self.assertAlmostEqual(e.volume, 0, 5)
@@ -149,19 +149,19 @@ class TestCompound(unittest.TestCase):
         with self.assertRaises(TypeError):
             Compound(foo="bar")
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_len(self):
         self.assertEqual(len(Compound()), 0)
         skt = Sketch() + GridLocations(10, 10, 2, 2) * Circle(1)
         self.assertEqual(len(skt), 4)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_iteration(self):
         skt = Sketch() + GridLocations(10, 10, 2, 2) * Circle(1)
         for c1, c2 in itertools.combinations(skt, 2):
             self.assertGreaterEqual((c1.position - c2.position).length, 10)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_unwrap(self):
         skt = Sketch() + GridLocations(10, 10, 2, 2) * Circle(1)
         skt2 = Compound(children=[skt])
@@ -228,7 +228,6 @@ class TestCompoundAlgebra(unittest.TestCase):
         part = Part(Solid.make_box(1, 1, 1).wrapped)
         self.assertIs(part + None, part)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_adding_1d_content_that_fuses_to_one_edge(self):
         """Compound holds the 1D branch; Curve inherits Mixin1D.__add__ instead."""
         collinear = Compound([Edge.make_line((0, 0), (1, 0))])
@@ -238,7 +237,6 @@ class TestCompoundAlgebra(unittest.TestCase):
         self.assertEqual(len(result.edges()), 1)
         self.assertAlmostEqual(result.edges()[0].length, 2, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_adding_1d_content_that_stays_apart(self):
         separate = Compound([Edge.make_line((0, 0), (1, 0))])
         result = separate + Edge.make_line((5, 5), (6, 5))
@@ -403,18 +401,15 @@ class TestCurveOperators(unittest.TestCase):
             Polyline((0, 0), (5, 0), (5, 5))
         self.curve = builder.line
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_location_operator(self):
         location = self.curve ^ 0.5
         self.assertIsInstance(location, Location)
         self.assertAlmostEqual(location.position, (5, 0, 0), 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_matches_position_and_tangent(self):
         self.assertAlmostEqual((self.curve ^ 0.5).position, self.curve @ 0.5, 5)
         self.assertAlmostEqual((self.curve ^ 0.5).z_axis.direction, self.curve % 0.5, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_wire_agrees_with_wires(self):
         # The edges of a Curve aren't stored in a Wire, see issue #1232
         wire = self.curve.wire()
@@ -422,7 +417,6 @@ class TestCurveOperators(unittest.TestCase):
         self.assertAlmostEqual(wire.length, 10, 5)
         self.assertEqual(len(self.curve.wires()), 1)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_wire_disconnected(self):
         curve = Curve(self.curve.edges() + [Edge.make_line((0, 10), (5, 10))])
         self.assertEqual(len(curve.wires()), 2)
