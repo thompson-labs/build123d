@@ -305,6 +305,20 @@ class TestSolid(unittest.TestCase):
         swept = Solid.sweep(section, path)
         self.assertAlmostEqual(swept.volume, path.length * area, 0)
 
+    def test_sweep_from_a_section_part_way_along(self):
+        # the section sits on the second edge of the path; the sweep still
+        # runs along the whole path, as if it had started at its beginning
+        line = Edge.make_line((-10, 0, 0), (20, 0, 0))
+        arc = Edge.make_circle(5, Plane((-10, -5, 0)), 90, 180)
+        section = Face.make_rect(1, 1, Plane.YZ)
+        swept = Solid.sweep(section, Wire([arc, line]))
+        self.assertTrue(swept.is_valid)
+        self.assertAlmostEqual(swept.volume, 30 + 5 * math.pi / 2, 5)
+        bbox = swept.bounding_box()
+        self.assertAlmostEqual(bbox.min.X, -15.5, 5)
+        self.assertAlmostEqual(bbox.max.X, 20, 5)
+        self.assertAlmostEqual(bbox.min.Y, -5, 5)
+
     def test_hollow_sweep(self):
         path = Edge.make_line((0, 0, 0), (0, 0, 5))
         section = (Rectangle(1, 1) - Rectangle(0.1, 0.1)).faces()[0]

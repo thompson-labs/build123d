@@ -2452,6 +2452,8 @@ def _sweep(
             raise gap(
                 "sweep", "a sweep in Frenet mode along a path that is not a helix"
             )
+    if frame == "follow" or isinstance(frame, tuple):
+        loops, curves = _section_at_path_start(loops, curves, frame)
     profile = [c for loop in loops for c in loop]
     body = _build(
         "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
@@ -2459,6 +2461,83 @@ def _sweep(
     if make_solid:
         return _as_solid(body, "sweep")
     return Shell(body)
+
+
+def _section_at_path_start(
+    loops: list[list[kernel.Curve]], curves: list[kernel.Curve], frame: Any
+) -> tuple[list[list[kernel.Curve]], list[kernel.Curve]]:
+    """A section and path the kernel sweeps from the path's start, for a
+    section placed part way along the path.
+
+    The kernel carries the section in the frame it has at the path's start.
+    Upstream instead finds where the section lies on the path (where the
+    path crosses its plane, else the nearest point) and sweeps the whole path
+    through it. A closed path is started there; along an open path the
+    section is first carried back to the start, by sweeping it along the
+    path's first part run backwards and taking the far cap.
+    """
+    origin, normal = _profile_plane(loops, "sweep")
+    found = _loop_frame(loops[0])
+    center = Vector(*found[0]) if found is not None else origin
+    x_dir = normal.cross(Vector(1, 0, 0))
+    if x_dir.length < 0.1:
+        x_dir = normal.cross(Vector(0, 1, 0))
+    x_dir = x_dir.normalized()
+    y_dir = normal.cross(x_dir)
+    places = []
+    for i, curve in enumerate(curves):
+        _, points, _ = curve.plane_intersections(
+            tuple(origin), tuple(x_dir), tuple(y_dir)
+        )
+        for u, v in points:
+            point = origin + x_dir * u + y_dir * v
+            _, t, _ = curve.closest_point(tuple(point))
+            places.append(((point - center).length, i, t))
+    if not places:
+        for i, curve in enumerate(curves):
+            _, t, distance = curve.closest_point(tuple(center))
+            places.append((distance, i, t))
+    _, index, t = min(places)
+    curve = curves[index]
+    high = curve.interval[1]
+    at = curve.point_at(t)
+    if _close(at, curve.end_point):
+        index, t = index + 1, None
+        if index == len(curves):
+            index, t = len(curves) - 1, high
+    elif _close(at, curve.start_point):
+        t = None
+    if t is None:
+        head, tail = [], [curves[index]]
+    elif t >= high:
+        head, tail = [curves[index]], []
+    else:
+        first, second = curve.split_at(t)
+        head, tail = [first], [second]
+    before, after = curves[:index] + head, tail + curves[index + 1 :]
+    if not before:
+        return loops, curves
+    closed = _close(curves[-1].end_point, curves[0].start_point)
+    if closed:
+        return loops, after + before
+    back = [c.reversed() for c in reversed(before)]
+    profile = [c for loop in loops for c in loop]
+    carried = _build("sweep", ValueError, sc.sweep, profile, back, frame=frame)
+    caps = []
+    edge_count = sum(len(loop) for loop in loops)
+    for face in carried.faces():
+        face_loops = _face_loops(face)
+        if sum(len(loop) for loop in face_loops) != edge_count:
+            continue
+        if sc.plane_of([c for loop in face_loops for c in loop]) is None:
+            continue
+        found = _loop_frame(face_loops[0])
+        if found is None:
+            continue
+        caps.append(((Vector(*found[0]) - center).length, face_loops))
+    if len(caps) < 2:
+        raise gap("sweep", "a sweep of a section placed part way along the path")
+    return max(caps, key=lambda cap: cap[0])[1], curves
 
 
 # ---- making loft sections compatible ----
