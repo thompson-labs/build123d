@@ -20,7 +20,9 @@ Each script gets one outcome:
 ``no_reference``
     the reference run itself failed, so there is nothing to compare against
 ``skipped``
-    not run on either side (see ``inputs.SKIP``)
+    not run on either side (see ``inputs.SKIP``), or left out of the fork
+    run (``run.py -k``), so a partial fork run compares against a full
+    stock run
 
 When several apply, the first in the order error, differs, refused, match
 wins: a wrong answer outranks an honest refusal.
@@ -171,9 +173,13 @@ def compare_script(ref: dict | None, port: dict | None, tol: Tolerances, ignored
         "uses_ocp": bool((ref or port or {}).get("uses_ocp")),
         "findings": [],
     }
-    if ref is None or port is None:
-        out["outcome"] = "error" if port is None else "no_reference"
-        out["reason"] = "missing from the fork run" if port is None else "missing from the stock run"
+    if port is None:  # the fork run was limited with run.py -k
+        out["outcome"] = "skipped"
+        out["reason"] = "not in the fork run"
+        return out
+    if ref is None:
+        out["outcome"] = "no_reference"
+        out["reason"] = "not in the stock run"
         return out
     if ref["status"] == "skipped" or port["status"] == "skipped":
         out["outcome"] = "skipped"
