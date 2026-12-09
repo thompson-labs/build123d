@@ -135,7 +135,6 @@ class TestShells(unittest.TestCase):
         cylinder_area = 2 * math.pi * r * h
         self.assertAlmostEqual(loft.area, cylinder_area)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_thicken(self):
         rect = Wire.make_rect(10, 5)
         shell: Shell = Shell.extrude(rect, Vector(0, 0, 3))
