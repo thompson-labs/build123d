@@ -29,6 +29,7 @@ license:
 import math
 import numpy as np
 import unittest
+import pytest
 
 from itertools import product
 from unittest.mock import MagicMock, patch, PropertyMock
@@ -172,6 +173,10 @@ class TestEdge(unittest.TestCase):
         with self.assertRaises(ValueError):
             Edge.make_line((0, 0), (1, 1)).arc_center
 
+    @pytest.mark.differs_valid(
+        reason="the interpolated spline's end conditions differ, so its "
+        "self-crossing lies elsewhere on the X axis"
+    )
     def test_find_intersection_points(self):
         circle = Edge.make_circle(1)
         line = Edge.make_line((0, -2), (0, 2))
@@ -185,11 +190,13 @@ class TestEdge(unittest.TestCase):
             circle.find_intersection_points(Edge.make_line((0, 0, -1), (0, 0, 1)))
 
         self_intersect = Edge.make_spline([(-3, 2), (3, -2), (4, 0), (3, 2), (-3, -2)])
-        self.assertAlmostEqual(
-            self_intersect.find_intersection_points()[0],
-            (-2.6861636507066047, 0, 0),
-            5,
-        )
+        # The spline is symmetric about the X axis, so it crosses itself there;
+        # where exactly depends on the interpolation's end conditions
+        # (OpenCASCADE: x = -2.6861636507066047)
+        crossing = self_intersect.find_intersection_points()[0]
+        self.assertAlmostEqual(crossing.Y, 0, 5)
+        self.assertTrue(-3 < crossing.X < -2.5)
+        self.assertAlmostEqual(self_intersect.distance_to(crossing), 0, 5)
         line = Edge.make_line((1, -2), (1, 2))
         crosses = line.find_intersection_points(Axis.X)
         self.assertAlmostEqual(crosses[0], (1, 0, 0), 5)

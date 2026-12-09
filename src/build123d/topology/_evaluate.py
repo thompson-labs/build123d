@@ -61,6 +61,16 @@ def edge_fraction(edge: Any, parameter: float) -> float:
     return (parameter - start) / (end - start) if end != start else 0.0
 
 
+def constant_speed(edge: Any) -> bool:
+    """Is an edge's parameter proportional to length along it
+
+    Only for curves stored as lines and circles: a circle stored as a rational
+    spline (as the binding makes arcs) is recognised as a circle, but its
+    parameter does not run at constant speed.
+    """
+    return edge.curve_type(kernel.GEOM_TYPE_TOLERANCE).stored in ("line", "circle")
+
+
 def edge_parameter_at_length(edge: Any, distance: float) -> float:
     """The curve parameter ``distance`` along an edge from its start"""
     length = edge_length(edge)
@@ -228,6 +238,17 @@ def _length_to(edge: Any, parameter: float) -> float:
         return 0.0
     if kernel.has_constant_speed(edge):
         return edge_fraction(edge, parameter) * edge_length(edge)
+    _start, end = edge.interval
+    if start < parameter < end:
+        # the kernel's arc length of the stretch, exact where the curve's
+        # speed changes from one span to the next
+        curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
+        try:
+            return float(curve.trimmed(start, parameter).length())
+        except kernel.KernelError:
+            pass
+    elif parameter == end:
+        return edge_length(edge)
     nodes, weights = np.polynomial.legendre.leggauss(16)
     pieces = 8
     step = (parameter - start) / pieces
