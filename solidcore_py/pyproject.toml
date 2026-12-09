@@ -1,0 +1,31 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "solidcore_py"
+dynamic = ["version"]
+description = "Python bindings to the solidcore B-rep kernel, shaped as the kernel interface of build123d"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "licenses/*"]
+keywords = ["cad", "brep", "solid-modeling", "solidcore", "build123d"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "solidcore_py._core"
+bindings = "pyo3"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

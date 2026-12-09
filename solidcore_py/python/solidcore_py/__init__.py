@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Python bindings to the solidcore B-rep kernel.
+
+The API is the kernel interface a CAD library calls: immutable :class:`Body` values (solids
+and sheets) with lazy placement, primitives, booleans, sub-shape views (:class:`Face`,
+:class:`Edge`, :class:`Vertex`, :class:`Shell`) with adjacency, measures, validity checks,
+recognised surface and curve types, tessellation, STEP and native ``.smb`` exchange, and
+fillet, chamfer and shell. Failures raise :class:`KernelError` subclasses that carry the
+kernel's description of the failure as attributes.
+
+Placements are 4x4 matrices acting on column vectors, ``p' = M @ (x, y, z, 1)``.
+"""
+
+from ._core import (
+    SOLIDCORE_REVISION,
+    Body,
+    CheckReport,
+    Curve,
+    CurveType,
+    Edge,
+    Face,
+    Mesh,
+    Shell,
+    SurfaceType,
+    Vertex,
+    __version__,
+    chamfer,
+    cut,
+    export_step,
+    extrude,
+    fillet,
+    fuse,
+    import_step,
+    intersect,
+    make_box,
+    make_cone,
+    make_cylinder,
+    make_sphere,
+    make_torus,
+    make_wedge,
+    planar_face,
+    shell,
+    tessellate,
+)
+from ._errors import (
+    EmptyResultError,
+    KernelArgumentError,
+    KernelDefectError,
+    KernelError,
+    KernelGapError,
+    KernelRefusalError,
+)
+
+__all__ = [
+    "SOLIDCORE_REVISION",
+    "Body",
+    "CheckReport",
+    "Curve",
+    "CurveType",
+    "Edge",
+    "EmptyResultError",
+    "Face",
+    "KernelArgumentError",
+    "KernelDefectError",
+    "KernelError",
+    "KernelGapError",
+    "KernelRefusalError",
+    "Mesh",
+    "Shell",
+    "SurfaceType",
+    "Vertex",
+    "__version__",
+    "chamfer",
+    "cut",
+    "export_step",
+    "extrude",
+    "fillet",
+    "fuse",
+    "import_step",
+    "intersect",
+    "make_box",
+    "make_cone",
+    "make_cylinder",
+    "make_sphere",
+    "make_torus",
+    "make_wedge",
+    "planar_face",
+    "shell",
+    "tessellate",
+]
