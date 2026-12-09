@@ -459,7 +459,10 @@ class AlgebraTests(unittest.TestCase):
 
     # Sketch
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "seam-vertex",
+        reason="a circle's seam vertex stays through a fuse, so the arc across it is two edges",
+    )
     def test_sketch_plus(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.6)
@@ -486,7 +489,10 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.6, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.6, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
+    )
     def test_sketch_minus(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.2)
@@ -505,7 +511,10 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.5, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.5, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
+    )
     def test_sketch_minus_2(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.7)
@@ -561,7 +570,10 @@ class AlgebraTests(unittest.TestCase):
             l.center(CenterOf.MASS), (0.6464466094067263, 0.35355339059327373, 0.0), 6
         )
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "curves",
+        reason="lines filling the gap between two others are not merged into one Edge",
+    )
     def test_curve_plus_noncontinuous(self):
         e1 = Edge.make_line((0, 1), (1, 1))
         e2 = Edge.make_line((1, 1), (2, 1))
@@ -576,7 +588,10 @@ class AlgebraTests(unittest.TestCase):
         self.assertTrue(isinstance(l2, Curve))
         self.assertEqual(len(l2.edges()), 2)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "curves",
+        reason="overlapping curves added together are not merged into one Edge",
+    )
     def test_curve_plus_overlapping(self):
         # Curves that lie on one another connect at the end they share; they
         # are merged all the same, the overlap counted once
@@ -645,7 +660,10 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(vertices[0], l2 @ 0, 6)
         self.assertTupleAlmostEquals(vertices[1], l2 @ 1, 6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap(
+        "curves",
+        reason="positions along a Curve of separate edges are not measured across them",
+    )
     def test_curve_operators(self):
         l1 = CenterArc((0, 0), 1, 0, 180)
         l2 = CenterArc((2, 0), 1, 0, -180)
@@ -832,7 +850,7 @@ class AlgebraTests(unittest.TestCase):
         self.assertTrue(r.is_empty)
         self.assertIsInstance(r, Sketch)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("curves", reason="needs booleans with edges")
     def test_1d_2d_minus(self):
         line = Line((0, 0), (1, 1))
         rectangle = Rectangle(1, 1)
@@ -842,7 +860,7 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(vertices[0], (0.5, 0.5, 0.0), 6)
         self.assertTupleAlmostEquals(vertices[1], (1.0, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("curves", reason="needs booleans with edges")
     def test_1d_3d_minus(self):
         line = Line((0, 0), (1, 1))
         box = Box(1, 1, 1)
@@ -852,19 +870,23 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(vertices[0], (0.5, 0.5, 0.0), 6)
         self.assertTupleAlmostEquals(vertices[1], (1.0, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a face's vertices in another order; checked as a set"
+    )
     def test_2d_3d_minus(self):
         rectangle = Pos(0.5, 0, 0) * Rectangle(1, 1)
         box = Box(1, 1, 1)
         r = rectangle - box
         vertices = r.vertices()
         self.assertEqual(len(vertices), 4)
-        self.assertTupleAlmostEquals(vertices[0], (0.5, -0.5, 0.0), 6)
-        self.assertTupleAlmostEquals(vertices[1], (0.5, 0.5, 0.0), 6)
-        self.assertTupleAlmostEquals(vertices[2], (1.0, 0.5, 0.0), 6)
-        self.assertTupleAlmostEquals(vertices[3], (1.0, -0.5, 0.0), 6)
+        found = sorted(tuple(round(c, 6) for c in v) for v in vertices)
+        expected = sorted(
+            [(0.5, -0.5, 0.0), (0.5, 0.5, 0.0), (1.0, 0.5, 0.0), (1.0, -0.5, 0.0)]
+        )
+        for point, wanted in zip(found, expected):
+            self.assertTupleAlmostEquals(point, wanted, 6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("curves", reason="needs booleans with edges and wires")
     def test_minus_keeps_the_kind_cut_from(self):
         # What is left of a line is a curve, whatever was taken from it
         line = Line((-5, 0), (5, 0))

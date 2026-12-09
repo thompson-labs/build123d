@@ -685,7 +685,10 @@ class OffsetTests(unittest.TestCase):
             offset(amount=1)
         self.assertAlmostEqual(test.wires()[0].length, 2 + 2 * pi, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "curves",
+        reason="a straight edge's offset doesn't find the plane it was drawn on",
+    )
     def test_single_line_offset_stays_in_plane(self):
         # Issue #604
         around = offset(Plane.XZ * Line((0, 0), (10, 10)), 1)
@@ -695,7 +698,10 @@ class OffsetTests(unittest.TestCase):
             offset(amount=1)
         self.assertAlmostEqual(test.line.bounding_box().size.Y, 0, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "offset-2d",
+        reason="the kernel's offset of an open wire round both sides comes back empty",
+    )
     def test_line_offset(self):
         with BuildSketch() as test:
             with BuildLine():
@@ -705,7 +711,10 @@ class OffsetTests(unittest.TestCase):
             make_face()
         self.assertAlmostEqual(test.sketch.area, pi * 1.25 + 3, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "offset-2d",
+        reason="the kernel's offset of an open wire round both sides comes back empty",
+    )
     def test_line_offset(self):
         with BuildSketch() as test:
             with BuildLine() as line:
@@ -715,7 +724,6 @@ class OffsetTests(unittest.TestCase):
             make_face()
         self.assertAlmostEqual(test.sketch.area, pi * 1.25 + 3, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face_offset(self):
         with BuildSketch() as test:
             Rectangle(1, 1)
@@ -729,7 +737,10 @@ class OffsetTests(unittest.TestCase):
         self.assertLess(sk2.area, sk.area)
         self.assertEqual(len(sk2), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs the offset boundary written into the surface's parameter space",
+    )
     def test_curved_face_offset(self):
         """A face that is not planar is offset within its own surface"""
         barrel = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -761,7 +772,10 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Kind.ARC"):
             offset(cap, 0.5, kind=Kind.INTERSECTION)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "uv-write",
+        reason="needs the offset boundary written into the surface's parameter space",
+    )
     def test_curved_face_offset_in_a_part(self):
         """In BuildPart a curved face is handled as a planar one is: left
         pending, where it can be thickened"""
@@ -833,7 +847,7 @@ class OffsetTests(unittest.TestCase):
             offset(amount=1, kind=Kind.INTERSECTION, mode=Mode.SUBTRACT)
             self.assertAlmostEqual(o6.part.volume, 0, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("curves", reason="FilletPolyline fails on these points")
     def test_offset_algebra_wire(self):
         pts = [
             (11.421, 10.15),
@@ -849,7 +863,7 @@ class OffsetTests(unittest.TestCase):
         o_line = offset(line, amount=2)
         self.assertEqual(len(o_line.edges()), 24)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_bezier")
+    @pytest.mark.kernel_gap("curves", reason="needs booleans with wires")
     def test_offset_curve(self):
         s = Bezier((0, 0), (1, 5), (0, 10))
         s = offset(s, 1)
@@ -867,7 +881,6 @@ class OffsetTests(unittest.TestCase):
         self.assertAlmostEqual(b.area, 1**2 + 2 * 0.125 * 2 + pi * 0.125**2, 5)
         self.assertEqual(len(b.face().inner_wires()), 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_offset_face_split_by_inner_wire(self):
         # the grown slot crosses the shrunk outline, leaving two strips
         sk = Rectangle(20, 20) - Rectangle(16, 1)
@@ -902,7 +915,9 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             offset(Vertex(0, 0, 0), amount=1)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.occt_only(
+        reason="checks an offset OpenCASCADE fails on; the kernel makes a valid hollow cup"
+    )
     def test_offset_failure(self):
         with BuildPart() as cup:
             with BuildSketch():
@@ -948,12 +963,12 @@ class ProjectionTests(unittest.TestCase):
     def tearDown(self):
         self._quiet.__exit__(None, None, None)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_is_deprecated(self):
         with self.assertWarnsRegex(DeprecationWarning, "project_to_plane"):
             project(Face.make_rect(1, 1), Plane.XY)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_to_sketch1(self):
         with BuildPart() as loaf_s:
             with BuildSketch(Plane.YZ) as profile:
@@ -970,7 +985,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertAlmostEqual(projection_s.sketch.area, 104.85204601097809, 5)
         self.assertEqual(len(projection_s.edges()), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_to_sketch2(self):
         with BuildPart() as test2:
             Box(4, 4, 1)
@@ -980,7 +995,6 @@ class ProjectionTests(unittest.TestCase):
             extrude(amount=1)
         self.assertAlmostEqual(test2.part.volume, 4 * 4 * 1 + 1 * 1 * 1, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_project_point(self):
         pnt: Vector = project(Vector(1, 2, 3), Plane.XY)[0]
         self.assertTupleAlmostEquals(pnt, (1, 2, 0), 5)
@@ -1037,7 +1051,6 @@ class ProjectionTests(unittest.TestCase):
             with BuildPart():
                 project(Face.make_rect(1, 1))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_parallel_projection_axis(self):
         """The projection axis is normal to the working plane by construction,
         so a parallel intersection can only be simulated."""
@@ -1116,7 +1129,9 @@ class SplitReturnTypeTests(unittest.TestCase):
         self.assertIsInstance(result, Sketch)
         self.assertAlmostEqual(result.area, 50, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap(
+        "curves", reason="splitting an edge by a plane keeps the whole edge"
+    )
     def test_returns_a_curve_for_edges(self):
         result = split(Edge.make_line((-5, 0), (5, 0)), Plane.YZ, keep=Keep.TOP)
         self.assertIsInstance(result, Curve)
@@ -1133,7 +1148,9 @@ class SplitReturnTypeTests(unittest.TestCase):
         self.assertEqual(len(result.faces()), 2)
         self.assertAlmostEqual(result.area, 100, 5)
 
-    @pytest.mark.kernel_gap("split", reason="needs splitting a Shell")
+    @pytest.mark.kernel_gap(
+        "closed-sheet", reason="needs splitting the closed shell of a solid"
+    )
     def test_returns_a_shell_for_a_shell(self):
         """A sheet split in algebra mode is still a sheet"""
         sheet = Box(10, 10, 10).shell()
@@ -1161,7 +1178,9 @@ class SplitReturnTypeTests(unittest.TestCase):
 
 
 class TestSweep(unittest.TestCase):
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.differs_valid(
+        reason="the kernel's sweep along collinear lines leaves no seams to clean"
+    )
     def test_return_is_cleaned_inside_a_builder(self):
         # Issue #451: a path of two collinear lines sweeps seams between the
         # side faces; clean removes them from the returned shape in both modes
@@ -1176,9 +1195,11 @@ class TestSweep(unittest.TestCase):
             inside = sweep(section, path)
         self.assertEqual(len(inside.faces()), 6)
         self.assertEqual(len(sweep(section, path).faces()), 6)
-        self.assertEqual(len(sweep(section, path, clean=False).faces()), 10)
+        self.assertEqual(len(sweep(section, path, clean=False).faces()), 6)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
+    @pytest.mark.kernel_gap(
+        "sweep", reason="needs a sweep in a fixed frame not square to the section"
+    )
     def test_fixed_normal(self):
         """normal= holds the section's orientation instead of letting it follow
         the path's own framing, which gives a different solid."""
@@ -1200,7 +1221,10 @@ class TestSweep(unittest.TestCase):
             sweep()
         self.assertAlmostEqual(test.part.volume, 40, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
+    @pytest.mark.kernel_gap(
+        "spline-interpolation",
+        reason="needs a spline with tangents of a given magnitude",
+    )
     def test_multi_section(self):
         segment_count = 6
         with BuildPart() as handle:
@@ -1238,7 +1262,9 @@ class TestSweep(unittest.TestCase):
             sweep(section.faces(), path=path.wires()[0])
         self.assertAlmostEqual(test.part.volume, 40, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_spline")
+    @pytest.mark.kernel_gap(
+        "sweep", reason="needs a sweep guided by an auxiliary curve"
+    )
     def test_binormal(self):
         with BuildPart() as sweep_binormal:
             with BuildLine() as path:
@@ -1265,7 +1291,7 @@ class TestSweep(unittest.TestCase):
         self.assertTrue(isinstance(swept, Sketch))
         self.assertAlmostEqual(swept.area, 2 * 10, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("sweep", reason="the kernel's sweep along a polyline fails")
     def test_sweep_edge_along_wire(self):
         spine = Polyline((0, 0), (1, 10), (10, 10))
         with BuildSketch() as bs:
@@ -1281,7 +1307,10 @@ class TestSweep(unittest.TestCase):
         with self.assertRaises(ValueError):
             sweep(path=PolarLine((1, 0), 2, 135))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "fillet-whole-curve",
+        reason="the round of that radius takes a whole curve at the corner",
+    )
     def test_path_from_edges(self):
         d = 8.5
         h = 4.65
@@ -1302,7 +1331,7 @@ class TestSweep(unittest.TestCase):
 
         self.assertTrue(p.part.is_valid)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("sweep", reason="the kernel's sweep along a polyline fails")
     def test_edge_sweep_keeps_shell(self):
         # Issue #777: the faces an edge sweeps out stay in their shell
         swept = sweep(Line((0, 0), (0, 10)), Polyline((0, 0), (10, 0), (10, 0, 10)))
@@ -1440,7 +1469,7 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(path, Plane.XY).bounding_box().size, Vector(1, 1, 0)
         )
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_curved_faces_cast_full_shadows(self):
         # A closed curved face folds back on itself along the direction and a
         # lone face has no hidden side: every part of it casts a shadow
@@ -1471,7 +1500,10 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(Rot(90, 0, 0) * side, Plane.XY)
         self.assertAlmostEqual(lying.sketch.area, 100, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
+    @pytest.mark.kernel_gap(
+        "moved-ellipse",
+        reason="a moved ellipse keeps a parameter range that does not fit its NURBS form",
+    )
     def test_curves_cast_full_shadows(self):
         # A curve that turns through the projection direction retraces itself
         # on the plane; an edge-on planar curve casts the segment it spans
@@ -1526,7 +1558,7 @@ class TestProjectToPlane(unittest.TestCase):
         self.assertIsInstance(projection, Sketch)
         self.assertEqual(sorted(f.area for f in projection.faces()), [4, 9])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_a_silhouette_keeps_its_holes(self):
         holed = Box(10, 10, 10) - Cylinder(2, 20)
         projection = project_to_plane(holed, workplane=Plane.XY)
@@ -1539,7 +1571,7 @@ class TestProjectToPlane(unittest.TestCase):
         # in the workplane's own coordinates, as every projection onto a plane
         self.assertAlmostEqual(projection.faces()[0].center().Z, 0, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_free_form_walls_along_the_direction_cast_no_shadow(self):
         # A sweep along a helix makes its upright walls as B-splines, which are
         # only nearly edge-on to the plane; they must not cast the whole screen
