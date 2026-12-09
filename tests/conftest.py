@@ -2,6 +2,14 @@
 
 import pytest
 
+import port_triage
+
+
+def pytest_configure(config):
+    """Triage markers and the outcome report used by the kernel port."""
+    config.pluginmanager.register(port_triage, "port_triage")
+    port_triage.register(config)
+
 
 @pytest.fixture(autouse=True)
 def _tmp_path_on_test_instance(request, tmp_path):

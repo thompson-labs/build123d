@@ -119,6 +119,15 @@ write_to = "src/build123d/_version.py"
 target-version = ["py311", "py312", "py313", "py314"]
 line-length = 88
 
+[tool.pytest.ini_options]
+# Triage markers for running the suite on a kernel other than OpenCASCADE;
+# see tests/port_triage.py.
+markers = [
+    "kernel_gap(id, reason): the kernel lacks a capability this test needs; id names the gap",
+    "occt_only(reason): the test checks an OpenCASCADE-only object or file",
+    "differs_valid(reason): a correct result in a different form; the test was adjusted to accept it",
+]
+
 [tool.coverage.run]
 plugins = ["covdefaults"]
 source = ["build123d"]

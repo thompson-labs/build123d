@@ -1,0 +1,104 @@
+name: port
+
+# Builds the solidcore binding, runs the test suite on it with the triage
+# report, scores the example and doc scripts against stock build123d, and
+# regenerates port/STATUS.md. See port/README.md.
+
+on:
+  push:
+    branches: [solidcore, "sc/**"]
+  pull_request:
+    branches: [solidcore]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  # The release the port starts from; the scoreboard's answer key.
+  STOCK_BUILD123D: "build123d==0.14.0"
+  RESULTS: port-results
+
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b #v8.1.0
+        with:
+          enable-cache: false
+          python-version: ${{ env.PYTHON_VERSION }}
+          activate-environment: true
+
+      - name: Build and install the solidcore binding
+        shell: bash
+        run: |
+          if [ ! -f solidcore_py/pyproject.toml ]; then
+            echo "solidcore_py/ does not exist yet; nothing to build"
+            exit 0
+          fi
+          rustup toolchain install stable --profile minimal
+          cargo --version
+          # maturin is the build backend named in solidcore_py/pyproject.toml
+          uv pip install ./solidcore_py
+          python -c "import solidcore_py; print('binding', solidcore_py.__file__)"
+
+      - name: Install the fork
+        shell: bash
+        run: |
+          uv pip install -e ".[development]"
+          python -c "import build123d, sys; print(build123d.__version__, [m for m in ('OCP', 'solidcore_py') if m in sys.modules])"
+
+      - name: Test
+        id: tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS"
+          BUILD123D_PORT_REPORT="$RESULTS/fork-tests.json" \
+            python -m pytest -n auto --benchmark-disable -q -p no:cacheprovider
+
+      - name: Stock build123d (answer key)
+        shell: bash
+        run: |
+          uv venv /tmp/stock --python "$PYTHON_VERSION"
+          uv pip install --python /tmp/stock/bin/python "$STOCK_BUILD123D"
+
+      - name: Score the example and doc scripts
+        shell: bash
+        run: |
+          python port/scoreboard/run.py --python /tmp/stock/bin/python \
+            --label stock --out "$RESULTS/stock.json" -j 4
+          python port/scoreboard/run.py --python "$(command -v python)" \
+            --label fork --out "$RESULTS/fork.json" -j 4
+          python port/scoreboard/compare.py "$RESULTS/stock.json" "$RESULTS/fork.json" \
+            --out "$RESULTS/scoreboard.json" --md "$RESULTS/scoreboard.md"
+
+      - name: Regenerate the status file
+        if: always()
+        shell: bash
+        run: |
+          args=()
+          [ -f "$RESULTS/fork-tests.json" ] && args+=(--tests "$RESULTS/fork-tests.json")
+          [ -f "$RESULTS/scoreboard.json" ] && args+=(--scoreboard "$RESULTS/scoreboard.json")
+          python port/scoreboard/status.py "${args[@]}" --out port/STATUS.md
+          cat port/STATUS.md >> "$GITHUB_STEP_SUMMARY"
+          cp port/STATUS.md "$RESULTS/"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a #v7.0.1
+        if: always()
+        with:
+          name: port-results
+          path: ${{ env.RESULTS }}
+
+      - name: Fail on untriaged test failures
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "Tests failed that carry no triage marker; see the Test step"
+          exit 1
