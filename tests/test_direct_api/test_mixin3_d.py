@@ -329,7 +329,6 @@ class TestMixin3D(unittest.TestCase):
     def test_is_inside(self):
         self.assertTrue(Solid.make_box(1, 1, 1).is_inside((0.5, 0.5, 0.5)))
 
-    @pytest.mark.kernel_gap("dprism", reason="needs a prismatic feature")
     def test_dprism(self):
         # face
         f = Face.make_rect(0.5, 0.5)

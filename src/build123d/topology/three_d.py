@@ -398,7 +398,34 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             Solid: prismatic feature
         """
-        raise gap("dprism", "a prismatic feature (dprism)")
+        del basis  # the profiles are extruded along their own normals
+        if isinstance(bounds[0], Wire):
+            sorted_profiles = sort_wires_by_build_order(bounds)
+            faces = [Face(p[0], p[1:]) for p in sorted_profiles]
+        else:
+            faces = list(bounds)
+
+        reach = 2 * _max_dimension(self, *faces)
+        shape: Shape = self
+        for face in faces:
+            normal = face.normal_at(face.center())
+            length = reach if (thru_all or depth is None) else depth
+            if up_to_face is not None:
+                length = reach
+            prism = Solid.extrude_taper(face, normal * length, taper)
+            if up_to_face is not None:
+                # what lies before the limit, seen from the profile
+                pieces = prism.split(up_to_face, keep=Keep.ALL)
+                start = face.center()
+                kept = [p for p in pieces if p.distance(Vertex(start)) < TOLERANCE]
+                if not kept:
+                    raise ValueError("the profile does not reach the limit face")
+                prism = kept[0]
+            shape = shape.fuse(prism) if additive else shape.cut(prism)
+
+        result = self.__class__(shape.wrapped)
+        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
 
     def fillet(self, radius: float, edge_list: Iterable[Edge]) -> Solid | Part:
         """Fillet
