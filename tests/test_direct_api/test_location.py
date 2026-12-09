@@ -36,7 +36,7 @@ import pytest
 from build123d.build_enums import Extrinsic, Intrinsic
 from build123d.geometry import Axis, Location, Plane, Pos, Vector
 
-try:  # tests that need these are marked occt_only or kernel_gap("topology")
+try:  # tests that need these are marked occt_only or kernel_gap
     from OCP.gp import (
         gp_Ax1,
         gp_Dir,
@@ -352,7 +352,6 @@ class TestLocation(unittest.TestCase):
         self.assertAlmostEqual(n_loc.position, (1, 2, 3), 5)
         self.assertAlmostEqual(n_loc.orientation, (180, -35, -127), 5)
 
-    @pytest.mark.kernel_gap("topology")
     def test_mult_iterable(self):
         locs = Location((1, 2, 0)) * GridLocations(4, 4, 2, 1)
         self.assertAlmostEqual(locs[0].position, (-1, 2, 0), 5)
@@ -380,7 +379,7 @@ class TestLocation(unittest.TestCase):
         self.assertAlmostEqual(i.position, (1, 0, 0), 5)
         self.assertAlmostEqual(i.orientation, l.orientation, 5)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_intersection(self):
         e = Edge.make_line((0, 0, 0), (1, 1, 1))
         l0 = e.location_at(0)

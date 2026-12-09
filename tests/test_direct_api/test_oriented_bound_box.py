@@ -42,7 +42,6 @@ except ImportError:
 
 
 class TestOrientedBoundBox(unittest.TestCase):
-    @pytest.mark.kernel_gap("topology")
     def test_size_and_diagonal(self):
         # Create a unit cube (with one corner at the origin).
         cube = Solid.make_box(1, 1, 1)
@@ -58,7 +57,6 @@ class TestOrientedBoundBox(unittest.TestCase):
         expected_diag = math.sqrt(3)
         self.assertAlmostEqual(obb.diagonal, expected_diag, places=6)
 
-    @pytest.mark.kernel_gap("topology")
     def test_center(self):
         # For a cube made at the origin, the center should be at (0.5, 0.5, 0.5)
         cube = Solid.make_box(1, 1, 1)
@@ -68,7 +66,6 @@ class TestOrientedBoundBox(unittest.TestCase):
         self.assertAlmostEqual(center.Y, 0.5, places=6)
         self.assertAlmostEqual(center.Z, 0.5, places=6)
 
-    @pytest.mark.kernel_gap("topology")
     def test_directions_are_unit_vectors(self):
         # Create a rotated cube so the direction vectors are non-trivial.
         cube = Rot(45, 45, 0) * Solid.make_box(1, 1, 1)
@@ -78,7 +75,6 @@ class TestOrientedBoundBox(unittest.TestCase):
         for direction in (obb.x_direction, obb.y_direction, obb.z_direction):
             self.assertAlmostEqual(direction.length, 1.0, places=6)
 
-    @pytest.mark.kernel_gap("topology")
     def test_is_outside(self):
         # For a unit cube, test a point inside and a point clearly outside.
         cube = Solid.make_box(1, 1, 1)
@@ -92,7 +88,6 @@ class TestOrientedBoundBox(unittest.TestCase):
         outside_point = Vector(10, 10, 10)
         self.assertTrue(obb.is_outside(outside_point))
 
-    @pytest.mark.kernel_gap("topology")
     def test_is_completely_inside(self):
         # Create a larger cube and a smaller cube that is centered within it.
         large_cube = Solid.make_box(2, 2, 2)
@@ -130,7 +125,7 @@ class TestOrientedBoundBox(unittest.TestCase):
         self.assertAlmostEqual(center1.Y, center2.Y, places=6)
         self.assertAlmostEqual(center1.Z, center2.Z, places=6)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_plane(self):
         # Note: Orientation of plan may not be consistent across platforms
         rect = Rot(Z=10) * Face.make_rect(1, 2)
@@ -144,7 +139,6 @@ class TestOrientedBoundBox(unittest.TestCase):
             )
         )
 
-    @pytest.mark.kernel_gap("topology")
     def test_repr(self):
         # Create a simple unit cube OBB.
         obb = OrientedBoundBox(Solid.make_box(1, 1, 1))
@@ -182,7 +176,6 @@ class TestOrientedBoundBox(unittest.TestCase):
         self.assertAlmostEqual(size.Y, 1.0, places=6)
         self.assertAlmostEqual(size.Z, 1.0, places=6)
 
-    @pytest.mark.kernel_gap("topology")
     def test_rotated_cube_corners(self):
         # Create a cube of size 2x2x2 rotated by 45 degrees around each axis.
         rotated_cube = Rot(45, 45, 45) * Box(2, 2, 2)
@@ -206,7 +199,7 @@ class TestOrientedBoundBox(unittest.TestCase):
             distance = (corner - center).length
             self.assertAlmostEqual(distance, expected_distance, places=6)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_planar_face_corners(self):
         """
         Test that a planar face returns four unique corner points.
@@ -243,7 +236,7 @@ class TestOrientedBoundBox(unittest.TestCase):
             area = sum(f.area for f in face.intersect(poly).faces())
             self.assertAlmostEqual(area, face.area, 5)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_line_corners(self):
         """
         Test that a straight line returns two unique endpoints.
@@ -272,7 +265,6 @@ class TestOrientedBoundBox(unittest.TestCase):
             self.assertEqual(len(corners), 2)
             self.assertTrue(Vector(end) in corners)
 
-    @pytest.mark.kernel_gap("topology")
     def test_location(self):
         # Create a unit cube.
         cube = Solid.make_box(1, 1, 1)

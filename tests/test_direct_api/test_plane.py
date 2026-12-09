@@ -176,7 +176,7 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(TypeError):
             Plane([object(), object(), object()])
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_plane_init_from_face(self):
         # from a face
         f = Face.make_rect(1, 2).located(Location((1, 2, 3), (45, 0, 45)))
@@ -250,7 +250,7 @@ class TestPlane(unittest.TestCase):
         self.assertAlmostEqual(p.x_dir, (math.sqrt(2) / 2, 0.5, 0.5), 6)
         self.assertAlmostEqual(p.z_dir, (0, -math.sqrt(2) / 2, math.sqrt(2) / 2), 6)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_plane_from_face_with_origin_warns(self):
         face = Face.make_rect(1, 1)
         for args, kwargs in [
@@ -428,7 +428,6 @@ class TestPlane(unittest.TestCase):
         p1, p2 = Plane.XZ.offset(1), Plane.ZY.offset(-2)
         self.assertEqual((p1, p2) * p, [Location(p1) * p, Location(p2) * p])
 
-    @pytest.mark.kernel_gap("topology")
     def test_plane_mul_shape(self):
         p = Plane.XY.offset(2)
         self.assertEqual(
@@ -441,7 +440,9 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.to_local_coords("box")
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a box's vertices in another order; checked as a set"
+    )
     def test_plane_methods(self):
         p = Plane(origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 1, 0))
         # Test translation to local coordinates
@@ -457,10 +458,12 @@ class TestPlane(unittest.TestCase):
             (1, -1, 1),
             (1, 0, 1),
         ]
-        for i, target_point in enumerate(target_vertices):
-            np.testing.assert_allclose(target_point, local_box_vertices[i], 1e-7)
+        # the kernel lists a box's vertices in another order than OpenCASCADE
+        self.assertEqual(
+            sorted(np.round(local_box_vertices, 7).tolist()),
+            sorted(np.round(target_vertices, 7).tolist()),
+        )
 
-    @pytest.mark.kernel_gap("topology")
     def test_localize_vertex(self):
         v_x, v_y, v_z = (random.random(), random.random(), random.random())
         vertex = Vertex(v_x, v_y, v_z)
@@ -471,7 +474,6 @@ class TestPlane(unittest.TestCase):
             Vector(Plane.YZ.to_local_coords(vertex)), (v_y, v_z, v_x), 5
         )
 
-    @pytest.mark.kernel_gap("topology")
     def test_localize_bound_box(self):
         """A box is its own bounding box, so its bounding box moved to a plane
         is the bounding box of the box moved to that plane"""
@@ -509,7 +511,7 @@ class TestPlane(unittest.TestCase):
             "Plane: (origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 0, 1))",
         )
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_shift_origin_axis(self):
         cyl = Cylinder(1, 2, align=Align.MIN)
         top = cyl.faces().sort_by(Axis.Z)[-1]
@@ -522,7 +524,7 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-2, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, math.pi * (1**2 - 0.5**2) * 2, 5)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_shift_origin_vertex(self):
         box = Box(1, 1, 1, align=Align.MIN)
         front = box.faces().sort_by(Axis.X)[-1]
@@ -537,7 +539,7 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-1, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, 1**3 - math.pi * (0.5**2) * 1, 5)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shift_origin_vector(self):
         with BuildPart() as p:
             Box(4, 4, 2)
@@ -600,7 +602,7 @@ class TestPlane(unittest.TestCase):
             with self.subTest(point=point), self.assertRaises(ValueError):
                 plane.shift_origin(point)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_shift_origin_shape_errors(self):
         with self.assertRaises(ValueError):
             Plane.XY.shift_origin(Vertex(1, 1, 1))
@@ -770,7 +772,7 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             Plane.XY.intersect(pln=Plane.XZ)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_from_non_planar_face(self):
         flat = Face.make_rect(1, 1)
         pln = Plane(flat)
@@ -781,7 +783,7 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             pln = Plane(cyl)
 
-    @pytest.mark.kernel_gap("topology")
+    @pytest.mark.kernel_gap("faces", reason="needs an unbounded face on a plane")
     def test_plane_intersect_shape(self):
         section = Plane.XY.intersect(Solid.make_box(1, 2, 3, Plane.XY.offset(-1.5)))
         self.assertEqual(len(section.solids()), 0)
