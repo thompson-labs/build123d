@@ -491,7 +491,7 @@ class TestSolidDraft(unittest.TestCase):
         self.assertIn("Draft could not be added", str(cm.exception))
 
     @patch.object(
-        build123d.topology.three_d.BRepOffsetAPI_DraftAngle,
+        BRepOffsetAPI_DraftAngle,
         "Build",
         side_effect=StdFail_NotDone,
     )

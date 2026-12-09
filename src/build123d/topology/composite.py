@@ -86,6 +86,7 @@ from .shape_core import (
     Joint,
     JointDict,
 
+    _children_of,
     _mass_properties,
     _matrix_of,
 )
@@ -140,8 +141,8 @@ class Compound(Mixin3D[Group]):
         elif isinstance(obj, kernel.Body) and obj.kind == "empty":
             topods_compound = None
         else:
-            # a single value is a compound of one
-            topods_compound = Group((obj,))
+            # a single value is wrapped as it is, as a Part may hold one Solid
+            topods_compound = obj
 
         super().__init__(
             obj=topods_compound,
@@ -399,8 +400,13 @@ class Compound(Mixin3D[Group]):
 
         if self.is_empty:
             return
-        for value in self.wrapped.placed_items():
-            yield Compound.cast(value)
+        if isinstance(self.wrapped, Group):
+            for value in self.wrapped.placed_items():
+                yield Compound.cast(value)
+        else:
+            # a bare value: its direct sub-shapes
+            for value in _children_of(self.wrapped):
+                yield Compound.cast(value)
 
     def __len__(self) -> int:
         """Return the number of subshapes"""

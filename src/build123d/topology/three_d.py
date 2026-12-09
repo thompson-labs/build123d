@@ -55,6 +55,7 @@ license:
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
 
@@ -191,9 +192,12 @@ class Mixin3D(Shape[TOPODS]):
         raise gap("extrude", "extruding a face into a solid")
 
     @staticmethod
-    def _make_3d_result(bodies: list[Body]) -> Solid | Part:
+    def _make_3d_result(bodies: Any) -> Solid | Part:
         """Wrap the bodies of a 3D operation's result as topology, not as the
-        source subclass: a Solid for one, a Part for several."""
+        source subclass: a Solid for one, a Part for several. ``bodies`` is a
+        list of bodies or a kernel value holding them."""
+        if not isinstance(bodies, (list, tuple)):
+            bodies = kernel.bodies(bodies, "a 3D result")
         values = [lump for body in bodies for lump in kernel.result_values(body)]
         if len(values) == 1:
             return Solid(values[0])
@@ -278,6 +282,8 @@ class Mixin3D(Shape[TOPODS]):
             raise gap("asymmetric-chamfer", "a chamfer with two different lengths")
         try:
             new_shape = self._make_3d_result(self._blend("chamfer", edge_list, length))
+            if not new_shape.is_valid:
+                raise KernelError("the chamfered shape is not valid")
         except KernelGapError:
             raise
         except KernelError as err:
@@ -332,6 +338,8 @@ class Mixin3D(Shape[TOPODS]):
         """
         try:
             new_shape = self._make_3d_result(self._blend("fillet", edge_list, radius))
+            if not new_shape.is_valid:
+                raise KernelError("the filleted shape is not valid")
         except KernelGapError:
             raise
         except KernelError as err:
@@ -1172,13 +1180,9 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: Full or partial cone
         """
-        if angle != 360:
-            raise gap("partial-primitive", "a cone of less than a full turn")
-        return cls(
-            sc.make_cone(
-                base_radius, top_radius, height, placement=_matrix_of(plane.location)
-            )
-        )
+        body = sc.make_cone(base_radius, top_radius, height)
+        size = max(base_radius, top_radius, abs(height))
+        return cls(_placed_part(_sector_of(body, angle, size), plane))
 
     @classmethod
     def make_cylinder(
@@ -1201,9 +1205,12 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: Full or partial cylinder
         """
-        if angle != 360:
-            raise gap("partial-primitive", "a cylinder of less than a full turn")
-        return cls(sc.make_cylinder(radius, height, placement=_matrix_of(plane.location)))
+        if angle == 360:
+            return cls(
+                sc.make_cylinder(radius, height, placement=_matrix_of(plane.location))
+            )
+        body = sc.make_cylinder(radius, height)
+        return cls(_placed_part(_sector_of(body, angle, max(radius, height)), plane))
 
     @classmethod
     def loft(cls, objs: Iterable[Vertex | Wire], ruled: bool = False) -> Solid:
@@ -1258,9 +1265,10 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: sphere
         """
-        if (angle1, angle2, angle3) != (-90, 90, 360):
-            raise gap("partial-primitive", "a sphere of less than a full turn")
-        return cls(sc.make_sphere(radius, placement=_matrix_of(plane.location)))
+        if (angle1, angle2, angle3) == (-90, 90, 360):
+            return cls(sc.make_sphere(radius, placement=_matrix_of(plane.location)))
+        body = _latitude_band(sc.make_sphere(radius), radius, angle1, angle2)
+        return cls(_placed_part(_sector_of(body, angle3, radius), plane))
 
     @classmethod
     def make_torus(
@@ -1286,11 +1294,17 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: Full or partial torus
         """
-        if (start_angle, end_angle, major_angle) != (0, 360, 360):
-            raise gap("partial-primitive", "a torus of less than a full turn")
-        return cls(
-            sc.make_torus(major_radius, minor_radius, placement=_matrix_of(plane.location))
-        )
+        if (start_angle, end_angle) != (0, 360):
+            raise gap("partial-primitive", "a torus with part of its tube")
+        if major_angle == 360:
+            return cls(
+                sc.make_torus(
+                    major_radius, minor_radius, placement=_matrix_of(plane.location)
+                )
+            )
+        body = sc.make_torus(major_radius, minor_radius)
+        size = major_radius + minor_radius
+        return cls(_placed_part(_sector_of(body, major_angle, size), plane))
 
     @classmethod
     def make_wedge(
@@ -1505,6 +1519,75 @@ class DraftAngleError(RuntimeError):
 
 
 Shape.register_shape_constructor("Solid", Solid)
+
+
+def _placed_part(body: Body, plane: Plane) -> Body:
+    """A primitive made at the origin, placed on ``plane``"""
+    return kernel.moved(body, _matrix_of(plane.location))
+
+
+def _sector_of(body: Body, angle: float, size: float) -> Body:
+    """The part of a body about the Z axis between the +X direction and
+    ``angle`` degrees anticlockwise from it, as a primitive's arc size is
+
+    ``size`` is a length that encloses the body about the origin.
+    """
+    if angle >= 360:
+        return body
+    if angle <= 0:
+        raise ValueError(f"angle must be positive, not {angle}")
+    # a prism over the sector, its outline well outside the body: chords of
+    # at most 45 degrees at twice the size stay outside a circle of the size
+    steps = max(1, math.ceil(angle / 45))
+    reach = 2.0 * size
+    low, high = -2.0 * size, 2.0 * size
+    points = [(0.0, 0.0, low)] + [
+        (
+            reach * math.cos(math.radians(angle * i / steps)),
+            reach * math.sin(math.radians(angle * i / steps)),
+            low,
+        )
+        for i in range(steps + 1)
+    ]
+    outline = [
+        sc.Curve.line(points[i], points[(i + 1) % len(points)])
+        for i in range(len(points))
+    ]
+    prism = sc.extrude(outline, (0.0, 0.0, 1.0), high - low)
+    found = sc.intersect(body, prism)
+    if found is None:
+        raise ValueError("the sector holds nothing of the shape")
+    return found
+
+
+def _latitude_band(body: Body, radius: float, low: float, high: float) -> Body:
+    """The part of a sphere centred on the origin between two latitudes, in
+    degrees from the XY plane, cut off flat as a sphere's angle1 and angle2 do"""
+    if not -90 <= low < high <= 90:
+        raise ValueError("the latitudes must satisfy -90 <= angle1 < angle2 <= 90")
+    size = 2.0 * radius
+    result: Body | None = body
+    for latitude, keep_above in ((low, True), (high, False)):
+        if abs(latitude) >= 90 or result is None:
+            continue
+        level = radius * math.sin(math.radians(latitude))
+        # the half space on the side cut away
+        bottom = level - size if keep_above else level
+        away = sc.make_box(
+            2 * size,
+            2 * size,
+            size,
+            placement=[
+                [1, 0, 0, -size],
+                [0, 1, 0, -size],
+                [0, 0, 1, bottom],
+                [0, 0, 0, 1],
+            ],
+        )
+        result = sc.cut(result, away)
+    if result is None:
+        raise ValueError("the latitudes hold nothing of the shape")
+    return result
 
 
 def _has_edges_rounded_by_arcs(

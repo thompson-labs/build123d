@@ -938,9 +938,9 @@ class Mixin1D(Shape[TOPODS]):
 
         """
         value = self.wrapped
-        if isinstance(value, Chain):
+        if isinstance(value, kernel.WIRES):
             # Wire: the radius of the first edge
-            value = value[0]
+            value = kernel.wire_edges(value)[0]
         found = kernel.curve_type(value)
         if found.kind != "circle" or found.radius is None:
             raise ValueError("Shape could not be reduced to a circle")
@@ -4167,7 +4167,7 @@ class Wire(Mixin1D[TopoDS_Wire]):
 
         if args:
             l_a = len(args)
-            if isinstance(args[0], (Chain, TopoDS_Wire)):
+            if isinstance(args[0], kernel.WIRES + (TopoDS_Wire,)):
                 obj, label, color, parent = args[:4] + (None,) * (4 - l_a)
             elif isinstance(args[0], Edge):
                 edge, label, color, parent = args[:4] + (None,) * (4 - l_a)
@@ -4279,7 +4279,11 @@ class Wire(Mixin1D[TopoDS_Wire]):
         parts: list[Any] = []
         for value in values:
             # a wire's edges are its own: a wire within it adds its edges
-            parts.extend(value if isinstance(value, Chain) else [value])
+            parts.extend(
+                kernel.wire_edges(value) if isinstance(value, kernel.WIRES) else [value]
+            )
+        if all(isinstance(p, kernel.Curve) for p in parts):
+            return kernel.free_wire(parts, sequence=sequenced)
         return Chain(parts)
 
     @classmethod
@@ -4668,7 +4672,7 @@ class Wire(Mixin1D[TopoDS_Wire]):
         if self.is_empty:
             return ShapeList()
         edge_list: ShapeList[Edge] = ShapeList()
-        for value in dict.fromkeys(self.wrapped):
+        for value in dict.fromkeys(kernel.wire_edges(self.wrapped)):
             next_edge = Edge(value)
             # pylint: disable=attribute-defined-outside-init
             next_edge._extracted_from(self)
@@ -5385,15 +5389,9 @@ def _frame_normal(
     return across / size
 
 
-def _edge_is_seam_of(edge: TopoDS_Edge, face: TopoDS_Face) -> bool:
+def _edge_is_seam_of(edge: Any, face: Any) -> bool:
     """Does ``face`` meet itself along ``edge``, as a cylinder does at its seam?"""
-    count = 0
-    explorer = TopExp_Explorer(face, ta.TopAbs_EDGE)
-    while explorer.More():
-        if explorer.Current().IsSame(edge):
-            count += 1
-        explorer.Next()
-    return count > 1
+    return sum(e == edge for loop in face.loops() for e in loop) > 1
 
 
 def _edge_as_bounded_by(face: TopoDS_Face, edge: TopoDS_Edge) -> TopoDS_Edge:
@@ -5407,54 +5405,56 @@ def _edge_as_bounded_by(face: TopoDS_Face, edge: TopoDS_Edge) -> TopoDS_Edge:
 
 
 def _dihedral_convexity(
-    edge: TopoDS_Edge,
-    face1: TopoDS_Face,
-    face2: TopoDS_Face,
+    edge: Any,
+    face1: Any,
+    face2: Any,
     samples: int = 7,
     sin_tolerance: float = 1e-4,
 ) -> Convexity:
     """Classify the crease between two faces along their shared edge.
 
-    At each sample the outward normals of the two faces and the edge tangent,
-    taken in the direction the second face's boundary runs, give the direction
-    leading from the edge into the second face. That direction dips behind the
+    At each sample the outward normal of the second face and the edge tangent
+    give the direction leading from the edge into the second face. That direction dips behind the
     first face's tangent plane at a convex crease and rises above it at a
     concave one. Normals that agree within ``sin_tolerance`` are a smooth join.
     Samples where either surface is degenerate, as at a cone's apex, are
     skipped.
     """
-    curve = BRepAdaptor_Curve(edge)
-    first, last = curve.FirstParameter(), curve.LastParameter()
-    pcurve1 = BRep_Tool.CurveOnSurface_s(edge, face1, first, last)
-    pcurve2 = BRep_Tool.CurveOnSurface_s(edge, face2, first, last)
-    reversed_in_face2 = (
-        _edge_as_bounded_by(face2, edge).Orientation()
-        == TopAbs_Orientation.TopAbs_REVERSED
-    )
-    props1, props2 = BRepGProp_Face(face1), BRepGProp_Face(face2)
-
+    start, end = edge.interval
+    body = edge.body if isinstance(edge, kernel.EdgeView) else None
+    solid = body if body is not None and body.kind == "solid" else None
     kinds: set[Convexity] = set()
     for i in range(samples):
-        param = first + (last - first) * (i + 0.5) / samples
-        point, tangent = gp_Pnt(), gp_Vec()
-        curve.D1(param, point, tangent)
-        uv1, uv2 = pcurve1.Value(param), pcurve2.Value(param)
-        normal1, normal2 = gp_Vec(), gp_Vec()
-        props1.Normal(uv1.X(), uv1.Y(), point, normal1)
-        props2.Normal(uv2.X(), uv2.Y(), point, normal2)
-        if min(tangent.Magnitude(), normal1.Magnitude(), normal2.Magnitude()) < 1e-12:
+        param = start + (end - start) * (i + 0.5) / samples
+        point = np.asarray(edge.point_at(param), dtype=float)
+        tangent = np.asarray(edge.derivative_at(param), dtype=float)
+        normal1 = _ev.face_normal_at_point(face1, point)
+        normal2 = _ev.face_normal_at_point(face2, point)
+        sizes = [np.linalg.norm(v) for v in (tangent, normal1, normal2)]
+        if min(sizes) < 1e-12:
             continue
-        tangent.Normalize()
-        normal1.Normalize()
-        normal2.Normalize()
-        if normal1.Crossed(normal2).Magnitude() < sin_tolerance:
+        tangent, normal1, normal2 = (
+            v / n for v, n in zip((tangent, normal1, normal2), sizes)
+        )
+        if np.linalg.norm(np.cross(normal1, normal2)) < sin_tolerance:
             kinds.add(Convexity.SMOOTH)
             continue
-        if reversed_in_face2:
-            tangent.Reverse()
-        into_face2 = normal2.Crossed(tangent)
+        step = 1e-4 * max(1.0, float(np.linalg.norm(point)))
+        if solid is not None:
+            # a point just off the edge, on the side of neither face's normal, is
+            # in the material only at a concave crease
+            away = (normal1 - normal2) / np.linalg.norm(normal1 - normal2)
+            inside = solid.classify_point(tuple(point + step * away)) == "inside"
+            kinds.add(Convexity.CONCAVE if inside else Convexity.CONVEX)
+            continue
+        # the direction from the edge into the second face: across the edge,
+        # within the face's tangent plane, on the side the face lies
+        across = np.cross(normal2, tangent)
+        ahead = face2.closest_point(tuple(point + step * across))[2]
+        behind = face2.closest_point(tuple(point - step * across))[2]
+        into_face2 = across if ahead <= behind else -across
         kinds.add(
-            Convexity.CONVEX if into_face2.Dot(normal1) < 0 else Convexity.CONCAVE
+            Convexity.CONVEX if np.dot(into_face2, normal1) < 0 else Convexity.CONCAVE
         )
 
     if not kinds:
@@ -5503,6 +5503,8 @@ kernel.guard_unported(
         "radius",
         "volume",
         "mass",
+        "convexity",
+        "is_interior",
         "_to_param",
         "__matmul__",
         "__mod__",
