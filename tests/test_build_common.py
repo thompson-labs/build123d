@@ -26,6 +26,7 @@ license:
 
 """
 
+import pytest
 import unittest
 from math import pi
 from scipy.linalg import norm as scipy_norm
@@ -102,6 +103,7 @@ class TestFlattenSequence(unittest.TestCase):
             flatten_sequence("a", (1.0, 2.0, 3.0), "e"), ["a", (1.0, 2.0, 3.0), "e"]
         )
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_group_slice(self):
         with BuildSketch() as s3:
             Circle(55 / 2 + 3)
@@ -124,6 +126,7 @@ class TestFlattenSequence(unittest.TestCase):
 class TestBuilder(unittest.TestCase):
     """Test the Builder base class"""
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_label_propagates_to_builder_output(self):
         """Builder labels are applied to the final output on context exit."""
         with BuildPart() as part_builder:
@@ -139,6 +142,7 @@ class TestBuilder(unittest.TestCase):
         self.assertEqual(part_builder.part.label, "part label")
         self.assertEqual(sketch_builder.sketch.label, "sketch label")
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_color_and_material_propagate_to_builder_output(self):
         """Builder color and material reach the placed output, with or without a
         workplane, as the label does"""
@@ -176,6 +180,7 @@ class TestBuilder(unittest.TestCase):
             Box(1, 1, 1)
         self.assertEqual(builder.part.color, Color("red"))
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_attributes_set_on_output_as_last_step_are_kept(self):
         """A label, color or material assigned to the placed output as the last
         step before exit reaches the result, with a workplane, within Locations
@@ -235,6 +240,7 @@ class TestBuilder(unittest.TestCase):
         with self.assertRaises(TypeError):
             builder.material = 42
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_exit(self):
         """test transferring objects to parent"""
         with BuildPart() as outer:
@@ -297,6 +303,7 @@ class TestBuilder(unittest.TestCase):
         self.assertIsNone(probe.builder_context)
         self.assertEqual(probe.object_locations, ())
 
+    @pytest.mark.kernel_gap("curves", reason="needs mixin1D.offset_2d")
     def test_plane_with_no_x(self):
         with BuildPart() as p:
             Box(1, 1, 1)
@@ -306,10 +313,12 @@ class TestBuilder(unittest.TestCase):
             extrude(amount=0.1)
         self.assertAlmostEqual(p.part.volume, 1**3 + 0.1 * (1 - 2 * 0.1) ** 2, 4)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_no_workplane(self):
         with BuildSketch() as s:
             Circle(1)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_vertex(self):
         with BuildLine() as l:
             CenterArc((0, 0), 1, 0, 360)
@@ -321,6 +330,7 @@ class TestBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected exactly one vertex"):
                 l.vertex()
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_edge(self):
         with BuildLine() as l:
             CenterArc((0, 0), 1, 0, 90)
@@ -332,6 +342,7 @@ class TestBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected exactly one edge"):
                 s.edge()
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_wire(self):
         with BuildSketch() as s:
             Rectangle(1, 1)
@@ -343,6 +354,7 @@ class TestBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected exactly one wire"):
                 p.wire()
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face(self):
         with BuildSketch() as s:
             Rectangle(1, 1)
@@ -354,6 +366,7 @@ class TestBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected exactly one face"):
                 p.face()
 
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_solid(self):
         s = Box(1, 1, 1).solid()
         self.assertTrue(isinstance(s, Solid))
@@ -365,6 +378,7 @@ class TestBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected exactly one solid"):
                 p.solid()
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_placements_as_list(self):
         with BuildPart() as p:
             Box(1, 1, 1)
@@ -404,6 +418,10 @@ class TestBuilder(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not accept placement"):
             BuildPart(5)
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.LAST, which needs the kernel's record of what an operation made",
+    )
     def test_select_last_excludes_faces_the_operation_only_rebuilt(self):
         """A cylinder standing on a box: the box top gets a circle cut into it
         but it is not a face the operation created."""
@@ -420,6 +438,10 @@ class TestBuilder(unittest.TestCase):
             # the edges of the new faces, including the circle shared with the top
             self.assertEqual(len(builder.edges(Select.LAST)), 3)
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.LAST, which needs the kernel's record of what an operation made",
+    )
     def test_select_last_and_new_after_a_cut(self):
         with BuildPart() as builder:
             Box(10, 10, 10)
@@ -433,6 +455,10 @@ class TestBuilder(unittest.TestCase):
                 all(e.geom_type == GeomType.CIRCLE for e in builder.edges(Select.NEW))
             )
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.LAST, which needs the kernel's record of what an operation made",
+    )
     def test_select_last_after_a_fillet_is_the_fillet(self):
         with BuildPart() as builder:
             Box(10, 10, 10)
@@ -445,6 +471,7 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(builder.edges(Select.NEW)), 16)
             self.assertEqual(len(builder.edges(Select.LAST)), 16)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_select_last_includes_shared_vertices_of_new_edges(self):
         """The vertex a new edge shares with an old one belongs to the new edge."""
         with BuildLine() as builder:
@@ -454,6 +481,10 @@ class TestBuilder(unittest.TestCase):
             # but neither vertex is new: both existed on the edge that was added
             self.assertEqual(len(builder.vertices(Select.NEW)), 0)
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.LAST, which needs the kernel's record of what an operation made",
+    )
     def test_select_without_a_record_treats_the_unfamiliar_as_new(self):
         """A replacement that arrives with no record of how it was made is
         compared with what was there: identical sub-shapes are untouched, the
@@ -465,6 +496,10 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(builder.faces(Select.NEW)), 6)
             self.assertEqual(len(builder.solids(Select.NEW)), 1)
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.NEW, which needs the kernel's record of what an operation made",
+    )
     def test_new_edges_is_deprecated(self):
         with BuildPart() as builder:
             Box(1, 1, 1)
@@ -472,6 +507,7 @@ class TestBuilder(unittest.TestCase):
             with self.assertWarns(DeprecationWarning):
                 self.assertEqual(len(builder.new_edges), 2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_select_after_a_sketch_chamfer(self):
         """A 2D chamfer records: the chamfer edges are new, the face was rebuilt."""
         with BuildSketch() as sketch:
@@ -481,6 +517,7 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(sketch.edges(Select.LAST)), 4)
             self.assertEqual(len(sketch.faces(Select.LAST)), 0)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_select_after_a_sketch_fillet(self):
         """The custom 2D fillet records: arcs new, trimmed edges and face rebuilt."""
         with BuildSketch() as sketch:
@@ -492,6 +529,7 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(sketch.faces(Select.LAST)), 0)
             self.assertEqual(len(sketch.vertices(Select.NEW)), 8)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_select_after_a_partial_line_fillet(self):
         """One corner filleted: one arc and its two ends are new, nothing else."""
         with BuildLine() as line:
@@ -503,6 +541,7 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(line.vertices(Select.NEW)), 2)
             self.assertEqual(len(line.edges(Select.LAST)), 1)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_select_after_a_line_chamfer(self):
         """The record rides on the wire the operation returns, not on the edges
         the builder breaks it into."""
@@ -512,6 +551,10 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(line.edges()), 8)
             self.assertEqual(len(line.edges(Select.NEW)), 4)
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.NEW, which needs the kernel's record of what an operation made",
+    )
     def test_select_new_for_every_shape_type(self):
         """Select.NEW answers for every type once an operation has a history."""
         with BuildPart() as builder:
@@ -532,6 +575,7 @@ class TestBuilder(unittest.TestCase):
             self.assertEqual(len(builder.solids(Select.NEW)), 1)
             self.assertEqual(len(builder.wires(Select.NEW)), 2)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_multiple(self):
         with BuildPart() as test:
             with BuildLine() as l:
@@ -539,6 +583,7 @@ class TestBuilder(unittest.TestCase):
                 Line((0, 0), (0, 1))
         self.assertEqual(len(test.pending_edges), 2)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_workplane_popping(self):
         # If BuildSketch pushes and pops its workplanes correctly, the order shouldn't matter
         with BuildPart(Plane.XZ) as a:
@@ -556,14 +601,17 @@ class TestBuilder(unittest.TestCase):
 class TestCommonOperations(unittest.TestCase):
     """Test custom operators"""
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_matmul(self):
         self.assertTupleAlmostEquals(
             Edge.make_line((0, 0, 0), (1, 1, 1)) @ 0.5, (0.5, 0.5, 0.5), 5
         )
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_mod(self):
         self.assertTupleAlmostEquals(Wire.make_circle(10) % 0.5, (0, -1, 0), 5)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_helix")
     def test_xor(self):
         helix_loc = Edge.make_helix(2 * pi, 1, 1) ^ 0
         self.assertTupleAlmostEquals(helix_loc.position, (1, 0, 0), 5)
@@ -696,6 +744,7 @@ class TestLocations(unittest.TestCase):
         centers = sorted((s.center().X, s.center().Z) for s in outer.part.solids())
         self.assertEqual(centers, [(-10, 50), (10, 50), (30, 0)])
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_location_times_location_list(self):
         """A Location or Plane times a location list is a location list"""
         grid = GridLocations(1, 1, 2, 1)
@@ -805,6 +854,7 @@ class TestLocations(unittest.TestCase):
         for position in positions:
             self.assertTrue(position.X <= 0 and position.Y <= 0)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_hex_major_radius(self):
         hex = RegularPolygon(1, 6)
         with BuildSketch() as s:
@@ -871,6 +921,7 @@ class TestLocations(unittest.TestCase):
         self.assertTupleAlmostEquals(ort[10], (-0.00, 0.00, -120.00), 2)
         self.assertTupleAlmostEquals(ort[11], (-0.00, 0.00, -120.00), 2)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_from_face(self):
         square = Face.make_rect(1, 1, Plane.XZ)
         with BuildPart():
@@ -888,6 +939,7 @@ class TestLocations(unittest.TestCase):
             loc = Locations(Axis((1, 1, 1), (0, 0, 1))).locations[0]
         self.assertTupleAlmostEquals(loc.position, (1, 1, 1), 5)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_multiplication(self):
         circles = GridLocations(2, 2, 2, 2) * Circle(1)
         self.assertEqual(len(circles), 4)
@@ -930,30 +982,33 @@ class TestProperties(unittest.TestCase):
 class TestRotation(unittest.TestCase):
     """Test the Rotation derived class of Location"""
 
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a box's vertices in another order; checked as a set"
+    )
     def test_init(self):
         thirty_by_three = Rotation(30, 30, 30)
         box_vertices = Solid.make_box(1, 1, 1).moved(thirty_by_three).vertices()
-        self.assertTupleAlmostEquals(tuple(box_vertices[0]), (0.5, -0.4330127, 0.75), 5)
-        self.assertTupleAlmostEquals(tuple(box_vertices[1]), (0.0, 0.0, 0.0), 7)
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[2]), (0.0669872, 0.191987, 1.399519), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[3]), (-0.4330127, 0.625, 0.6495190), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[4]), (1.25, 0.2165063, 0.625), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[5]), (0.75, 0.649519, -0.125), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[6]), (0.816987, 0.841506, 1.274519), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[7]), (0.3169872, 1.2745190, 0.52451905), 5
-        )
+        # the kernel lists a box's vertices in another order than OpenCASCADE
+        expected = [
+            (0.5, -0.4330127, 0.75),
+            (0.0, 0.0, 0.0),
+            (0.0669872, 0.191987, 1.399519),
+            (-0.4330127, 0.625, 0.6495190),
+            (1.25, 0.2165063, 0.625),
+            (0.75, 0.649519, -0.125),
+            (0.816987, 0.841506, 1.274519),
+            (0.3169872, 1.2745190, 0.52451905),
+        ]
+        self.assertEqual(len(box_vertices), len(expected))
+        for point in expected:
+            self.assertTrue(
+                any((Vector(v) - Vector(point)).length < 1e-5 for v in box_vertices),
+                point,
+            )
 
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a box's vertices in another order; checked as a set"
+    )
     def test_init_by_axis_angle(self):
         # Rotation with about Intrinsic XYZ with each angle 30 degrees
         rot = scipy_Rotation.from_euler("XYZ", [30, 30, 30], degrees=True)
@@ -965,26 +1020,23 @@ class TestRotation(unittest.TestCase):
         thirty_by_three = Rotation(axis, angle)
         box_vertices = Solid.make_box(1, 1, 1).moved(thirty_by_three).vertices()
 
-        self.assertTupleAlmostEquals(tuple(box_vertices[0]), (0.5, -0.4330127, 0.75), 5)
-        self.assertTupleAlmostEquals(tuple(box_vertices[1]), (0.0, 0.0, 0.0), 7)
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[2]), (0.0669872, 0.191987, 1.399519), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[3]), (-0.4330127, 0.625, 0.6495190), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[4]), (1.25, 0.2165063, 0.625), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[5]), (0.75, 0.649519, -0.125), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[6]), (0.816987, 0.841506, 1.274519), 5
-        )
-        self.assertTupleAlmostEquals(
-            tuple(box_vertices[7]), (0.3169872, 1.2745190, 0.52451905), 5
-        )
+        # the kernel lists a box's vertices in another order than OpenCASCADE
+        expected = [
+            (0.5, -0.4330127, 0.75),
+            (0.0, 0.0, 0.0),
+            (0.0669872, 0.191987, 1.399519),
+            (-0.4330127, 0.625, 0.6495190),
+            (1.25, 0.2165063, 0.625),
+            (0.75, 0.649519, -0.125),
+            (0.816987, 0.841506, 1.274519),
+            (0.3169872, 1.2745190, 0.52451905),
+        ]
+        self.assertEqual(len(box_vertices), len(expected))
+        for point in expected:
+            self.assertTrue(
+                any((Vector(v) - Vector(point)).length < 1e-5 for v in box_vertices),
+                point,
+            )
 
     def test_init_by_axis_angle_arguments(self):
         for rotation in (
@@ -1019,6 +1071,10 @@ class TestRotation(unittest.TestCase):
 class TestShapeList(unittest.TestCase):
     """Test the ShapeList derived class"""
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
+    @pytest.mark.differs_valid(
+        reason="filter_by keeps the kernel's order of faces and edges; sorted here"
+    )
     def test_filter_by(self):
         """test the filter and sorting of Faces and Edges by axis, and
         test the filter and sorting by type"""
@@ -1027,8 +1083,9 @@ class TestShapeList(unittest.TestCase):
             Box(1, 1, 1)
             for axis in [Axis.X, Axis.Y, Axis.Z]:
                 with self.subTest(axis=axis):
-                    faces = test.faces().filter_by(axis)
-                    edges = test.edges().filter_by(axis)
+                    # filter_by keeps the kernel's order, which differs
+                    faces = test.faces().filter_by(axis).sort_by(axis)
+                    edges = test.edges().filter_by(axis).sort_by(axis)
                     self.assertTrue(isinstance(faces, list))
                     self.assertTrue(isinstance(faces, ShapeList))
                     self.assertEqual(len(faces), 2)
@@ -1123,14 +1180,17 @@ class TestShapeList(unittest.TestCase):
                                 edges[0].center().Z, edges[-1].center().Z
                             )
 
+    @pytest.mark.differs_valid(
+        reason="the kernel integrates face areas, exact to rounding only"
+    )
     def test_sort_by_type(self):
         """test sorting by different attributes"""
         with self.subTest(sort_by="area"):
             with BuildPart() as test:
                 Wedge(1, 1, 1, 0, 0, 0.5, 0.5)
                 faces = test.faces().sort_by(Face.area)
-            self.assertEqual(faces[0].area, 0.25)
-            self.assertEqual(faces[-1].area, 1)
+            self.assertAlmostEqual(faces[0].area, 0.25, 12)
+            self.assertAlmostEqual(faces[-1].area, 1, 12)
 
         with self.subTest(sort_by="length"):
             with BuildPart() as test:
@@ -1213,6 +1273,10 @@ class TestShapeList(unittest.TestCase):
                 Box(1, 1, 1)
                 v = test.wires("ALL")
 
+    @pytest.mark.kernel_gap(
+        "history",
+        reason="needs select.LAST, which needs the kernel's record of what an operation made",
+    )
     def test_wires_last(self):
         with BuildPart() as test:
             Box(1, 1, 1)
@@ -1304,6 +1368,7 @@ class TestValidateInputs(unittest.TestCase):
                 Box(1, 1, 1)
                 fillet(4, radius=1)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_wrong_builder_for_an_existing_object(self):
         """An object built elsewhere and then handed to the wrong builder."""
         circle = Circle(1)
@@ -1336,6 +1401,7 @@ class TestVectorExtensions(unittest.TestCase):
         with self.assertRaises(ValueError):
             Vector(1, 2, 3) - "four"
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_relative_addition_with_non_zero_origin(self):
         pln = Plane.XZ
         pln.origin = (0, 0, -35)
@@ -1351,6 +1417,7 @@ class TestVectorExtensions(unittest.TestCase):
 
 
 class TestPlacementStorage(unittest.TestCase):
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_store_placements(self):
         with BuildPart(Face.make_rect(5, 5, Plane.XZ)) as p1:
             Box(1, 1, 1)
@@ -1429,6 +1496,7 @@ class TestPublicationTarget(unittest.TestCase):
 
 
 class TestContextAwareSelectors(unittest.TestCase):
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_context_aware_selectors(self):
         with BuildPart() as p:
             Box(1, 1, 1)

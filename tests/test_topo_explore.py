@@ -1,3 +1,4 @@
+import pytest
 from typing import Optional
 import unittest
 
@@ -54,6 +55,7 @@ class DirectApiTestCase(unittest.TestCase):
 
 class TestTopoExplore(DirectApiTestCase):
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_topo_explore_connected_edges(self):
         # 2D
         triangle = Face(
@@ -99,6 +101,7 @@ class TestTopoExplore(DirectApiTestCase):
             self.assertAlmostEqual(edge.distance_to(connected), 0, 5)
             self.assertGreater(connected.center().X, 9)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_topo_explore_connected_edges_errors(self):
         # No parent case
         with self.assertRaises(ValueError):
@@ -110,6 +113,7 @@ class TestTopoExplore(DirectApiTestCase):
         with self.assertRaises(ValueError):
             topo_explore_connected_edges(null_edge)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_topo_explore_connected_edges_continuity(self):
         # Create a 3-edge wire: straight line + smooth spline + sharp corner
 
@@ -167,6 +171,7 @@ class TestTopoExplore(DirectApiTestCase):
         )
         self.assertEqual(len(connected_e2_c2), 0)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_topo_explore_connected_edges_continuity_loop(self):
         # Perfect circle: all edges G2 continuous at their junctions
 
@@ -191,6 +196,7 @@ class TestTopoExplore(DirectApiTestCase):
             )
             self.assertEqual(len(connected_c0), 1)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_topo_explore_common_vertex(self):
         triangle = Face(
             Wire(
@@ -225,6 +231,7 @@ class TestOffsetTopodsFace(unittest.TestCase):
         center = props.CentreOfMass()
         return (center.X(), center.Y(), center.Z())
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_offset_topods_face(self):
         # Offset the face by a positive amount
         offset_amount = 1.0
@@ -241,6 +248,7 @@ class TestOffsetTopodsFace(unittest.TestCase):
         self.assertIsInstance(offset_shape, TopoDS_Shape)
         self.assertAlmostEqual(Vector(0, 0, -1), offset_center)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_offset_topods_face_zero(self):
         # Offset the face by zero amount
         offset_amount = 0.0
@@ -263,11 +271,13 @@ class TestTopoExploreConnectedFaces(unittest.TestCase):
         # Create an edge that is only connected to one face
         self.unconnected_edge = Face.make_rect(1, 1).edges()[0]
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_topo_explore_connected_faces(self):
         # Add the edge to the faces
         faces = topo_explore_connected_faces(self.connected_edge)
         self.assertEqual(len(faces), 2)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_topo_explore_connected_faces_moved(self):
         # The edge shares its TShape with the parent's edge but not its Location
         moved_box = Pos(X=10) * Box(1, 1, 1).solid()
@@ -279,6 +289,7 @@ class TestTopoExploreConnectedFaces(unittest.TestCase):
             self.assertAlmostEqual(edge.distance_to(face), 0, 5)
             self.assertGreater(face.center().X, 9)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_topo_explore_connected_faces_repeated_tshape(self):
         # One TShape at two locations: the exact match must win over a partner
         box = Solid.make_box(1, 1, 1)
@@ -289,6 +300,7 @@ class TestTopoExploreConnectedFaces(unittest.TestCase):
         for face in faces:
             self.assertAlmostEqual(far_edge.distance_to(face), 0, 5)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_topo_explore_connected_faces_invalid(self):
         # No parent case
         with self.assertRaises(ValueError):

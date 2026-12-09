@@ -34,6 +34,7 @@ license:
 
 """
 
+import pytest
 import copy
 import pickle
 import unittest
@@ -139,6 +140,7 @@ class TestShapePlacement(unittest.TestCase):
         self.assertEqual(shape.label, original.label)
         self.assertEqual(type(shape), type(original))
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_kinds_are_placed(self):
         """Every kind reports the location it was built at"""
         for name, make in KINDS.items():
@@ -146,6 +148,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertEqual(make(PLACED).location, PLACED)
                 self.assertNotEqual(placement(make(PLACED)), placement(make(ELSEWHERE)))
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_shallow_copy(self):
         """copy.copy shares the geometry and keeps the location"""
         for name, make in KINDS.items():
@@ -160,6 +163,7 @@ class TestShapePlacement(unittest.TestCase):
                 reference.move(ELSEWHERE)
                 self.assertEqual(placement(original), before)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_deep_copy(self):
         """copy.deepcopy duplicates the geometry and keeps the location"""
         for name, make in KINDS.items():
@@ -174,6 +178,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertPlacedLike(duplicate, make(ELSEWHERE))
                 self.assertEqual(placement(original), before)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_pickle(self):
         """A pickled and restored shape is where the original was"""
         for name, make in KINDS.items():
@@ -183,6 +188,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertPlacedLike(restored, original)
                 self.assertAttributesCopied(restored, original)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_located(self):
         """located replaces the location on a copy that shares the geometry"""
         for name, make in KINDS.items():
@@ -195,6 +201,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertSharesGeometry(relocated, original)
                 self.assertEqual(placement(original), before)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_moved(self):
         """moved composes the location on a copy that shares the geometry"""
         for name, make in KINDS.items():
@@ -207,6 +214,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertSharesGeometry(moved, original)
                 self.assertEqual(placement(original), before)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_relocated_copies_keep_their_provenance(self):
         """Sharing the geometry keeps a relocated copy's place in its topology"""
         cross = (Rectangle(8, 2) + Rectangle(2, 8)).face()
@@ -219,6 +227,7 @@ class TestShapePlacement(unittest.TestCase):
                 interior = relocated.edges().filter_by(Edge.is_interior)
                 self.assertEqual(len(interior), 4)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_placement_operator(self):
         """Location * shape is moved"""
         for name, make in KINDS.items():
@@ -228,6 +237,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertPlacedLike(ELSEWHERE * original, make(ELSEWHERE * PLACED))
                 self.assertEqual(placement(original), before)
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_move(self):
         """move composes the location in place"""
         for name, make in KINDS.items():
@@ -252,6 +262,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertIs(child.parent, assembly)
                 self.assertEqual(assembly.location, PLACED)
 
+    @pytest.mark.occt_only(reason="checks that OCP shapes are partners")
     def test_relocated_assembly_keeps_its_tree(self):
         """A copy of an assembly has its own children, sharing the originals' geometry"""
         original = _assembly(PLACED)
@@ -319,6 +330,7 @@ class TestShapePlacement(unittest.TestCase):
             with self.subTest(copy=copier_name):
                 self.assertEqual(tuple(copier(original).color), tuple(original.color))
 
+    @pytest.mark.kernel_gap("curves", reason="needs Wire.make_polygon")
     def test_copies_follow_the_original(self):
         """An operation on a copy gives what it gives on the original"""
         copiers: dict[str, Callable[[Shape], Shape]] = {

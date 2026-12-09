@@ -494,14 +494,12 @@ class TestSolidDraft(unittest.TestCase):
         self.bottom_face: Face = self.box.faces().sort_by(Axis.Z)[0]
         self.neutral_plane = Plane(self.bottom_face)
 
-    @pytest.mark.kernel_gap("draft", reason="needs drafting faces")
     def test_successful_draft(self):
         """Test that a draft operation completes successfully on a planar face"""
         drafted = self.box.draft(self.sides, self.neutral_plane, 5)
         self.assertIsInstance(drafted, Solid)
         self.assertNotEqual(drafted.volume, self.box.volume)
 
-    @pytest.mark.kernel_gap("draft", reason="needs drafting faces")
     def test_unsupported_geometry(self):
         """Test that a ValueError is raised on unsupported face geometry"""
         # Create toroidal face to simulate unsupported geometry
@@ -525,7 +523,7 @@ class TestSolidDraft(unittest.TestCase):
         self.assertEqual(cm.exception.problematic_shape, "BadShape")
         self.assertIn("Draft could not be added", str(cm.exception))
 
-    @pytest.mark.kernel_gap("draft", reason="needs drafting faces")
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's draft builder")
     @patch.object(
         BRepOffsetAPI_DraftAngle,
         "Build",

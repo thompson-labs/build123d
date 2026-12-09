@@ -422,6 +422,23 @@ class Mixin3D(Shape[TOPODS]):
             ) from err
         return Solid(result)
 
+    def _grown(self, distance: float, kind: Kind) -> Solid:
+        """self moved ``distance`` along its outward normals (negative:
+        shrunk), convex edges rounded (Kind.ARC) or extended until the moved
+        faces meet (Kind.INTERSECTION)"""
+        own = kernel.bodies(self.wrapped, "offset")
+        if len(own) != 1:
+            raise gap("shell", "offset of several solids at once")
+        try:
+            result = sc.offset_solid(own[0], distance, round=kind == Kind.ARC)
+        except KernelGapError:
+            raise
+        except KernelError as err:
+            raise RuntimeError(
+                "offset Error, an alternative kind may resolve this error"
+            ) from err
+        return Solid(result)
+
     def _intersect(
         self,
         other: Shape | Vector | Location | Axis | Plane,
@@ -614,21 +631,9 @@ class Mixin3D(Shape[TOPODS]):
             raise ValueError("Kind.TANGENT not supported")
 
         if not openings:
-            own = kernel.bodies(self.wrapped, "offset")
-            if len(own) != 1:
-                raise gap("offset", "offset of several solids at once")
-            body = _build(
-                "offset Error, an alternative kind may resolve this error",
-                RuntimeError,
-                sc.offset_solid,
-                own[0],
-                thickness,
-                round=kind == Kind.ARC,
-            )
-            offset_solid = _as_solid(body, "offset")
-            self.copy_attributes_to(offset_solid, ["wrapped", "_NodeMixin__children"])
-            return offset_solid
-        offset_solid = self._wall(openings, thickness, kind, "offset")
+            offset_solid = self._grown(thickness, kind)
+        else:
+            offset_solid = self._wall(openings, thickness, kind, "offset")
         self.copy_attributes_to(offset_solid, ["wrapped", "_NodeMixin__children"])
         return offset_solid
 
@@ -1807,7 +1812,10 @@ class Solid(Mixin3D[Body]):
                     f"Face {face} has unsupported geometry type {face.geom_type.name}. "
                     "Only PLANAR, CYLINDRICAL, and CONICAL faces are supported."
                 )
-        body = self.wrapped
+        own = kernel.bodies(self.wrapped, "draft")
+        if len(own) != 1:
+            raise gap("shell", "draft of several solids at once")
+        body = own[0]
         views = []
         for face in faces:
             view = face.wrapped
