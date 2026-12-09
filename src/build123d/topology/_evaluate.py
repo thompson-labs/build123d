@@ -240,6 +240,17 @@ def _length_to(edge: Any, parameter: float) -> float:
         return 0.0
     if constant_speed(edge):
         return edge_fraction(edge, parameter) * edge_length(edge)
+    _start, end = edge.interval
+    if start < parameter < end:
+        # the kernel's arc length of the stretch, exact where the curve's
+        # speed changes from one span to the next
+        curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
+        try:
+            return float(curve.trimmed(start, parameter).length())
+        except kernel.KernelError:
+            pass
+    elif parameter == end:
+        return edge_length(edge)
     nodes, weights = np.polynomial.legendre.leggauss(16)
     pieces = 8
     step = (parameter - start) / pieces
