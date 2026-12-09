@@ -38,6 +38,7 @@ import functools
 import itertools
 import json
 import logging
+import operator
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from math import (
@@ -137,6 +138,30 @@ def _unit(x: float, y: float, z: float, what: str = "vector") -> _Triple:
     if length <= _RESOLUTION:
         raise ValueError(f"{what} has zero length")
     return (x / length, y / length, z / length)
+
+
+def _as_float(value: Any, what: str = "value") -> float:
+    """value as a float; raise TypeError for anything that isn't a number"""
+    if not isinstance(value, (str, bytes)):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            pass
+    raise TypeError(f"{what} must be a number, not {type(value).__name__}")
+
+
+def _vector_arg(value: Any, what: str = "vec") -> Vector:
+    """value if it is a Vector; raise TypeError otherwise"""
+    if isinstance(value, Vector):
+        return value
+    raise TypeError(f"{what} must be a Vector, not {type(value).__name__}")
+
+
+def _axis_arg(value: Any, what: str = "axis") -> Axis:
+    """value if it is an Axis; raise TypeError otherwise"""
+    if isinstance(value, Axis):
+        return value
+    raise TypeError(f"{what} must be an Axis, not {type(value).__name__}")
 
 
 def _cross(a: Sequence[float], b: Sequence[float]) -> _Triple:
@@ -919,7 +944,7 @@ class Vector:
         y = kwargs.get("Y", y)
         z = kwargs.get("Z", z)
         if values is None:
-            values = (float(x), float(y), float(z))
+            values = (_as_float(x, "X"), _as_float(y, "Y"), _as_float(z, "Z"))
         self._x, self._y, self._z = values
 
     @classmethod
@@ -973,10 +998,11 @@ class Vector:
 
     def cross(self, vec: Vector) -> Vector:
         """Mathematical cross function"""
-        return Vector._of(*_cross(self._xyz(), vec._xyz()))
+        return Vector._of(*_cross(self._xyz(), _vector_arg(vec)._xyz()))
 
     def dot(self, vec: Vector) -> float:
         """Mathematical dot function"""
+        vec = _vector_arg(vec)
         return self._x * vec._x + self._y * vec._y + self._z * vec._z
 
     def sub(self, vec: VectorLike) -> Vector:
@@ -1014,6 +1040,7 @@ class Vector:
 
     def multiply(self, scale: float) -> Vector:
         """Mathematical multiply function"""
+        scale = _as_float(scale, "scale")
         return Vector._of(self._x * scale, self._y * scale, self._z * scale)
 
     def __mul__(self, scale: float) -> Vector:
@@ -1054,7 +1081,7 @@ class Vector:
 
     def _angle_to(self, vec: Vector) -> float:
         """Unsigned angle in radians; both vectors must be non-null"""
-        return _unit_angle(_unit(*self._xyz()), _unit(*vec._xyz()))
+        return _unit_angle(_unit(*self._xyz()), _unit(*_vector_arg(vec)._xyz()))
 
     def get_angle(self, vec: Vector) -> float:
         """Unsigned angle between vectors"""
@@ -1073,8 +1100,10 @@ class Vector:
         Returns:
             float: Angle between vectors
         """
-        reference = (0.0, 0.0, -1.0) if normal is None else normal._xyz()
-        first, second = _unit(*self._xyz()), _unit(*vec._xyz())
+        reference = (
+            (0.0, 0.0, -1.0) if normal is None else _vector_arg(normal, "normal")._xyz()
+        )
+        first, second = _unit(*self._xyz()), _unit(*_vector_arg(vec)._xyz())
         reference = _unit(*reference)
         angle = _unit_angle(first, second)
         if _dot(_cross(first, second), reference) < 0.0:
@@ -1294,7 +1323,7 @@ class Vector:
         Returns:
             Vector: rotated vector
         """
-        rotation = _axis_rotation(axis._direction, radians(angle))
+        rotation = _axis_rotation(_axis_arg(axis)._direction, radians(angle))
         return Vector._of(*_mat_vec(rotation, self._xyz()))
 
     @overload
@@ -1560,7 +1589,7 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are coaxial
         """
-        p1, p2 = self._position, other._position
+        p1, p2 = self._position, _axis_arg(other, "other")._position
         offset1 = _cross(
             (p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]), other._direction
         )
@@ -1587,7 +1616,7 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are normal
         """
-        angle = _unit_angle(self._direction, other._direction)
+        angle = _unit_angle(self._direction, _axis_arg(other, "other")._direction)
         return abs(pi / 2.0 - angle) <= angular_tolerance * (pi / 180)
 
     def is_opposite(self, other: Axis, angular_tolerance: float = 1e-5) -> bool:
@@ -1604,7 +1633,7 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are opposite
         """
-        angle = _unit_angle(self._direction, other._direction)
+        angle = _unit_angle(self._direction, _axis_arg(other, "other")._direction)
         return pi - angle <= angular_tolerance * (pi / 180)
 
     def is_parallel(self, other: Axis, angular_tolerance: float = 1e-5) -> bool:
@@ -1621,7 +1650,7 @@ class Axis(metaclass=AxisMeta):
         Returns:
             bool: axes are parallel
         """
-        angle = _unit_angle(self._direction, other._direction)
+        angle = _unit_angle(self._direction, _axis_arg(other, "other")._direction)
         tolerance = angular_tolerance * (pi / 180)
         return angle <= tolerance or pi - angle <= tolerance
 
@@ -1676,7 +1705,9 @@ class Axis(metaclass=AxisMeta):
         Returns:
             float: angle between axes
         """
-        return _unit_angle(self._direction, other._direction) * RAD2DEG
+        return (
+            _unit_angle(self._direction, _axis_arg(other, "other")._direction) * RAD2DEG
+        )
 
     def reverse(self) -> Axis:
         """Return a copy of self with the direction reversed"""
@@ -1946,7 +1977,7 @@ class BoundBox:
 
         """
 
-        tol = TOL if tol is None else tol  # tol = TOL (by default)
+        tol = TOL if tol is None else _as_float(tol, "tol")  # tol = TOL (by default)
 
         extents = self._extents()
         gap = abs(tol) if extents is None else extents[2]
@@ -2308,7 +2339,7 @@ class Color:
             case _:
                 raise TypeError(f"Unsupported color definition: {color_format}")
 
-        if any(not 0.0 <= value <= 1.0 for value in (red, green, blue)):
+        if any(value < 0.0 or value > 1.0 for value in (red, green, blue)):
             raise ValueError(
                 f"Color values must be within 0.0 and 1.0, not {(red, green, blue)}"
             )
@@ -2813,7 +2844,7 @@ class Location:
         return NotImplemented
 
     def __pow__(self, exponent: int) -> Location:
-        return Location._from_trsf(self._trsf.powered(exponent))
+        return Location._from_trsf(self._trsf.powered(operator.index(exponent)))
 
     def __eq__(self, other: object) -> bool:
         """Compare Locations"""
@@ -3518,6 +3549,7 @@ class Matrix:
 
         The rotation is applied before this matrix (``self @ rotation``).
         """
+        axis = _axis_arg(axis)
         rotation = _Trsf.from_axis_rotation(
             axis._position, axis._direction, radians(angle)
         )
