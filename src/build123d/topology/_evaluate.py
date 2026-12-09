@@ -98,6 +98,8 @@ def edge_derivative(edge: Any, parameter: float, order: int = 1) -> np.ndarray:
 def segments(value: Any) -> list[tuple[Any, bool]]:
     """The edges of an edge or wire value, each with whether it runs forward
     along the wire"""
+    if isinstance(value, kernel.sc.Wire):
+        return [(curve, True) for curve in value.curves]
     if not isinstance(value, Chain):
         return [(value, True)]
     edges = list(value)
@@ -286,3 +288,32 @@ def face_normal_at_point(face: Any, point: Any) -> np.ndarray:
     view = kernel.face_view(face)
     _found, (u, v), _distance = view.closest_point(tuple(point))
     return np.asarray(view.normal_at(u, v), dtype=float)
+
+
+def face_curvatures(face: Any, u: float, v: float) -> tuple[float, float] | None:
+    """The principal curvatures of a face at fractions of its parameter ranges,
+    signed towards its outward normal (negative bends away from it), lowest
+    first; None where the surface is degenerate"""
+    view = kernel.face_view(face)
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    u_val, v_val = u0 + u * (u1 - u0), v0 + v * (v1 - v0)
+    hu, hv = 1e-3 * (u1 - u0), 1e-3 * (v1 - v0)
+
+    def at(du: float, dv: float) -> np.ndarray:
+        return np.asarray(view.point_at(u_val + du, v_val + dv), dtype=float)
+
+    centre = at(0, 0)
+    xu = (at(hu, 0) - at(-hu, 0)) / (2 * hu)
+    xv = (at(0, hv) - at(0, -hv)) / (2 * hv)
+    xuu = (at(hu, 0) - 2 * centre + at(-hu, 0)) / hu**2
+    xvv = (at(0, hv) - 2 * centre + at(0, -hv)) / hv**2
+    xuv = (at(hu, hv) - at(hu, -hv) - at(-hu, hv) + at(-hu, -hv)) / (4 * hu * hv)
+    normal = np.asarray(view.normal_at(u_val, v_val), dtype=float)
+    size = float(np.linalg.norm(normal))
+    first = np.array([[xu @ xu, xu @ xv], [xu @ xv, xv @ xv]])
+    if size < 1e-12 or abs(np.linalg.det(first)) < 1e-24:
+        return None
+    normal /= size
+    second = np.array([[xuu @ normal, xuv @ normal], [xuv @ normal, xvv @ normal]])
+    curvatures = np.linalg.eigvals(np.linalg.solve(first, second)).real
+    return float(min(curvatures)), float(max(curvatures))

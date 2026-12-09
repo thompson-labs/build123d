@@ -179,7 +179,30 @@ class Vertex(Shape):
                 cannot be classified - a seam vertex has no single corner in
                 its face's parameters, for instance
         """
-        raise gap("convexity", "the convexity of a vertex")
+        for step in reversed(self.topo_path):
+            if not step.is_empty and step.shape_type == "Face":
+                raise gap("convexity", "the convexity of a vertex at a corner of a face")
+        parent = self.topo_parent
+        if parent is None or parent.is_empty:
+            raise ValueError(
+                "this vertex was not selected from a shape, so there is nothing "
+                "to classify it against - take it from a face or solid"
+            )
+        if not (parent.solids() or parent.shells()):
+            raise gap("convexity", "the convexity of a vertex at a corner of a face")
+        if not isinstance(self.wrapped, kernel.VertexView):
+            raise ValueError("this vertex is not part of its topo_parent")
+        kinds: set[Convexity] = set()
+        for value in self.wrapped.edges():
+            edge = Shape.cast(value)
+            edge.topo_parent = parent
+            kinds.add(edge.convexity)
+        turning = kinds - {Convexity.SMOOTH}
+        if not turning:
+            return Convexity.SMOOTH
+        if len(turning) == 1:
+            return turning.pop()
+        return Convexity.SADDLE
 
     @property
     def _point(self) -> tuple[float, float, float]:
