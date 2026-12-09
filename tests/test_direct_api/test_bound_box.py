@@ -125,7 +125,9 @@ class TestBoundBox(unittest.TestCase):
         # Invalid shape keyword
         with self.assertRaises(TypeError) as ctx:
             BoundBox(shape="not a shape")
-        self.assertEqual("Invalid argument for shape: not a shape", str(ctx.exception))
+        self.assertEqual(
+            "Invalid argument for shape: not a shape", str(ctx.exception)
+        )
 
     @pytest.mark.kernel_gap("topology")
     def test_shape_constructor(self):
