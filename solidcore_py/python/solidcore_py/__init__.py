@@ -244,19 +244,4 @@ __all__ += [
     "sweep_stations",
     "thicken",
     "transformed",
-# Offsets of bodies and faces
-from ._core import (  # noqa: E402
-    draft,
-    offset_faces,
-    offset_sheet,
-    offset_solid,
-    thicken,
-)
-
-__all__ += [
-    "draft",
-    "offset_faces",
-    "offset_sheet",
-    "offset_solid",
-    "thicken",
 ]
