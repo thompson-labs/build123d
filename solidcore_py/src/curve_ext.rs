@@ -508,6 +508,48 @@ impl Curve {
         })
     }
 
+    /// The arc from `start`, leaving along `tangent`, to `end`: its plane the kernel's frame
+    /// through `start` with `tangent` and the chord to `end` (`Axis2Placement`), its centre the
+    /// kernel's tangent-arc centre in that frame ([`solidcore_ops::sketch_arc::tangent_arc_centre`]),
+    /// the arc [`ops_curve::arc_about`] it. Refused where `end` lies on the tangent line.
+    #[staticmethod]
+    fn tangent_arc(
+        py: Python<'_>,
+        start: [f64; 3],
+        tangent: [f64; 3],
+        end: [f64; 3],
+    ) -> PyResult<Curve> {
+        use solidcore::geom::axis2_placement::Axis2Placement;
+        const OP: &str = "tangent_arc";
+        detach(py, || {
+            let (p, q) = (v3k(start), v3k(end));
+            let mut frame = Axis2Placement::IDENTITY;
+            frame
+                .set_canonical(p, vk(tangent), q - p)
+                .map_err(|_| argument(OP))?;
+            let local = frame.invert().transform_point(q);
+            let Some((c, _)) = solidcore_ops::sketch_arc::tangent_arc_centre(
+                [0.0, 0.0],
+                [local.x, local.y],
+                [1.0, 0.0],
+            ) else {
+                return Err(failure(
+                    OP,
+                    solidcore_ops::Error::Refused {
+                        operation: OP,
+                        reason: "the end lies on the tangent line: no arc leaves along it",
+                    },
+                ));
+            };
+            let centre = frame.transform_point(Point3::new(c[0], c[1], 0.0));
+            let z = frame.z_axis();
+            let arc =
+                ops_curve::arc_about([centre.x, centre.y, centre.z], [z.x, z.y, z.z], start, end)
+                    .kernel(OP)?;
+            whole(arc, OP)
+        })
+    }
+
     /// The whole ellipse about `center` with semi-axis `major_radius` along the unit `x_dir`
     /// and `minor_radius` along the unit `y_dir` (square to `x_dir`), its parameter the angle
     /// from `x_dir` towards `y_dir`, on `[0, 2 pi]`; the record's ellipse, its exact NURBS

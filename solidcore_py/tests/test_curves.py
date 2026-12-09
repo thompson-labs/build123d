@@ -34,6 +34,22 @@ def test_arcs():
         C.arc_through((0, 0, 0), (1, 0, 0), (2, 0, 0))
 
 
+def test_tangent_arc():
+    arc = C.tangent_arc((0, 0, 0), (1, 0, 0), (2, 2, 0))
+    assert near(arc.start_point, (0, 0, 0)) and near(arc.end_point, (2, 2, 0))
+    assert near(arc.tangent_at(arc.interval[0]), (1, 0, 0))
+    t = arc.curve_type()
+    assert t.kind == "circle" and close(t.radius, 2) and near(t.origin, (0, 2, 0))
+    assert close(arc.length(), math.pi)
+    # in 3D, turning the other way
+    tilted = C.tangent_arc((0, 0, 0), (0, 1, 0), (0, -1, 1))
+    assert near(tilted.tangent_at(tilted.interval[0]), (0, 1, 0)) and near(tilted.end_point, (0, -1, 1))
+    # the chord is 135 degrees off the tangent: 270 degrees of a unit circle
+    assert close(tilted.length(), 3 * math.pi / 2)
+    with pytest.raises(sc.KernelRefusalError):
+        C.tangent_arc((0, 0, 0), (1, 0, 0), (2, 0, 0))
+
+
 def test_ellipse():
     e = C.ellipse((1, 2, 3), (1, 0, 0), (0, 1, 0), 3, 1)
     assert e.interval == (0, 2 * math.pi)

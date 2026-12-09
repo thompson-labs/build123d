@@ -47,7 +47,7 @@ Placements are 4×4 matrices acting on column vectors, `p' = M @ (x, y, z, 1)`.
   operation takes whole curves, the kernel makes one that ends where the interval ends:
   `to_nurbs` gives it (a spline cut by knot insertion, a conic or polyline trimmed by the kernel
   and read back as its exact NURBS form).
-- Constructors: arcs (`arc_about`, `arc_through`, `circle_through`), `ellipse`, `bspline` and
+- Constructors: arcs (`arc_about`, `arc_through`, `circle_through`, `tangent_arc`), `ellipse`, `bspline` and
   `bezier` (rational with weights), `cv_curve`, `interpolate` (end tangents), `approximate`,
   `helix` (the kernel's fitted B-spline, within a tolerance), `parabola`, `hyperbola` (exact
   rational quadratics), `polyline`.
