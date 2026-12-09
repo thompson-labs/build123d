@@ -2294,6 +2294,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         if any(not isinstance(t, Plane) for t in tools) or len(tools) > 1:
             raise gap("split", "splitting by a face, a shell or several tools")
+        if self._dim == 1:
+            # edges and wires are cut where they cross the plane
+            return self._split_by_plane(tools[0], keep)  # type: ignore[attr-defined]
         if self._dim not in (2, 3):
             raise gap("split", f"splitting a {type(self).__name__}")
         plane = tools[0]
@@ -4467,6 +4470,11 @@ def _boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
 
 
 def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+    if all(kernel.dimension(v) == 1 for v in args + tools):
+        # edges and wires: split where they meet, on the curves themselves
+        from .one_d import _curve_boolean  # pylint: disable=import-outside-toplevel
+
+        return _curve_boolean(args, tools, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
     found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
