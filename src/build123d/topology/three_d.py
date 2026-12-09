@@ -123,18 +123,55 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 def _is_smooth(edge: Any) -> bool:
-    """Do the two faces at an edge meet tangentially (no crease)"""
+    """Do the two faces at an edge meet tangentially (no crease), all along
+    it, within the half degree at which the kernel's blends take faces as
+    tangent"""
     faces = list(dict.fromkeys(edge.faces()))
     if len(faces) != 2:
         return False
     start, end = edge.interval
-    point = edge.point_at((start + end) / 2)
-    normals = []
-    for face in faces:
-        _, (u, v), _ = face.closest_point(point)
-        normals.append(face.normal_at(u, v))
-    cosine = sum(a * b for a, b in zip(*normals))
-    return cosine > 1 - 1e-6
+    for fraction in (0.25, 0.5, 0.75):
+        point = edge.point_at(start + (end - start) * fraction)
+        normals = []
+        for face in faces:
+            _, (u, v), _ = face.closest_point(point)
+            normals.append(face.normal_at(u, v))
+        cosine = sum(a * b for a, b in zip(*normals))
+        if cosine < math.cos(math.radians(0.5)):
+            return False
+    return True
+
+
+def _tangent_chains(edges: list) -> list:
+    """The edges with those running on from them tangentially: as upstream's
+    blends do, a blend follows an edge on through each vertex where another
+    crease continues it smoothly (the straight sides of a slot from one of
+    its rounded ends, say)"""
+    chosen = list(dict.fromkeys(edges))
+    pending = list(chosen)
+    parallel = math.cos(math.radians(0.5))
+    while pending:
+        edge = pending.pop()
+        for vertex in edge.vertices():
+            corner = Vector(*vertex.point)
+            here = min(
+                edge.interval, key=lambda t: (Vector(*edge.point_at(t)) - corner).length
+            )
+            tangent = Vector(*edge.tangent_at(here))
+            for other in vertex.edges():
+                if other in chosen or len(set(other.faces())) < 2 or _is_smooth(other):
+                    continue
+                there = min(
+                    other.interval,
+                    key=lambda t: (Vector(*other.point_at(t)) - corner).length,
+                )
+                onward = Vector(*other.tangent_at(there))
+                if tangent.length == 0 or onward.length == 0:
+                    continue
+                if abs(tangent.normalized().dot(onward.normalized())) > parallel:
+                    chosen.append(other)
+                    pending.append(other)
+    return chosen
 
 
 class Mixin3D(Shape[TOPODS]):
@@ -261,6 +298,7 @@ class Mixin3D(Shape[TOPODS]):
                 continue
             edges_here = by_body[id(body)]
             if size2 is None:
+                edges_here = _tangent_chains(edges_here)
                 function, arguments = sc.blend, (body, edges_here, size)
                 options: dict = {"kind": kind}
             else:
