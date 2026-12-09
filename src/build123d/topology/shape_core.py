@@ -107,6 +107,7 @@ from build123d.geometry import (
 from build123d.pack_utils import _pack2d
 
 from . import _kernel as kernel
+from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -2297,7 +2298,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self._dim == 1:
             # edges and wires are cut where they cross the plane
             return self._split_by_plane(tools[0], keep)  # type: ignore[attr-defined]
-        if self._dim != 3:
+        if self._dim not in (2, 3):
             raise gap("split", f"splitting a {type(self).__name__}")
         plane = tools[0]
         # half spaces big enough to hold the shape wherever the plane is
@@ -2333,6 +2334,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         tops = side(top_tool) if keep != Keep.BOTTOM else []
         bottoms = side(bottom_tool) if keep != Keep.TOP else []
+        split_side = getattr(self, "_split_side", None)
+        if split_side is not None:  # a shell's pieces are sewn back into shells
+            tops, bottoms = split_side(tops), split_side(bottoms)
         if keep == Keep.ALL:
             return ShapeList(self._pieces(tops + bottoms, None))
         top = self._one_or_list(self._pieces(tops, None))
@@ -4486,6 +4490,14 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
         return _curve_boolean(args, tools, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
+    found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
+    # planar faces keep the parameterisation of the face they came from
+    return _sheets.like_first(found, arg_bodies + tool_bodies)
+
+
+def _kernel_boolean_of(
+    arg_bodies: list[Any], tool_bodies: list[Any], operation: str
+) -> list[Any]:
     if operation == "fuse":
         everything = arg_bodies + tool_bodies
         if len(everything) == 1:

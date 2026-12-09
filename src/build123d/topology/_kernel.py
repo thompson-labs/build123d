@@ -808,9 +808,18 @@ def _record_of_shells(
 
 
 def result_values(body: Body | None) -> list[Body]:
-    """The bodies of an operation's result: none, or its lumps"""
+    """The bodies of an operation's result: none, or its lumps
+
+    A sheet comes back as its faces, each a one-face sheet: a boolean of
+    faces gives faces, as it does upstream, not a shell sewn of them.
+    """
     if body is None or body.kind == "empty":
         return []
+    if body.kind == "sheet":
+        faces = body.faces()
+        if len(faces) > 1:
+            return [face.to_sheet() for face in faces]
+        return [body]
     return lumps(body)
 
 
