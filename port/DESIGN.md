@@ -238,7 +238,6 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `occt-shape` | an OCP object reached a Shape constructor |
 | `step-units`, `step-curves`, `step-import` | STEP in units other than mm; edges and wires in STEP; files the reader refuses |
 | `brep`, `perspective-drawing` | OCCT's BREP format; a `Drawing` with a `focus` |
-| `moved-ellipse` | a moved or rotated ellipse keeps a parameter range that does not fit its NURBS form |
 | `mesh-primitives` | `brep_from_stl` detection, tuned to OCCT's tessellation |
 | `unbounded-face`, `extrusion-direction`, `surface-kind` | an infinite face; surfaces the kernel has no extrusion/revolution kind for |
 | `uv-face`, `uv-write` | a face's parameter-space copy for pcurves the binding doesn't read; writing shapes into a face's parameter space |

@@ -507,10 +507,6 @@ def test_convert_hatch_edge_arc_clockwise(import_dxf_module, monkeypatch):
     assert result.length > 0
 
 
-@pytest.mark.kernel_gap(
-    "moved-ellipse",
-    reason="a rotated ellipse keeps a parameter range that does not fit its NURBS form",
-)
 def test_convert_hatch_edge_ellipse(import_dxf_module, monkeypatch):
     class FakeEllipseEdge:
         pass
@@ -530,10 +526,6 @@ def test_convert_hatch_edge_ellipse(import_dxf_module, monkeypatch):
     assert tuple(result.arc_center) == (1.0, 2.0, 0.0)
 
 
-@pytest.mark.kernel_gap(
-    "moved-ellipse",
-    reason="a rotated ellipse keeps a parameter range that does not fit its NURBS form",
-)
 def test_convert_hatch_edge_ellipse_clockwise(import_dxf_module, monkeypatch):
     class FakeEllipseEdge:
         pass

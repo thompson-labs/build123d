@@ -105,6 +105,7 @@ from .constrained_lines import (
 )
 from . import _evaluate as _ev
 from . import _kernel as kernel
+from . import _hidden_lines
 from ._kernel import Chain, gap
 from .shape_core import (
     TOPODS,
@@ -2319,7 +2320,9 @@ class Mixin1D(Shape[TOPODS]):
             DrawingViewOutput: visible and hidden edges
         """
 
-        raise gap("hlr", "a hidden-line drawing")
+        if self.is_empty:
+            raise ValueError("Can't project an empty shape")
+        return _hidden_lines.drawing_view(self, viewpoint, up, look_at, focus)
 
     @deprecated("project_to_viewport is deprecated; use drawing_view instead.")
     def project_to_viewport(

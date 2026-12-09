@@ -612,7 +612,6 @@ class TestShape(unittest.TestCase):
     #     self.assertAlmostEqual(bbox1.min, bbox2.min, 5)
     #     self.assertAlmostEqual(bbox1.max, bbox2.max, 5)
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_view(self):
         # Basic test
         box = Solid.make_box(10, 10, 10)
@@ -639,7 +638,6 @@ class TestShape(unittest.TestCase):
         self.assertEqual(len(visible), 1)
         self.assertEqual(len(hidden), 0)
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_view_output_by_name_and_by_position(self):
         box = Solid.make_box(10, 10, 10)
         output = box.drawing_view((-20, 20, 20))
@@ -650,7 +648,6 @@ class TestShape(unittest.TestCase):
         self.assertEqual(output.visible, visible)
         self.assertEqual(output.hidden, hidden)
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_project_to_viewport_is_deprecated(self):
         box = Solid.make_box(10, 10, 10)
         for shape in (box, box.shell(), box.edges()[0], Compound([box])):

@@ -491,22 +491,28 @@ def export_gltf(
                 angular_deflection,
                 uvs=True,
             )[0]
-            if not len(mesh.triangles):
-                continue
-            attributes = {
-                "POSITION": builder.accessor(mesh.positions * scale, "VEC3"),
-                "NORMAL": builder.accessor(mesh.normals, "VEC3"),
-            }
-            if mesh.uvs is not None:
-                attributes["TEXCOORD_0"] = builder.accessor(mesh.uvs, "VEC2")
-            primitive: dict[str, Any] = {
-                "attributes": attributes,
-                "indices": builder.accessor(mesh.triangles, "SCALAR"),
-                "mode": 4,
-            }
-            if color is not None:
-                primitive["material"] = builder.material(color)
-            primitives.append(primitive)
+            # one primitive per face, as OpenCASCADE's writer does
+            for face, first, count in mesh.face_ranges():
+                stop = first + count
+                attributes = {
+                    "POSITION": builder.accessor(
+                        mesh.positions[first:stop] * scale, "VEC3"
+                    ),
+                    "NORMAL": builder.accessor(mesh.normals[first:stop], "VEC3"),
+                }
+                if mesh.uvs is not None:
+                    attributes["TEXCOORD_0"] = builder.accessor(
+                        mesh.uvs[first:stop], "VEC2"
+                    )
+                triangles = mesh.triangles[mesh.triangle_faces == face] - first
+                primitive: dict[str, Any] = {
+                    "attributes": attributes,
+                    "indices": builder.accessor(triangles, "SCALAR"),
+                    "mode": 4,
+                }
+                if color is not None:
+                    primitive["material"] = builder.material(color)
+                primitives.append(primitive)
         if primitives:
             gltf_mesh: dict[str, Any] = {"primitives": primitives}
             if name:
