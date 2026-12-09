@@ -26,6 +26,7 @@ license:
 
 """
 
+import pytest
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -38,6 +39,7 @@ class TestCleanMethod(unittest.TestCase):
         self.solid = Solid()
         self.solid.wrapped = MagicMock()  # Simulate a valid `wrapped` object
 
+    @pytest.mark.occt_only(reason="mocks the OCP shape a Shape holds")
     @patch("build123d.topology.shape_core.ShapeUpgrade_UnifySameDomain")
     def test_clean_warning_on_exception(self, mock_shape_upgrade):
         # Mock the upgrader
@@ -57,6 +59,7 @@ class TestCleanMethod(unittest.TestCase):
         # Verify the Build method was called
         mock_upgrader.Build.assert_called_once()
 
+    @pytest.mark.occt_only(reason="mocks the OCP shape a Shape holds")
     def test_clean_with_none_wrapped(self):
         # Set `wrapped` to None to simulate the error condition
         self.solid.wrapped = None

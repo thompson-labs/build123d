@@ -26,6 +26,7 @@ license:
 
 """
 
+import pytest
 import unittest
 
 from build123d.geometry import Plane
@@ -64,6 +65,9 @@ class TestSkipClean(unittest.TestCase):
         # Ensure `clean` is restored to True after an exception
         self.assertTrue(SkipClean.clean)
 
+    @pytest.mark.kernel_gap(
+        "unclean-boolean", reason="needs a boolean that keeps the faces it split"
+    )
     def test_boolean_op_leaves_splitter_faces(self):
         """Fusing two boxes face to face normally merges the shared faces;
         inside SkipClean they survive."""

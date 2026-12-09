@@ -34,7 +34,7 @@ import unittest
 import pytest
 from build123d.geometry import Axis, Location, Matrix, Plane, Pos, Vector
 
-try:  # tests that need these are marked occt_only or kernel_gap("topology")
+try:  # tests that need these are marked occt_only or kernel_gap
     from OCP.gp import gp_Vec, gp_XYZ
     from build123d.topology import Solid, Vertex
 except ImportError:
@@ -106,7 +106,6 @@ class TestVector(unittest.TestCase):
         for v in [v3, v5, v5c]:
             self.assertAlmostEqual(v, (1, 2, 3), 4)
 
-    @pytest.mark.kernel_gap("topology")
     def test_vector_from_vertex(self):
         vertex = Vertex(0, 0, 0).moved(Pos(0, 0, 10))
         self.assertAlmostEqual(Vector(vertex), (0, 0, 10), 4)
@@ -364,7 +363,6 @@ class TestVector(unittest.TestCase):
         self.assertAlmostEqual(v1 & Plane((1, 2, 3)), (1, 2, 3), 5)
         self.assertIsNone(v1 & Plane.XY)
 
-    @pytest.mark.kernel_gap("topology")
     def test_intersect_shape(self):
         v1 = Vector(1, 2, 3)
         self.assertAlmostEqual(
