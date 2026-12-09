@@ -289,3 +289,40 @@ def test_fuse_faces(self): ...   # the assertion was changed and must pass
   length or by length, tangents, ends, face points and normals).
 - Raise `kernel.gap(id, what)` for what the kernel cannot do, at the start
   of the method, before any partial work.
+
+## Addition: edges and wires
+
+Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
+`objects_curve.py`) relies on, beyond the sections above.
+
+- Free curves and binding `Wire`s carry no placement (section 3), so the
+  plane an edge was drawn on is not kept. Where an operation needs a plane
+  normal and the curve is straight, the normal is the canonical one that
+  leans most towards +Z, then -Y, then +X. Tests that read the location of
+  a free edge or wire are marked `kernel_gap("curve-placement")`.
+- Free curves share no vertex values: the end of one edge and the start of
+  the next are equal points but distinct `Point`s (section 4). Tests that
+  count shared vertices are marked `kernel_gap("shared-vertices")`.
+- A wire built from curves keeps the direction of the first curve given,
+  as upstream's wire builder does.
+- `Wire.clean()` merges neighbouring edges on one line or circle.
+  `Mixin1D.__add__` cleans its result, and a fuse whose pieces join into
+  one wire or one edge returns that.
+- Booleans: `shape_core._kernel_boolean` sends edge/wire against edge/wire
+  to `one_d._curve_boolean`, and edge/wire cut by, or intersected with,
+  solids to `one_d._curve_solid_boolean`, which splits the curves where
+  `Body.classify_point` changes along them.
+- Trimming at a point on the seam of a closed edge: the point is 0.0 as a
+  start and 1.0 as an end.
+- Lengths and positions by length are refined beyond the kernel's own
+  (`_evaluate.edge_parameter_at_length` takes Newton steps on trimmed
+  lengths); circles are rational splines on [0, 1] whose parameter is not
+  proportional to length.
+- `kernel.moved` rebuilds an ellipse for rigid matrices
+  (`_kernel._moved_ellipse`), since the binding's `Curve.moved` mixes the
+  units of an ellipse's knots and interval.
+- `FrameMethod.CORRECTED` on a wire is worked out edge by edge, as
+  documented; `CONTINUOUS` carries it across the wire.
+- Tangent constructions take an `Axis` as an endless line and solve for
+  points, lines and circles analytically; other curve types raise
+  `kernel_gap("tangent-constructions")`.
