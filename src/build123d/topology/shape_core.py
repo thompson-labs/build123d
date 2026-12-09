@@ -4506,6 +4506,23 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
         from .one_d import _curve_boolean  # pylint: disable=import-outside-toplevel
 
         return _curve_boolean(args, tools, operation)
+    if all(kernel.dimension(v) == 1 for v in args) and all(
+        kernel.dimension(v) == 3 for v in tools
+    ):
+        # edges and wires against solids: split where they enter and leave
+        # pylint: disable=import-outside-toplevel
+        from .one_d import _curve_solid_boolean
+
+        return _curve_solid_boolean(args, tools, operation)
+    if (
+        operation == "intersect"
+        and all(kernel.dimension(v) == 3 for v in args)
+        and all(kernel.dimension(v) == 1 for v in tools)
+    ):
+        # pylint: disable=import-outside-toplevel
+        from .one_d import _curve_solid_boolean
+
+        return _curve_solid_boolean(tools, args, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
     if operation == "fuse":
@@ -4836,6 +4853,8 @@ class _TopologyHooks(TopologyHooks):
         return _oriented_bounds(value)
 
     def edge_start(self, edge: Any):
+        if kernel.kind_of(edge.wrapped) != "Edge":
+            raise ValueError(f"Invalid edge argument: {edge}")
         point, tangent = _edge_start(edge.wrapped)
         return tuple(point), tuple(tangent)
 

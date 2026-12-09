@@ -120,7 +120,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from .composite import Compound, Curve, Part, Sketch  # pylint: disable=R0801
     from .three_d import Solid  # pylint: disable=R0801
     from .two_d import Face, Shell  # pylint: disable=R0801
-    from .silhouette import visible_curves
 
 
 def _xyz(value: Any) -> tuple[float, float, float]:
@@ -194,11 +193,11 @@ def _wire_value(curves: Sequence[kernel.Curve], sequenced: bool = False) -> Any:
     """
     curves = list(curves)
     try:
-        return kernel.sc.Wire(curves, sequence=sequenced)
+        return _first_kept(kernel.sc.Wire(curves, sequence=sequenced), curves)
     except kernel.KernelError:
         pass
     try:
-        return kernel.sc.Wire(curves, sequence=True)
+        return _first_kept(kernel.sc.Wire(curves, sequence=True), curves)
     except kernel.KernelError as exc:
         if _branches(curves):
             warnings.warn(
@@ -207,6 +206,92 @@ def _wire_value(curves: Sequence[kernel.Curve], sequenced: bool = False) -> Any:
             )
             return Chain(curves)
         raise ValueError("Edges are disconnected") from exc
+
+
+def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
+    """Edges in sequence, with each run of neighbours that lie end to end on
+    one curve merged into one edge"""
+    merged: list[Edge] = []
+    for edge in edges:
+        if merged and _same_domain(merged[-1], edge):
+            joined = merged[-1].merge(edge)
+            if (
+                joined is not None
+                and abs(joined.length - merged[-1].length - edge.length) <= TOLERANCE
+            ):
+                merged[-1] = joined
+                continue
+        merged.append(edge)
+    if len(merged) > 1 and _same_domain(merged[-1], merged[0]):
+        # the last run closes up onto the first, as a whole circle does
+        joined = merged[-1].merge(merged[0])
+        if (
+            joined is not None
+            and joined.is_closed
+            and abs(joined.length - merged[-1].length - merged[0].length) <= TOLERANCE
+        ):
+            merged = [joined] + merged[1:-1]
+    return merged
+
+
+def _same_domain(first: Edge, second: Edge) -> bool:
+    """A quick test of whether two edges may lie on one curve"""
+    kind = first.geom_type
+    if kind != second.geom_type or kind not in (GeomType.LINE, GeomType.CIRCLE):
+        return False
+    if kind == GeomType.LINE:
+        return (first % 0).cross(second % 0).length <= TOLERANCE
+    return (
+        abs(first.radius - second.radius) <= TOLERANCE
+        and (first.arc_center - second.arc_center).length <= TOLERANCE
+    )
+
+
+def _projected_along(
+    curve: kernel.Curve, origin: Vector, normal: Vector, direction: Vector
+) -> kernel.Curve:
+    """A curve projected onto a plane along a direction
+
+    The projection is affine, so it is exact on the control points of the
+    curve's NURBS form, weights and knots unchanged.
+    """
+    n = np.asarray(tuple(normal), dtype=float)
+    d = np.asarray(tuple(direction), dtype=float)
+    o = np.asarray(tuple(origin), dtype=float)
+    linear = np.eye(3) - np.outer(d, n) / float(d @ n)
+    shift = d * float(n @ o) / float(d @ n)
+    record = json.loads(curve.to_nurbs().to_record_json())
+    body = record["curve"]
+    if "homogeneous" in body:
+        body["homogeneous"] = [
+            [*(linear @ np.asarray(p[:3]) + shift * p[3]), p[3]]
+            for p in body["homogeneous"]
+        ]
+    else:
+        body["points"] = [list(linear @ np.asarray(p) + shift) for p in body["points"]]
+    return kernel.Curve.from_record_json(json.dumps(record))
+
+
+def _first_kept(wire: Any, curves: Sequence[kernel.Curve]) -> Any:
+    """The wire, reversed if need be so that the first of the curves it was
+    made from runs the way it did"""
+    first = curves[0]
+    start, end = np.asarray(first.start_point), np.asarray(first.end_point)
+    if float(np.linalg.norm(start - end)) <= TOLERANCE:
+        return wire
+    for curve in wire.curves:
+        here, there = np.asarray(curve.start_point), np.asarray(curve.end_point)
+        if (
+            float(np.linalg.norm(here - start)) <= TOLERANCE
+            and float(np.linalg.norm(there - end)) <= TOLERANCE
+        ):
+            return wire
+        if (
+            float(np.linalg.norm(here - end)) <= TOLERANCE
+            and float(np.linalg.norm(there - start)) <= TOLERANCE
+        ):
+            return wire.reversed()
+    return wire
 
 
 def _branches(curves: Sequence[kernel.Curve], tolerance: float = TOLERANCE) -> bool:
@@ -321,6 +406,73 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
     raise ValueError(f"Unknown boolean operation {operation}")
 
 
+def _curve_solid_boolean(
+    args: list[Any], tools: list[Any], operation: str, samples: int = 256
+) -> list[Any]:
+    """The cut or intersection of edges and wires with solids, as edge
+    values: the curves are split where they pass into or out of a solid,
+    found by classifying points along them, and the pieces outside (cut) or
+    inside or on the surface (intersect) kept
+
+    Raises:
+        KernelGapError: a fuse, or a tool that is not a solid
+    """
+    if operation not in ("cut", "intersect"):
+        raise gap("curve-boolean", f"the {operation} of an edge with a solid")
+    curves = [
+        _curve_of(e)
+        for value in args
+        for item in kernel.top_level(value)
+        for e in kernel.entities(item, "Edge")
+    ]
+    solids = [b for value in tools for b in kernel.bodies(value, operation)]
+
+    def where(curve: kernel.Curve, t: float) -> str:
+        point = tuple(curve.point_at(t))
+        found = [b.classify_point(point) for b in solids]
+        if "inside" in found:
+            return "inside"
+        return "on" if "on" in found else "outside"
+
+    kept: list[Any] = []
+    for curve in curves:
+        start, end = curve.interval
+        params = np.linspace(start, end, samples + 1)
+        states = [where(curve, float(t)) for t in params]
+        cuts = []
+        for (low, state), (high, next_state) in zip(
+            zip(params, states), zip(params[1:], states[1:])
+        ):
+            if state == next_state:
+                continue
+            if "on" in (state, next_state):
+                cuts.append(float(low if state == "on" else high))
+                continue
+            low, high = float(low), float(high)
+            for _ in range(60):  # bisect the crossing down to the parameter
+                middle = (low + high) / 2
+                if where(curve, middle) == state:
+                    low = middle
+                else:
+                    high = middle
+            cuts.append((low + high) / 2)
+        pieces = _split_curve(curve, cuts)
+        wanted = []
+        for piece in pieces:
+            low, high = piece.interval
+            inside = where(piece, (low + high) / 2) != "outside"
+            wanted.append(inside == (operation == "intersect"))
+        mine = [p for p, keep in zip(pieces, wanted) if keep]
+        if len(pieces) > 2 and wanted[0] and wanted[-1] and curve.is_closed():
+            # the pieces either side of the seam of a closed curve are one
+            try:
+                mine = [pieces[-1].joined(pieces[0])] + mine[1:-1]
+            except kernel.KernelError:
+                pass
+        kept.extend(mine)
+    return kept
+
+
 def _split_edge_at_vertex(edge: Edge, split_vertex: Vertex) -> list[Any]:
     """Split an edge at a vertex and return the resulting edge values"""
     curve = _curve_of(edge.wrapped)
@@ -350,10 +502,10 @@ def _joined_wire(
     if not curves:
         raise ValueError("No edges to join")
     try:
-        value = kernel.sc.Wire(curves)
+        value = _first_kept(kernel.sc.Wire(curves), curves)
     except kernel.KernelError:
         try:
-            value = kernel.sc.Wire(curves, sequence=True)
+            value = _first_kept(kernel.sc.Wire(curves, sequence=True), curves)
         except kernel.KernelError as exc:
             if not _branches(curves):
                 raise ValueError("The edges do not make one wire") from exc
@@ -803,11 +955,11 @@ def _project_curves(
             body, index = face.body, face.index
         for curve in curves:
             try:
-                found.extend(
-                    curve.project_to_face(body, index, direction=_xyz(direction))
-                )
-            except kernel.KernelArgumentError:
+                pieces = curve.project_to_face(body, index, direction=_xyz(direction))
+            except (kernel.KernelArgumentError, kernel.sc.EmptyResultError):
                 continue  # misses this face
+            # faces meeting at an edge both take a piece lying along it
+            found.extend(p for p in pieces if not _lies_on(p, found, TOLERANCE))
     return found
 
 
@@ -1136,6 +1288,21 @@ class Mixin1D(Shape[TOPODS]):
 
         if SkipClean.clean:
             sum_shape = sum_shape.clean()
+            if not isinstance(sum_shape, (Edge, Wire)):
+                # the fused pieces may make up one wire, or one edge, again
+                pieces = list(sum_shape.edges())
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    try:
+                        joined = _wire_value([_curve_of(e.wrapped) for e in pieces])
+                    except ValueError:
+                        joined = None
+                if isinstance(joined, kernel.sc.Wire):
+                    sum_shape = Wire(joined).clean()
+                else:
+                    merged = _merged_neighbours(pieces)
+                    if len(merged) == 1:
+                        sum_shape = merged[0]
 
         # If there is only one Edge, return that
         if len(sum_shape.edges()) == 1:
@@ -1154,6 +1321,26 @@ class Mixin1D(Shape[TOPODS]):
     def __xor__(self, position: float) -> Location:
         """Location on wire caret operator ^"""
         return self.location_at(position)
+
+    def clean(self) -> Self:
+        """clean
+
+        Merge neighbouring edges of a wire that lie on one curve, such as
+        collinear lines or arcs of one circle, into single edges.
+
+        Returns:
+            Self: the cleaned edge or wire
+        """
+        if self.is_empty or not isinstance(self, Wire):
+            return self
+        if not isinstance(self.wrapped, kernel.sc.Wire):
+            return self  # a branching wire
+        edges = [Edge(curve) for curve in _oriented_curves(self.wrapped)]
+        merged = _merged_neighbours(edges)
+        if len(merged) == len(edges):
+            return self
+        value = _wire_value([_curve_of(e.wrapped) for e in merged], True)
+        return self._copied(lambda _: value, keep_history=False)
 
     def center(self, center_of: CenterOf = CenterOf.GEOMETRY) -> Vector:
         """Center of object
@@ -1908,22 +2095,34 @@ class Mixin1D(Shape[TOPODS]):
                 raise RuntimeError("Multiple Wires generated")
             offset_wire = found[0]
         elif side == Side.BOTH:
-            left = offsets("left", abs(distance))
-            right = offsets("right", abs(distance))
-            if len(left) != 1 or len(right) != 1:
-                raise RuntimeError("Unexpected result type")
-            left_wire, right_wire = left[0], right[0]
             end, end_tangent = line.position_at(1), line.tangent_at(1)
+
+            def side_ends(side_name: str) -> tuple[Vector, Vector, list[Edge]]:
+                found = offsets(side_name, abs(distance))
+                if len(found) == 1:
+                    return found[0] @ 0, found[0] @ 1, list(found[0].edges())
+                if not found:
+                    # a side that closes up to a point, as inside a corner
+                    # whose legs are as long as the distance
+                    sign = 1 if side_name == "left" else -1
+                    first = start + normal.cross(tangent) * (sign * abs(distance))
+                    last = end + normal.cross(end_tangent) * (sign * abs(distance))
+                    if (first - last).length <= TOLERANCE:
+                        return first, first, []
+                raise RuntimeError("Unexpected result type")
+
+            left_start, left_end, left_edges = side_ends("left")
+            right_start, right_end, right_edges = side_ends("right")
             caps = [
                 Edge.make_three_point_arc(
-                    left_wire @ 1, end + end_tangent * abs(distance), right_wire @ 1
+                    left_end, end + end_tangent * abs(distance), right_end
                 ),
                 Edge.make_three_point_arc(
-                    right_wire @ 0, start - tangent * abs(distance), left_wire @ 0
+                    right_start, start - tangent * abs(distance), left_start
                 ),
             ]
             offset_wire = Wire(
-                left_wire.edges() + caps[:1] + right_wire.edges() + caps[1:],
+                left_edges + caps[:1] + right_edges + caps[1:],
                 sequenced=True,
             )
         else:
@@ -4840,12 +5039,7 @@ class Wire(Mixin1D[Any]):
         if hit == Hit.VISIBLE:
             if direction_vector is None:
                 raise ValueError("Hit.VISIBLE needs a direction, not a center")
-            # The silhouette module builds its results from Edge and Wire, so
-            # it sits above this one and cannot be imported at module level
-            # pylint: disable=import-outside-toplevel
-            from .silhouette import visible_curves
-
-            return visible_curves(self, target_object, direction_vector)
+            raise gap("hlr", "projecting only the visible stretches of a curve")
 
         if direction_vector is None:
             raise gap("conical-projection", "projecting from a centre point")
