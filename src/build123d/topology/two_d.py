@@ -63,75 +63,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from typing import cast as tcast
 from typing import overload
 
-import OCP.TopAbs as ta
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
-from OCP.BRepClass import BRepClass_FaceClassifier
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.BRepFeat import BRepFeat_SplitShape
-from OCP.BRepFill import BRepFill
-from OCP.BRepGProp import BRepGProp, BRepGProp_Face
-from OCP.BRepLProp import BRepLProp_SLProps
-from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
-from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling, BRepOffsetAPI_MakePipeShell
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-from OCP.BRepTools import BRepTools, BRepTools_ReShape
-from OCP.gce import gce_MakeLin
-from OCP.Geom import (
-    Geom_BezierSurface,
-    Geom_BSplineCurve,
-    Geom_OffsetSurface,
-    Geom_RectangularTrimmedSurface,
-    Geom_Surface,
-    Geom_TrimmedCurve,
-)
-from OCP.GeomAbs import (
-    GeomAbs_C0,
-    GeomAbs_CurveType,
-    GeomAbs_G1,
-    GeomAbs_G2,
-    GeomAbs_Intersection,
-)
-from OCP.GeomAdaptor import GeomAdaptor_Surface
-from OCP.GeomAPI import (
-    GeomAPI_PointsToBSplineSurface,
-    GeomAPI_ProjectPointOnSurf,
-)
-from OCP.GeomLib import GeomLib_IsPlanarSurface
-from OCP.gp import gp_Ax1, gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
-from OCP.GProp import GProp_GProps
-from OCP.Precision import Precision
-from OCP.ShapeAnalysis import ShapeAnalysis_Edge, ShapeAnalysis_Surface
-from OCP.ShapeFix import ShapeFix_Solid
-from OCP.Standard import (
-    Standard_ConstructionError,
-    Standard_Failure,
-    Standard_NoSuchObject,
-)
-from OCP.StdFail import StdFail_NotDone
-from OCP.collections import (
-    Array1_double,
-    Array1_gp_Pnt,
-    Array1_int,
-    HArray2_double,
-    HArray2_gp_Pnt,
-    List_TopoDS_Shape,
-    Sequence_TopoDS_Shape,
-)
-from OCP.TopAbs import TopAbs_Orientation, TopAbs_State
-from OCP.TopoDS import (
-    TopoDS,
-    TopoDS_Edge,
-    TopoDS_Face,
-    TopoDS_Shape,
-    TopoDS_Shell,
-    TopoDS_Solid,
-)
-from OCP.TopLoc import TopLoc_Location
-from ocp_gordon import interpolate_curve_network
 from typing_extensions import Self, deprecated
 
 from build123d.build_enums import (
@@ -162,8 +93,6 @@ from build123d.sheet_utils import (
     UnfoldOutput,
     UnfoldedFace,
     _unfold_shell,
-    _uv_topods_edge,
-    _uv_topods_face_with_map,
 )
 
 from .history import ShapeHistory
@@ -172,43 +101,24 @@ from .one_d import (
     Mixin1D,
     DrawingViewOutput,
     Wire,
-    _split_edge_at_vertex,
     topo_explore_connected_faces,
 )
 from . import _evaluate as _ev
 from . import _kernel as kernel
-from ._kernel import Chain, gap
-from ._occt import (
-    _sew_topods_faces,
-    _topods_entities,
-    _topods_face_normal_at,
-    downcast,
-    get_top_level_topods_shapes,
-    shapetype,
-)
+from ._kernel import Chain, KernelGapError, gap, sc
+from . import _sheets
 from .shape_core import (
     TOPODS,
     Shape,
     ShapeList,
     SkipClean,
+    _mass_properties,
 )
 from .silhouette import (
     Viewer,
     _project_profile_by_extrusion,
-    silhouette_edges,
     visible_regions,
 )
-from .utils import (
-    _extrude_topods_shape,
-    _make_loft,
-    _make_topods_face_from_wires,
-    _make_topods_face_on_surface,
-    _make_topods_shell,
-    _topods_face_center,
-    _topods_face_position,
-    _topods_point_on_face,
-)
-from .uv_offset import offset_face_2d
 from .uv_write import UVFrame
 from .zero_d import Vertex
 
@@ -284,33 +194,14 @@ class Mixin2D(ABC, Shape[TOPODS]):
         brought_faces = [f.wrapped for s in summands for f in s.faces()]
         all_faces = own_faces + brought_faces
         try:
-            if len(all_faces) == 1:
-                sum_shape: Shape = Shell(Face(all_faces[0]))
-                record = ShapeHistory()
-            else:
-                # sewn here rather than by Shell(faces) to keep the sewing's
-                # own account of what became of each face
-                sewing = BRepBuilderAPI_Sewing(TOLERANCE)
-                for face in all_faces:
-                    sewing.Add(face)
-                sewing.Perform()
-                sewn = downcast(sewing.SewedShape())
-                if not isinstance(sewn, TopoDS_Shell):
-                    raise ValueError("the faces do not sew into one connected shell")
-                sum_shape = Shell(sewn)
-                record = ShapeHistory.from_sewing(sewing, all_faces)
-        except (
-            TypeError,
-            ValueError,
-            RuntimeError,
-            Standard_ConstructionError,
-        ) as exc:
+            sum_shape: Shape = Shell(_shell_of_faces(all_faces))
+        except ValueError as exc:
             raise ValueError(
                 "Unable to sew faces into a single connected Shell - faces must "
                 "meet along shared edges, with at most two faces on an edge"
             ) from exc
-        # as for a fuse: what this shell had was there before, the rest brought in
-        sum_shape._made_by(record.with_inputs(own_faces, brought_faces))
+        # the kernel's sewing reports no history yet
+        sum_shape._made_by(None)
 
         if SkipClean.clean:
             sum_shape = sum_shape.clean()
@@ -324,7 +215,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         if self.is_empty:
             raise ValueError("Invalid Shape")
         new_surface = self._copied(
-            lambda node: node.wrapped.Complemented(), keep_history=False
+            lambda node: _sheets.reversed_sheet(node.wrapped), keep_history=False
         )
 
         # As the surface has been modified, the parent is no longer valid
@@ -382,51 +273,6 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         """
 
-        def get(los: List_TopoDS_Shape) -> list:
-            """Return objects from List_TopoDS_Shape as list"""
-            shapes = []
-            for _ in range(los.Size()):
-                first = los.First()
-                if not first.IsNull():
-                    shapes.append(self.__class__.cast(first))
-                los.RemoveFirst()
-            return shapes
-
-        def process_sides(sides):
-            """Process sides to determine if it should be the empty Face, a
-            single element, a Shell, or a ShapeList."""
-            if not sides:
-                return Face()
-            if len(sides) == 1:
-                return sides[0]
-            # Attempt to create a shell
-            potential_shell = _sew_topods_faces([s.wrapped for s in sides])
-            if isinstance(potential_shell, TopoDS_Shell):
-                return self.__class__.cast(potential_shell)
-            return ShapeList(sides)
-
-        def split_edge_at_vertices(edge: Edge, vertices: list[Vertex]) -> list[Edge]:
-            """Split an edge at all given interior vertices."""
-            segments = [edge]
-            for vertex in vertices:
-                next_segments = []
-                for segment in segments:
-                    if segment.distance_to(vertex) > TOLERANCE or any(
-                        vertex.distance_to(edge_vertex) <= TOLERANCE
-                        for edge_vertex in segment.vertices()
-                    ):
-                        next_segments.append(segment)
-                        continue
-                    split_edges = _split_edge_at_vertex(segment, vertex)
-                    next_segments.extend(Edge(split_edge) for split_edge in split_edges)
-                segments = next_segments
-            return segments
-
-        def add_unique_vertex(vertices: list[Vertex], vertex: Vertex) -> None:
-            """Add vertex if it isn't already represented in the list."""
-            if all(vertex.distance_to(existing) > TOLERANCE for existing in vertices):
-                vertices.append(vertex)
-
         if keep not in {Keep.INSIDE, Keep.OUTSIDE, Keep.BOTH}:
             raise ValueError(
                 "keep must be one of Keep.INSIDE, Keep.OUTSIDE, or Keep.BOTH"
@@ -435,48 +281,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         # Process the perimeter
         if not perimeter.is_closed:
             raise ValueError("perimeter must be a closed Wire or Edge")
-        perimeter_edges = Sequence_TopoDS_Shape()
-        seams = [seam for face in self.faces() for seam in face.seams]
-        for perimeter_edge in perimeter.edges():
-            if not perimeter_edge:
-                continue
-            seam_vertices: list[Vertex] = []
-            for seam in seams:
-                seam_intersection = perimeter_edge.intersect(seam)
-                if not seam_intersection:
-                    continue
-                for vertex in seam_intersection.vertices():
-                    if all(
-                        vertex.distance_to(edge_vertex) > TOLERANCE
-                        for edge_vertex in perimeter_edge.vertices()
-                    ):
-                        add_unique_vertex(seam_vertices, vertex)
-            for split_edge in split_edge_at_vertices(perimeter_edge, seam_vertices):
-                perimeter_edges.Append(split_edge.wrapped)
-
-        # Split the Face or Shell by the perimeter edges
-        constructor = BRepFeat_SplitShape(self.wrapped)
-        constructor.Add(perimeter_edges)
-        constructor.Build()
-        lefts: list[Shell | Face] = get(constructor.Left())
-        rights: list[Shell | Face] = get(constructor.Right())
-
-        left = process_sides(lefts)
-        right = process_sides(rights)
-
-        # Is left or right the inside?
-        perimeter_length = perimeter.length
-        left_perimeter_length = sum(e.length for e in left.edges()) if left else 0
-        right_perimeter_length = sum(e.length for e in right.edges()) if right else 0
-        left_inside = abs(perimeter_length - left_perimeter_length) < abs(
-            perimeter_length - right_perimeter_length
-        )
-        if keep == Keep.BOTH:
-            return (left, right) if left_inside else (right, left)
-        if keep == Keep.INSIDE:
-            return left if left_inside else right
-        # keep == Keep.OUTSIDE:
-        return right if left_inside else left
+        raise gap("split", "splitting a face or shell by a perimeter")
 
     # def face(self) -> Face | None:
     #     """Return the Face"""
@@ -503,36 +308,24 @@ class Mixin2D(ABC, Shape[TOPODS]):
         if self.is_empty:
             return []
 
-        intersection_line = gce_MakeLin(other.wrapped).Value()
-        intersect_maker = BRepIntCurveSurface_Inter()
-        intersect_maker.Init(self.wrapped, intersection_line, tolerance)
-
-        intersections = []
-        while intersect_maker.More():
-            inter_pt = intersect_maker.Pnt()
-            # Calculate distance along axis
-            distance = Plane(other).to_local_coords(Vector(inter_pt)).Z
-            intersections.append(
-                (
-                    intersect_maker.Face(),  # TopoDS_Face
-                    Vector(inter_pt),
-                    distance,
-                )
-            )
-            intersect_maker.Next()
-
-        intersections.sort(key=lambda x: x[2])
-        intersecting_faces = [i[0] for i in intersections]
-        intersecting_points = [i[1] for i in intersections]
-        intersecting_normals = [
-            _topods_face_normal_at(f, intersecting_points[i].to_pnt())
-            for i, f in enumerate(intersecting_faces)
-        ]
-        result = []
-        for pnt, normal in zip(intersecting_points, intersecting_normals):
-            result.append((pnt, normal))
-
-        return result
+        found = []
+        origin = other.position
+        direction = other.direction
+        for face in self.faces():
+            view = kernel.face_view(face.wrapped)
+            plane = face.is_planar
+            if plane is None:
+                raise gap("ray-intersection", "where an axis meets a curved face")
+            along = direction.dot(plane.z_dir)
+            if abs(along) < 1e-12:
+                continue  # parallel: in the plane or clear of it
+            distance = (plane.origin - origin).dot(plane.z_dir) / along
+            point = origin + direction * distance
+            if view.project_point(tuple(point), tolerance) is None:
+                continue
+            found.append((distance, point, face.normal_at(point)))
+        found.sort(key=lambda hit: hit[0])
+        return [(point, normal) for _, point, normal in found]
 
     def _intersect(
         self,
@@ -556,28 +349,6 @@ class Mixin2D(ABC, Shape[TOPODS]):
         # Convert geometry objects to shapes
         other = Shape.as_shape(other)
 
-        def filter_edges(
-            section_edges: ShapeList[Edge], common_edges: ShapeList[Edge]
-        ) -> ShapeList[Edge]:
-            """Filter section edges, keeping only edges not on common face boundaries."""
-            # Pre-compute bounding boxes for both sets (optimal=False for speed, filtering only)
-            section_bboxes = [(e, e.bounding_box(optimal=False)) for e in section_edges]
-            common_bboxes = [
-                (ce, ce.bounding_box(optimal=False)) for ce in common_edges
-            ]
-
-            # Filter: remove section edges that coincide with common face boundaries
-            filtered: ShapeList = ShapeList()
-            for edge, edge_bbox in section_bboxes:
-                is_common = any(
-                    edge_bbox.intersects(ce_bbox, tolerance)
-                    and edge.distance_to(ce) <= tolerance
-                    for ce, ce_bbox in common_bboxes
-                )
-                if not is_common:
-                    filtered.append(edge)
-            return filtered
-
         results: ShapeList = ShapeList()
 
         # Trim infinite edges before OCCT operations
@@ -589,33 +360,17 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         # 2D + 2D: Common (coplanar overlap) AND Section (crossing curves)
         if isinstance(other, (Face, Shell)):
-            # Common for coplanar overlap
-            common = self._bool_op_list((self,), (other,), BRepAlgoAPI_Common())
-            common_faces = common.expand()
+            if not _coplanar_shapes(self, other):
+                raise gap("section", "the curves where two faces cross")
+            # Coplanar faces only overlap: their common area is the answer
+            common_faces = self._bool_op_list((self,), (other,), "intersect").expand()
             results.extend(common_faces)
-
-            # Section for crossing curves (only edges, not vertices)
-            # Vertices from Section are boundary contacts (touch), not intersections
-            section = self._bool_op_list((self,), (other,), BRepAlgoAPI_Section())
-            section_edges = ShapeList(
-                [s for s in section if isinstance(s, Edge)]
-            ).expand()
-
-            if not common_faces:
-                # No coplanar overlap - all section edges are valid crossings
-                results.extend(section_edges)
-            else:
-                # Filter out edges on common face boundaries
-                # (Section returns boundary of overlap region which are not crossings)
-                common_edges: ShapeList[Edge] = ShapeList()
-                for face in common_faces:
-                    common_edges.extend(face.edges())
-                results.extend(filter_edges(section_edges, common_edges))
+            if not common_faces and self.distance_to(other) <= tolerance:
+                raise gap("section", "the edges where two coplanar faces meet")
 
         # 2D + Edge: Section for intersection
         elif isinstance(other, (Edge, Wire)):
-            section = self._bool_op_list((self,), (other,), BRepAlgoAPI_Section())
-            results.extend(section)
+            raise gap("section", "where an edge meets a face")
 
         # 2D + Vertex: point containment on surface
         elif isinstance(other, Vertex):
@@ -662,17 +417,6 @@ class Mixin2D(ABC, Shape[TOPODS]):
             ShapeList of contact shapes (Vertex only for 2D+2D)
         """
 
-        # Helper functions for common geometric checks
-        def vertex_on_edges(v: Vertex, edges: Iterable[Edge]) -> bool:
-            return any(v.distance_to(e) <= tolerance for e in edges)
-
-        def vertex_on_faces(v: Vertex, faces: Iterable[Face]) -> bool:
-            return any(v.distance_to(f) <= tolerance for f in faces)
-
-        def is_duplicate(v: Vertex, vertices: Iterable[Vertex]) -> bool:
-            vec = Vector(v)
-            return any(vec == Vector(ov) for ov in vertices)
-
         results: ShapeList = ShapeList()
 
         if isinstance(other, (Face, Shell)):
@@ -692,45 +436,9 @@ class Mixin2D(ABC, Shape[TOPODS]):
             elif found_edges is None:  # for mypy
                 found_edges = ShapeList()
 
-            # Use BRepExtrema to find all contact points
-            # (vertex-vertex, vertex-edge, vertex-face)
-            found_vertices: ShapeList = ShapeList()
-            extrema = BRepExtrema_DistShapeShape()
-            extrema.SetDeflection(
-                tolerance * 1e-3
-            )  # Higher precision to avoid duplicate solutions
-            extrema.LoadS1(self.wrapped)
-            extrema.LoadS2(other.wrapped)
-            extrema.Perform()
-            if extrema.IsDone() and extrema.Value() <= tolerance:
-                for i in range(1, extrema.NbSolution() + 1):
-                    pnt1 = extrema.PointOnShape1(i)
-                    pnt2 = extrema.PointOnShape2(i)
-                    if pnt1.Distance(pnt2) > tolerance:
-                        continue
-
-                    new_vertex = Vertex(pnt1.X(), pnt1.Y(), pnt1.Z())
-
-                    # Skip duplicates early (cheap check)
-                    if is_duplicate(new_vertex, found_vertices):
-                        continue
-
-                    # Skip edge-edge intersections, but allow corner touches
-                    if (
-                        vertex_on_edges(new_vertex, self.edges())
-                        and vertex_on_edges(new_vertex, other.edges())
-                        and not is_duplicate(new_vertex, self.vertices())
-                        and not is_duplicate(new_vertex, other.vertices())
-                    ):
-                        continue
-
-                    # Filter: only keep vertices that are not boundaries of
-                    # higher-dimensional contacts (faces or edges)
-                    if not vertex_on_faces(
-                        new_vertex, found_faces
-                    ) and not vertex_on_edges(new_vertex, found_edges):
-                        results.append(new_vertex)
-                        found_vertices.append(new_vertex)
+            # the contact points of two faces need the kernel's touch query
+            if found_faces or found_edges or self.distance_to(other) <= tolerance:
+                raise gap("touch", "the points where two faces touch")
 
         # Face + Edge/Vertex: no touch (intersect already covers dim 0)
         # Delegate to other shapes (Compound iterates, others return empty)
@@ -773,25 +481,24 @@ class Mixin2D(ABC, Shape[TOPODS]):
         if amount == 0:
             return copy.deepcopy(self)
 
-        offset_builder = BRepOffset_MakeOffset()
-        offset_builder.Initialize(
-            self.wrapped,
-            Offset=amount,
-            Tol=TOLERANCE,
-            Mode=BRepOffset_Skin,
-            Intersection=True,
-            SelfInter=False,
-            Join=GeomAbs_Intersection,
-            Thickening=False,
-            RemoveIntEdges=True,
-        )
-        offset_builder.MakeOffsetShape()
-        offset_shape = offset_builder.Shape()
-        if offset_shape is None or offset_shape.IsNull():
-            raise ValueError(f"Unable to offset {type(self).__name__} by {amount}")
-
+        value = self.wrapped
+        try:
+            if isinstance(value, sc.Shell) and value.body.kind == "solid":
+                # a closed shell: the offset of the solid it bounds
+                solid = kernel.to_free(value)
+                offset_shape: Any = sc.offset_solid(solid, amount).shells()[0]
+            else:
+                sheets = kernel.bodies(value, "offset")
+                if len(sheets) != 1:
+                    raise ValueError(f"Unable to offset {type(self).__name__}")
+                offset_shape = sc.offset_sheet(sheets[0], amount)
+        except KernelGapError:
+            raise
+        except kernel.KernelError as err:
+            raise ValueError(
+                f"Unable to offset {type(self).__name__} by {amount}"
+            ) from err
         result = Mixin2D.cast(offset_shape)
-        # The builder always returns a Shell; a Face offsets to a single face
         if isinstance(self, Face) and len(result.faces()) == 1:
             result = result.faces()[0]
         if result.area <= TOLERANCE:
@@ -854,7 +561,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         return self.drawing_view(viewport_origin, viewport_up, look_at, focus)
 
 
-class Face(Mixin2D[TopoDS_Face]):
+class Face(Mixin2D[Any]):
     """A Face in build123d represents a 3D bounded surface within the topological data
     structure. It encapsulates geometric information, defining a face of a 3D shape.
     These faces are integral components of complex structures, such as solids and
@@ -869,15 +576,15 @@ class Face(Mixin2D[TopoDS_Face]):
     @overload
     def __init__(
         self,
-        obj: TopoDS_Face | Plane,
+        obj: Any | Plane,
         label: str = "",
         color: Color | None = None,
         parent: Compound | None = None,
     ):
-        """Build a Face from an OCCT TopoDS_Shape/TopoDS_Face
+        """Build a Face from a kernel face value or a Plane
 
         Args:
-            obj (TopoDS_Shape | Plane, optional): OCCT Face or Plane.
+            obj (Any | Plane, optional): kernel face value or Plane.
             label (str, optional): Defaults to ''.
             color (Color, optional): Defaults to None.
             parent (Compound, optional): assembly parent. Defaults to None.
@@ -918,14 +625,14 @@ class Face(Mixin2D[TopoDS_Face]):
         """
 
     def __init__(self, *args: Any, **kwargs: Any):
-        obj: TopoDS_Face | Plane | None
+        obj: Any | Plane | None
         outer_wire, inner_wires, obj, label, color, parent, surface = (None,) * 7
 
         if args:
             l_a = len(args)
             if isinstance(args[0], Plane):
                 obj = args[0]
-            elif isinstance(args[0], TopoDS_Shape) or kernel.is_value(args[0]):
+            elif kernel.is_value(args[0]):
                 obj, label, color, parent = args[:4] + (None,) * (4 - l_a)
             elif isinstance(args[0], Wire):
                 outer_wire, inner_wires, label, color, parent, surface = args[:6] + (
@@ -957,10 +664,25 @@ class Face(Mixin2D[TopoDS_Face]):
         surface = kwargs.get("surface", surface)
 
         if isinstance(obj, Plane):
-            raise gap("faces", "an unbounded face on a plane")
+            raise gap("unbounded-face", "an unbounded face on a plane")
 
         if outer_wire is not None:
-            raise gap("faces", "a face from wires")
+            inner_wires = list(inner_wires) if inner_wires is not None else []
+            if any(not w.is_closed for w in [outer_wire, *inner_wires]):
+                raise ValueError("Face can only be created with closed wires")
+            if surface is None:
+                obj = _sheets.planar_face(
+                    outer_wire.wrapped, [w.wrapped for w in inner_wires]
+                )
+            else:
+                if surface.is_empty:
+                    raise ValueError("Can't build a face on an empty surface")
+                obj = _sheets.face_on_surface(
+                    surface.wrapped,
+                    outer_wire.wrapped,
+                    [w.wrapped for w in inner_wires],
+                )
+
         super().__init__(
             obj=obj,
             label="" if label is None else label,
@@ -1011,15 +733,11 @@ class Face(Mixin2D[TopoDS_Face]):
         """
         if self.is_empty:
             return None
-        surf: Geom_Surface = self.geom_adaptor()
-        while isinstance(surf, (Geom_RectangularTrimmedSurface, Geom_OffsetSurface)):
-            surf = surf.BasisSurface()
-        if (
-            Shape.geom_LUT_FACE[GeomAdaptor_Surface(surf).GetType()]
-            != GeomType.EXTRUSION
-        ):
-            return None
-        return Vector(surf.Direction())  # type: ignore[attr-defined]
+        found = kernel.surface_type(self.wrapped)
+        if found.kind in ("bspline", "sweep", "blend", "other"):
+            # the kernel stores extrusions as splines and does not say so
+            raise gap("extrusion-direction", "the direction of an extruded surface")
+        return None
 
     @property
     def axes_of_symmetry(self) -> list[Axis]:
@@ -1321,8 +1039,17 @@ class Face(Mixin2D[TopoDS_Face]):
     @property
     def seams(self: Face) -> ShapeList[Edge]:
         """Return the seams contained within this Face"""
-        sae = ShapeAnalysis_Edge()
-        return self.edges().filter_by(lambda e: sae.IsSeam(e.wrapped, self.wrapped))
+        if self.is_empty:
+            return ShapeList()
+        view = kernel.face_view(self.wrapped)
+        uses: dict = {}
+        for loop in view.loops():
+            for edge in loop:
+                uses[edge] = uses.get(edge, 0) + 1
+        seams = ShapeList(Edge(edge) for edge, count in uses.items() if count > 1)
+        for seam in seams:
+            seam._extracted_from(self)  # pylint: disable=protected-access
+        return seams
 
     @property
     def semi_angle(self) -> None | float:
@@ -1338,9 +1065,9 @@ class Face(Mixin2D[TopoDS_Face]):
             return degrees(found.half_angle)
         return None
 
-    def _uv_edge(self, native_edge: TopoDS_Edge) -> Edge:
+    def _uv_edge(self, native_edge: Any) -> Edge:
         """Create a planar edge from a non-planar native edge"""
-        return Edge(_uv_topods_edge(self.wrapped, native_edge))
+        raise gap("uv-face", "an edge in a face's parameter space")
 
     @property
     def uv_face_with_map(self) -> tuple[Face, dict[int, tuple[Edge, Edge]]]:
@@ -1354,7 +1081,7 @@ class Face(Mixin2D[TopoDS_Face]):
         retaining only the initially generated UV edges.
 
         The returned mapping records that provenance after construction. Its
-        keys are hashes of the source ``TopoDS_Edge`` objects. Each value is a
+        keys are hashes of the source edge objects. Each value is a
         ``(source_edge, uv_edge)`` tuple, where ``source_edge`` is the oriented
         occurrence in this face and ``uv_edge`` is the corresponding oriented
         edge actually contained in the returned UV face. Outer and inner wire
@@ -1374,12 +1101,7 @@ class Face(Mixin2D[TopoDS_Face]):
                 uniquely with an edge in the completed UV face.
         """
         self._needs_geometry("surface")
-
-        uv_face, edge_map = _uv_topods_face_with_map(self.wrapped)
-        return Face(uv_face), {
-            source_key: (Edge(source_edge), Edge(uv_edge))
-            for source_key, (source_edge, uv_edge) in edge_map.items()
-        }
+        raise gap("uv-face", "a face's boundary in its parameter space")
 
     @property
     def uv_face(self) -> Face:
@@ -1446,7 +1168,7 @@ class Face(Mixin2D[TopoDS_Face]):
         """
         if not obj:
             raise ValueError("Can't extrude empty object")
-        return Face(TopoDS.Face(_extrude_topods_shape(obj.wrapped, direction)))
+        return Face(_sheets.extruded(obj.wrapped, Vector(direction)))
 
     @classmethod
     def make_bezier_surface(
@@ -1481,21 +1203,12 @@ class Face(Mixin2D[TopoDS_Face]):
         ):
             raise ValueError("A weight must be provided for each control point")
 
-        points_ = HArray2_gp_Pnt(1, len(points), 1, len(points[0]))
-        for i, row_points in enumerate(points):
-            for j, point in enumerate(row_points):
-                points_.SetValue(i + 1, j + 1, Vector(point).to_pnt())
-
-        if weights:
-            weights_ = HArray2_double(1, len(weights), 1, len(weights[0]))
-            for i, row_weights in enumerate(weights):
-                for j, weight in enumerate(row_weights):
-                    weights_.SetValue(i + 1, j + 1, float(weight))
-            bezier = Geom_BezierSurface(points_, weights_)
-        else:
-            bezier = Geom_BezierSurface(points_)
-
-        return cls(BRepBuilderAPI_MakeFace(bezier, Precision.Confusion_s()).Face())
+        return cls(
+            _sheets.bezier_face(
+                [[tuple(Vector(p)) for p in row] for row in points],
+                [[float(w) for w in row] for row in weights] if weights else None,
+            )
+        )
 
     @classmethod
     def make_gordon_surface(
@@ -1528,59 +1241,22 @@ class Face(Mixin2D[TopoDS_Face]):
             Face: the interpolated Gordon surface
         """
 
-        def create_zero_length_bspline_curve(
-            point: gp_Pnt, degree: int = 1
-        ) -> Geom_BSplineCurve:
-            control_points = Array1_gp_Pnt(1, 2)
-            control_points.SetValue(1, point)
-            control_points.SetValue(2, point)
-
-            knots = Array1_double(1, 2)
-            knots.SetValue(1, 0.0)
-            knots.SetValue(2, 1.0)
-
-            multiplicities = Array1_int(1, 2)
-            multiplicities.SetValue(1, degree + 1)
-            multiplicities.SetValue(2, degree + 1)
-
-            curve = Geom_BSplineCurve(control_points, knots, multiplicities, degree)
-            return curve
-
-        def to_geom_curve(shape: VectorLike | Edge):
+        def to_curve(shape: VectorLike | Edge) -> Any:
             if isinstance(shape, (Vector, tuple, Sequence)):
-                _shape = Vector(shape)
-                single_point_curve = create_zero_length_bspline_curve(
-                    gp_Pnt(_shape.wrapped.XYZ())
-                )
-                return single_point_curve
-
+                raise gap("gordon-point", "a Gordon surface through a point")
             if not shape:
                 raise ValueError("input Edge cannot be empty")
+            return kernel.to_free(shape.wrapped)
 
-            adaptor = BRepAdaptor_Curve(shape.wrapped)
-            curve = BRep_Tool.Curve_s(shape.wrapped, 0, 1)
-            if not (
-                (adaptor.IsPeriodic() and adaptor.IsClosed())
-                or adaptor.GetType() == GeomAbs_CurveType.GeomAbs_BSplineCurve
-                or adaptor.GetType() == GeomAbs_CurveType.GeomAbs_BezierCurve
-            ):
-                curve = Geom_TrimmedCurve(
-                    curve, adaptor.FirstParameter(), adaptor.LastParameter()
-                )
-            return curve
-
-        ocp_profiles = [to_geom_curve(shape) for shape in profiles]
-        ocp_guides = [to_geom_curve(shape) for shape in guides]
-
-        gordon_bspline_surface = interpolate_curve_network(
-            ocp_profiles, ocp_guides, tolerance=tolerance
-        )
-
-        return cls(
-            BRepBuilderAPI_MakeFace(
-                gordon_bspline_surface, Precision.Confusion_s()
-            ).Face()
-        )
+        kernel_profiles = [to_curve(shape) for shape in profiles]
+        kernel_guides = [to_curve(shape) for shape in guides]
+        try:
+            surface, _bound = sc.gordon_surface(kernel_profiles, kernel_guides)
+        except KernelGapError:
+            raise
+        except kernel.KernelError as err:
+            raise ValueError(f"Unable to make the Gordon surface: {err}") from err
+        return cls(surface)
 
     @classmethod
     def make_rect(cls, width: float, height: float, plane: Plane = Plane.XY) -> Face:
@@ -1596,11 +1272,12 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: The centered rectangle
         """
-        pln_shape = BRepBuilderAPI_MakeFace(
-            plane.wrapped, -width * 0.5, width * 0.5, -height * 0.5, height * 0.5
-        ).Face()
-
-        return cls(pln_shape)
+        corners = [
+            plane.from_local_coords((x * width * 0.5, y * height * 0.5))
+            for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        ]
+        outline = sc.Wire.polygon([tuple(c) for c in corners])
+        return cls(_sheets.planar_face(outline, frame=_sheets.plane_frame(plane)))
 
     @staticmethod
     def _surface_exterior_edges(exterior: Wire | Iterable[Edge]) -> ShapeList[Edge]:
@@ -1625,32 +1302,23 @@ class Face(Mixin2D[TopoDS_Face]):
         return outside_edges
 
     @classmethod
-    def _build_surface_face(
-        cls,
-        surface: BRepOffsetAPI_MakeFilling,
-        error_message: str,
-        failure_exceptions,
-    ) -> Face:
-        """Build a filling surface and convert it into a Face."""
-        try:
-            surface.Build()
-            return cls(surface.Shape())  # type: ignore[call-overload]
-        except failure_exceptions as err:
-            raise RuntimeError(error_message) from err
-
-    @classmethod
     def _add_surface_holes(
         cls, surface_face: Face, interior_wires: Iterable[Wire]
     ) -> Face:
         """Add interior wires as holes to a surface face."""
-        makeface_object = BRepBuilderAPI_MakeFace(surface_face.wrapped)
-        for wire in interior_wires:
+        holes = list(interior_wires)
+        for wire in holes:
             if not wire:
                 raise ValueError("interior_wires contain an empty wire")
-            makeface_object.Add(wire.wrapped)
         try:
-            return cls(makeface_object.Face())
-        except StdFail_NotDone as err:
+            return cls(
+                _sheets.face_on_surface(
+                    surface_face.wrapped,
+                    surface_face.outer_wire().wrapped,
+                    [w.wrapped for w in surface_face.inner_wires() + holes],
+                )
+            )
+        except (RuntimeError, ValueError) as err:
             raise RuntimeError(
                 "Error adding interior hole in non-planar face with provided interior_wires"
             ) from err
@@ -1683,65 +1351,20 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: Potentially non-planar face
         """
+        outside_edges = cls._surface_exterior_edges(exterior)
         if surface_points:
-            surface_point_vectors = [Vector(p) for p in surface_points]
-        else:
-            surface_point_vectors = None
-
-        # First, create the non-planar surface
-        surface = BRepOffsetAPI_MakeFilling(
-            # order of energy criterion to minimize for computing the deformation of the surface
-            Degree=3,
-            # average number of points for discretisation of the edges
-            NbPtsOnCur=15,
-            NbIter=2,
-            Anisotropie=False,
-            # the maximum distance allowed between the support surface and the constraints
-            Tol2d=0.00001,
-            # the maximum distance allowed between the support surface and the constraints
-            Tol3d=0.0001,
-            # the maximum angle allowed between the normal of the surface and the constraints
-            TolAng=0.01,
-            # the maximum difference of curvature allowed between the surface and the constraint
-            TolCurv=0.1,
-            # the highest degree which the polynomial defining the filling surface can have
-            MaxDeg=8,
-            # the greatest number of segments which the filling surface can have
-            MaxSegments=9,
-        )
-
-        for edge in cls._surface_exterior_edges(exterior):
-            surface.Add(edge.wrapped, GeomAbs_C0)
-
-        surface_face = cls._build_surface_face(
-            surface,
-            "Error building non-planar face with provided exterior",
-            (
-                Standard_Failure,
-                StdFail_NotDone,
-                Standard_NoSuchObject,
-                Standard_ConstructionError,
-            ),
-        )
-        if surface_point_vectors:
-            for point in surface_point_vectors:
-                surface.Add(gp_Pnt(*point))
-            surface_face = cls._build_surface_face(
-                surface,
-                "Error building non-planar face with provided surface_points",
-                (
-                    Standard_Failure,
-                    StdFail_NotDone,
-                    Standard_NoSuchObject,
-                    Standard_ConstructionError,
-                ),
+            raise gap("surface-constraints", "a surface through given points")
+        surface_face = cls(
+            _sheets.boundary_face(
+                [e.wrapped for e in outside_edges],
+                "Error building non-planar face with provided exterior",
             )
+        )
 
         # Next, add wires that define interior holes - note these wires must be entirely interior
         if interior_wires:
             surface_face = cls._add_surface_holes(surface_face, interior_wires)
 
-        surface_face = surface_face.fix()
         if not surface_face.is_valid:
             raise RuntimeError("non planar face is invalid")
 
@@ -1782,30 +1405,7 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: a potentially non-planar face defined by points
         """
-        points_ = HArray2_gp_Pnt(1, len(points), 1, len(points[0]))
-
-        for i, point_row in enumerate(points):
-            for j, point in enumerate(point_row):
-                points_.SetValue(i + 1, j + 1, Vector(point).to_pnt())
-
-        if smoothing:
-            # The smoothing overload asks OCCT for C2 continuity; its Jacobi
-            # basis needs a work degree of at least 2 * (2 + 1) = 6 for that
-            # (PLib_JacobiPolynomial rejects anything smaller since OCCT 8)
-            spline_builder = GeomAPI_PointsToBSplineSurface(
-                points_, *smoothing, DegMax=max(max_deg, 6), Tol3D=tol
-            )
-        else:
-            spline_builder = GeomAPI_PointsToBSplineSurface(
-                points_, DegMin=min_deg, DegMax=max_deg, Tol3D=tol
-            )
-
-        if not spline_builder.IsDone():
-            raise ValueError("B-spline approximation failed")
-
-        spline_geom = spline_builder.Surface()
-
-        return cls(BRepBuilderAPI_MakeFace(spline_geom, Precision.Confusion_s()).Face())
+        raise gap("surface-from-points", "a surface fitted to a grid of points")
 
     @overload
     @classmethod
@@ -1857,11 +1457,7 @@ class Face(Mixin2D[TopoDS_Face]):
                 "Both curves must be of the same type (both Edge or both Wire)."
             )
 
-        if isinstance(curve1, Wire):
-            return_value = cls.cast(BRepFill.Shell_s(curve1.wrapped, curve2.wrapped))
-        else:
-            return_value = cls.cast(BRepFill.Face_s(curve1.wrapped, curve2.wrapped))
-        return return_value
+        return cls.cast(_sheets.ruled(curve1.wrapped, curve2.wrapped))
 
     @classmethod
     def make_surface_patch(
@@ -1901,47 +1497,25 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: Potentially non-planar face
         """
-        continuity_dict = {
-            ContinuityLevel.C0: GeomAbs_C0,
-            ContinuityLevel.C1: GeomAbs_G1,
-            ContinuityLevel.C2: GeomAbs_G2,
-        }
-        patch = BRepOffsetAPI_MakeFilling()
-
-        if edge_face_constraints:
-            for constraint in edge_face_constraints:
-                patch.Add(
-                    constraint[0].wrapped,
-                    constraint[1].wrapped,
-                    continuity_dict[constraint[2]],
-                )
-        if edge_constraints:
-            for edge in edge_constraints:
-                patch.Add(edge.wrapped, continuity_dict[ContinuityLevel.C0])
-
-        if interior_edges:
-            for edge in interior_edges:
-                # IsBound=False: shapes the surface without joining the boundary
-                patch.Add(edge.wrapped, continuity_dict[ContinuityLevel.C0], False)
-
-        if point_constraints:
-            for point in point_constraints:
-                patch.Add(gp_Pnt(*point))
-
-        try:
-            patch.Build()
-            result = cls(TopoDS.Face(patch.Shape()))
-        except (
-            Standard_Failure,
-            StdFail_NotDone,
-            Standard_NoSuchObject,
-            Standard_ConstructionError,
-        ) as err:
-            raise RuntimeError(
-                "Error building non-planar face with provided constraints"
-            ) from err
-
-        result = result.fix()
+        face_constraints = list(edge_face_constraints or [])
+        if (
+            point_constraints
+            or interior_edges
+            or any(level != ContinuityLevel.C0 for _, _, level in face_constraints)
+        ):
+            raise gap(
+                "surface-constraints",
+                "a surface patch with points, interior edges or tangent support faces",
+            )
+        boundary = [edge for edge, _, _ in face_constraints] + list(
+            edge_constraints or []
+        )
+        result = cls(
+            _sheets.boundary_face(
+                [e.wrapped for e in boundary],
+                "Error building non-planar face with provided constraints",
+            )
+        )
         if not result.is_valid or not result:
             raise RuntimeError("Non planar face is invalid")
 
@@ -1966,14 +1540,7 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: resulting face
         """
-        revol_builder = BRepPrimAPI_MakeRevol(
-            profile.wrapped,
-            axis.wrapped,
-            angle * DEG2RAD,
-            True,
-        )
-
-        return cls(revol_builder.Shape())  # type: ignore[call-overload]
+        return cls(_sheets.revolved(profile.wrapped, angle * DEG2RAD, axis))
 
     @classmethod
     def sew_faces(cls, faces: Iterable[Face]) -> list[ShapeList[Face]]:
@@ -1990,29 +1557,11 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             list[ShapeList[Face]]: grouped contiguous faces
         """
-        # Sew the faces
-        sewed_shape = _sew_topods_faces([f.wrapped for f in faces])
-        top_level_shapes = get_top_level_topods_shapes(sewed_shape)
+        sewn = _sheets.sew([f.wrapped for f in faces])
         sewn_faces: list[ShapeList] = []
-
-        # For each of the top level shapes create a ShapeList of Face
-        for top_level_shape in top_level_shapes:
-            if isinstance(top_level_shape, TopoDS_Face):
-                sewn_faces.append(ShapeList([Face(top_level_shape)]))
-            elif isinstance(top_level_shape, TopoDS_Shell):
-                sewn_faces.append(Shell(top_level_shape).faces())
-            elif isinstance(top_level_shape, TopoDS_Solid):
-                sewn_faces.append(
-                    ShapeList(
-                        Face(f)  # type: ignore[call-overload]
-                        for f in _topods_entities(top_level_shape, "Face")
-                    )
-                )
-            else:
-                raise RuntimeError(
-                    f"SewedShape returned a {type(top_level_shape)} which was unexpected"
-                )
-
+        for shell in sewn.shells():
+            group = ShapeList(Face(face) for face in shell.faces())
+            sewn_faces.append(group)
         return sewn_faces
 
     @classmethod
@@ -2039,28 +1588,13 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: resulting face, may be non-planar
         """
-        # Note: BRepOffsetAPI_MakePipe is an option here
-        # pipe_sweep = BRepOffsetAPI_MakePipe(path.wrapped, profile.wrapped)
-        # pipe_sweep.Build()
-        # return Face(pipe_sweep.Shape())
-
         if len(profile.edges()) != 1 or len(path.edges()) != 1:
             raise ValueError("Use Shell.sweep for multi Edge objects")
         profile_edge = profile.edge()
         path_edge = path.edge()
         assert profile_edge is not None
         assert path_edge is not None
-        profile = Wire([profile_edge])
-        path = Wire([path_edge])
-        builder = BRepOffsetAPI_MakePipeShell(path.wrapped)
-        builder.Add(profile.wrapped, False, False)
-        builder.SetTransitionMode(Shape._transModeDict[transition])
-        builder.Build()
-        result = Face(builder.Shape())  # type: ignore[call-overload]
-        if SkipClean.clean:
-            result = result.clean()
-
-        return result
+        return Face(_sheets.swept(profile_edge.wrapped, path_edge.wrapped, transition))
 
     # ---- Instance Methods ----
 
@@ -2108,38 +1642,38 @@ class Face(Mixin2D[TopoDS_Face]):
             Face: face with a chamfered corner(s)
 
         """
-        # MakeFillet2d merges the wires of a face with holes, so chamfer each
-        # wire separately and rebuild the face, as fillet_2d does
         vertices = [vertex for vertex in vertices if not vertex.is_empty]
         if not vertices:
             return self
+        points = [Vector(vertex) for vertex in vertices]
+        if edge is not None and not all(
+            any((p - Vector(v)).length <= TOLERANCE for v in edge.vertices())
+            for p in points
+        ):
+            raise ValueError("One or more vertices are not part of edge")
 
-        chamfered_wires: list[Wire] = []
-        record = ShapeHistory()
-        for wire in [self.outer_wire(), *self.inner_wires()]:
-            vertices_in_wire = [
-                vertex
-                for vertex in vertices
-                if any(
-                    wire_vertex.wrapped.IsSame(vertex.wrapped)
-                    for wire_vertex in wire.vertices()
+        def chamfer(wire: Any, corners: list[int]) -> Any:
+            if edge is None:
+                return wire.chamfer_2d(distance, corners, distance2)
+            # ``distance`` is measured along ``edge``: before the corner or after
+            middle = Vector(*_ev.position(kernel.to_free(edge.wrapped), 0.5))
+            curves = wire.curves
+            result = wire
+            for corner in corners:
+                after = curves[corner]
+                along_after = after.closest_point(tuple(middle))[2] <= TOLERANCE
+                first, second = (
+                    (distance2, distance) if along_after else (distance, distance2)
                 )
-            ]
-            if vertices_in_wire:
-                chamfered = wire.chamfer_2d(distance, distance2, vertices_in_wire, edge)
-                record.merge(chamfered._history)
-                chamfered_wires.append(chamfered)
-            else:
-                chamfered_wires.append(wire)
+                result = result.chamfer_2d(first, [corner], second)
+                curves = result.curves
+            return result
 
-        chamfered_face = self.__class__(chamfered_wires[0], chamfered_wires[1:])
+        chamfered_face = self._with_corners(points, chamfer)
         if self.normal_at() != chamfered_face.normal_at():
             # pylint: disable-next=invalid-unary-operand-type
             chamfered_face = -chamfered_face
-        chamfered_face._made_by(
-            record.add_modified(self.wrapped, chamfered_face.wrapped)
-        )
-        return chamfered_face
+        return chamfered_face._made_by(None)
 
     def derivative_at(
         self, u: float, v: float, u_order: int, v_order: int, normalize: bool = True
@@ -2188,9 +1722,8 @@ class Face(Mixin2D[TopoDS_Face]):
             u = u_min + u * (u_max - u_min)
             v = v_min + v * (v_max - v_min)
             scale = (u_max - u_min) ** u_order * (v_max - v_min) ** v_order
-        return (
-            Vector(BRepAdaptor_Surface(self.wrapped).DN(u, v, u_order, v_order)) * scale
-        )
+        view = kernel.face_view(self.wrapped)
+        return Vector(*_sheets.surface_derivative(view, u, v, u_order, v_order)) * scale
 
     def fillet_2d(self, radius: float, vertices: Iterable[Vertex]) -> Face:
         """Apply 2D fillet to a face
@@ -2206,38 +1739,42 @@ class Face(Mixin2D[TopoDS_Face]):
         if not vertices:
             return self
 
-        outer_wire = self.outer_wire()
-        inner_wires = self.inner_wires()
-        filleted_wires: list[Wire] = []
-        record = ShapeHistory()
-
-        for wire in [outer_wire, *inner_wires]:
-            vertices_in_wire = [
-                vertex
-                for vertex in vertices
-                if any(
-                    wire_vertex.wrapped.IsSame(vertex.wrapped)
-                    for wire_vertex in wire.vertices()
-                )
-            ]
-            if vertices_in_wire:
-                filleted = wire.fillet_2d(radius, vertices_in_wire)
-                record.merge(filleted._history)
-                filleted_wires.append(filleted)
-            else:
-                filleted_wires.append(wire)
-
-        filleted_face = self.__class__(filleted_wires[0], filleted_wires[1:])
+        points = [Vector(vertex) for vertex in vertices]
+        filleted_face = self._with_corners(
+            points, lambda wire, corners: wire.fillet_2d(radius, corners)
+        )
         if self.normal_at() != filleted_face.normal_at():
             filleted_face = -filleted_face  # pylint: disable=invalid-unary-operand-type
-        filleted_face._made_by(record.add_modified(self.wrapped, filleted_face.wrapped))
+        return filleted_face._made_by(None)
 
-        return filleted_face
+    def _with_corners(
+        self, points: list[Vector], change: Callable[[Any, list[int]], Any]
+    ) -> Face:
+        """This face with the corners of its loops at ``points`` changed by
+        ``change(wire, corner indices)``, which returns the new loop
 
-    def geom_adaptor(self) -> Geom_Surface:
+        Raises:
+            ValueError: the kernel refused the change
+        """
+        self._needs_geometry("corners")
+        loops = []
+        for loop in kernel.face_view(self.wrapped).loops():
+            wire = _sheets.loop_wire(loop)
+            corners = _sheets.corner_indices(wire, points)
+            if corners:
+                try:
+                    wire = change(wire, corners)
+                except KernelGapError:
+                    raise
+                except kernel.KernelError as err:
+                    raise ValueError(f"Unable to change the corners: {err}") from err
+            loops.append(wire)
+        return self.__class__(_sheets.rebuilt_face(self.wrapped, loops))
+
+    def geom_adaptor(self) -> Any:
         """Return the Geom Surface for this Face"""
         self._needs_geometry("surface")
-        return BRep_Tool.Surface_s(self.wrapped)
+        raise gap("occt-object", "an OpenCASCADE surface object")
 
     def fold_lines(self) -> ShapeList[Edge]:
         """The straight edges this flat shares with a coplanar flat of its sheet.
@@ -2400,17 +1937,12 @@ class Face(Mixin2D[TopoDS_Face]):
             point = positional.pop(0)
         if positional:
             tolerance = positional[0]
-        if point is not None:
-            return _topods_point_on_face(self.wrapped, point, tolerance)
-        if u is None or v is None:
-            raise ValueError("Either a point or both u and v must be provided")
-        u_min, u_max, v_min, v_max = self._uv_bounds()
-        classifier = BRepClass_FaceClassifier(
-            self.wrapped,
-            gp_Pnt2d(u_min + u * (u_max - u_min), v_min + v * (v_max - v_min)),
-            tolerance,
-        )
-        return classifier.State() in (TopAbs_State.TopAbs_IN, TopAbs_State.TopAbs_ON)
+        if point is None:
+            if u is None or v is None:
+                raise ValueError("Either a point or both u and v must be provided")
+            point = _ev.face_point(self.wrapped, u, v)
+        view = kernel.face_view(self.wrapped)
+        return view.project_point(tuple(Vector(point)), tolerance) is not None
 
     @overload
     def location_at(
@@ -2534,21 +2066,17 @@ class Face(Mixin2D[TopoDS_Face]):
 
         """
         # Add wires that define interior holes - note these wires must be entirely interior
-        makeface_object = BRepBuilderAPI_MakeFace(self.wrapped)
-        for interior_wire in interior_wires:
-            makeface_object.Add(interior_wire.wrapped)
+        loops = [self.outer_wire(), *self.inner_wires(), *interior_wires]
         try:
-            surface_face = Face(makeface_object.Face())
-        except StdFail_NotDone as err:
+            return Face(
+                _sheets.rebuilt_face(
+                    self.wrapped, [_sheets.binding_wire(w.wrapped) for w in loops]
+                )
+            )
+        except (RuntimeError, ValueError) as err:
             raise RuntimeError(
                 "Error adding interior hole in non-planar face with provided interior_wires"
             ) from err
-
-        surface_face = surface_face.fix()
-        # if not surface_face.is_valid:
-        #     raise RuntimeError("non planar face is invalid")
-
-        return surface_face
 
     @overload
     def normal_at(self, surface_point: VectorLike | None = None) -> Vector:
@@ -2683,7 +2211,14 @@ class Face(Mixin2D[TopoDS_Face]):
         """
         if self.is_empty:
             raise ValueError("Can't offset an empty face")
-        return offset_face_2d(self, amount, kind, tolerance)
+        if self.is_planar is None:
+            raise gap("offset-2d", "offsetting a curved face within its surface")
+        if amount == 0:
+            return ShapeList([copy.deepcopy(self)])
+        return ShapeList(
+            Face(face)
+            for face in _sheets.offset_planar_face(self.wrapped, amount, kind.name)
+        )
 
     def outer_wire(self) -> Wire:
         """Extract the perimeter wire from this Face"""
@@ -2785,6 +2320,8 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             ShapeList[Face]: Face(s) projected on target object ordered by distance
         """
+        raise gap("project", "projecting a face onto a shape")
+        # pylint: disable=unreachable
         if hit == Hit.VISIBLE:
             return ShapeList(visible_regions(self, target_object, direction))
         regions = _project_profile_by_extrusion(self, target_object, direction)
@@ -2816,14 +2353,13 @@ class Face(Mixin2D[TopoDS_Face]):
         if self.is_empty:
             raise ValueError("Cannot remove holes from an empty face")
 
-        if not (inner_wires := self.inner_wires()):
+        if not self.inner_wires():
             return self
 
-        reshaper = BRepTools_ReShape()
-        for hole_wire in inner_wires:
-            reshaper.Remove(hole_wire.wrapped)
+        outer = _sheets.binding_wire(self.outer_wire().wrapped)
         return self._copied(
-            lambda node: reshaper.Apply(node.wrapped), keep_history=False
+            lambda node: _sheets.rebuilt_face(node.wrapped, [outer]),
+            keep_history=False,
         )
 
     def silhouette_edges(
@@ -2861,7 +2397,8 @@ class Face(Mixin2D[TopoDS_Face]):
             viewer = Viewer.at(eye)
         else:
             raise ValueError("one of direction or eye must be given")
-        return silhouette_edges(self, viewer)
+        del viewer  # validated; the kernel's silhouettes are not ported yet
+        raise gap("silhouette", "the silhouette edges of a face")
 
     def uv_frame(self, location: Location, tolerance: float = 1e-4) -> UVFrame:
         """uv_frame
@@ -2887,7 +2424,8 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             UVFrame: the frame
         """
-        return UVFrame.at(self, location, tolerance)
+        del location, tolerance
+        raise gap("uv-write", "writing shapes into a face's parameter space")
 
     @overload
     def wrap(
@@ -3047,7 +2585,7 @@ class Face(Mixin2D[TopoDS_Face]):
         return u_min, u_max, v_min, v_max
 
 
-class Shell(Mixin2D[TopoDS_Shell]):
+class Shell(Mixin2D[Any]):
     """A Shell is a fundamental component in build123d's topological data structure
     representing a connected set of faces forming a closed surface in 3D space. As
     part of a geometric model, it defines a watertight enclosure, commonly encountered
@@ -3063,13 +2601,13 @@ class Shell(Mixin2D[TopoDS_Shell]):
 
     def __init__(
         self,
-        obj: TopoDS_Shell | Face | Iterable[Face] | None = None,
+        obj: Any | Face | Iterable[Face] | None = None,
         label: str = "",
         color: Color | None = None,
         parent: Compound | None = None,
         tolerance: float = TOLERANCE,
     ):
-        """Build a shell from an OCCT TopoDS_Shape/TopoDS_Shell
+        """Build a shell from a kernel shell value, a Face or Faces
 
         Faces are sewn together where their edges coincide. Edges further apart
         than ``tolerance`` stay separate, so faces whose shared edges were
@@ -3077,7 +2615,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
         tolerance above the approximation error to close into one shell.
 
         Args:
-            obj (TopoDS_Shape | Face | Iterable[Face], optional): OCCT Shell, Face or Faces.
+            obj (Any | Face | Iterable[Face], optional): kernel shell value, Face or Faces.
             label (str, optional): Defaults to ''.
             color (Color, optional): Defaults to None.
             parent (Compound, optional): assembly parent. Defaults to None.
@@ -3098,7 +2636,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
                 raise ValueError("Can't create a Shell from empty Face")
             obj = kernel.to_free(obj.wrapped)
         elif isinstance(obj, Iterable):
-            obj = _shell_of_faces([f.wrapped for f in obj])
+            obj = _shell_of_faces([f.wrapped for f in obj], tolerance)
 
         super().__init__(
             obj=obj,
@@ -3124,21 +2662,16 @@ class Shell(Mixin2D[TopoDS_Shell]):
 
     # ---- Instance Methods ----
 
-    def _split_parts(self, split_result: TopoDS_Shape) -> list[TopoDS_Shape]:
+    def _split_parts(self, split_result: Any) -> list[Any]:
         """A split shell is one connected shell, its halves sharing the section
         edges, so the pieces to classify by side are its faces"""
-        return _topods_entities(split_result, "Face")
+        return kernel.entities(split_result, "Face")
 
-    def _split_side(self, parts: list[TopoDS_Shape]) -> list[TopoDS_Shape]:
-        """The faces on one side of a split sewn into a shell per connected
-        group, a lone face held in a shell of its own"""
+    def _split_side(self, parts: list[Any]) -> list[Any]:
+        """The faces on one side of a split sewn into a shell per connected run"""
         if not parts:
             return parts
-        sewn = _sew_topods_faces([TopoDS.Face(part) for part in parts])
-        return [
-            _make_topods_shell([group]) if isinstance(group, TopoDS_Face) else group
-            for group in get_top_level_topods_shapes(sewn)
-        ]
+        return _sheets.split_sheet(_sheets.sew(parts))
 
     def bends(self) -> ShapeList[Face]:
         """The cylindrical faces of this Shell.
@@ -3315,29 +2848,16 @@ class Shell(Mixin2D[TopoDS_Shell]):
             ):
                 raise ValueError("a sheet's cylindrical faces need a positive radius")
 
-        sewing = BRepBuilderAPI_Sewing()
-        for face in faces:
-            sewing.Add(face.wrapped)
-        sewing.Perform()
-        sewn = downcast(sewing.SewedShape())
-        if isinstance(sewn, TopoDS_Face):
-            shell = cls(Face(sewn))  # one face is a sheet of one face
-        elif isinstance(sewn, TopoDS_Shell):
-            shell = cls(sewn)
-        else:
+        sewn = _sheets.sew([face.wrapped for face in faces])
+        if sewn.kind != "sheet" or len(sewn.shells()) != 1:
             raise ValueError("Sheet faces must sew into one connected shell")
+        shell = cls(sewn)
         if not shell.is_valid:
             raise ValueError("Sheet faces produced an invalid shell")
-        if any(
-            len(topo_explore_connected_faces(edge, shell)) > 2 for edge in shell.edges()
-        ):
+        if any(len(edge.faces()) > 2 for edge in sewn.edges()):
             raise ValueError("Sheet faces produced non-manifold topology")
-
-        record = ShapeHistory()
-        for earlier in records:
-            record.merge(earlier)
-        record.merge(ShapeHistory.from_sewing(sewing, [f.wrapped for f in faces]))
-        return shell._made_by(record)
+        # the kernel's sewing reports no history yet
+        return shell._made_by(None)
 
     def flats(self) -> ShapeList[Face]:
         """The planar faces of this Shell.
@@ -3368,7 +2888,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
         Returns:
             Edge: extruded shape
         """
-        return Shell(TopoDS.Shell(_extrude_topods_shape(obj.wrapped, direction)))
+        return Shell(_sheets.extruded(obj.wrapped, Vector(direction)))
 
     @classmethod
     def loft(cls, objs: Iterable[Vertex | Wire], ruled: bool = False) -> Shell:
@@ -3388,7 +2908,12 @@ class Shell(Mixin2D[TopoDS_Shell]):
         Returns:
             Shell: Lofted object
         """
-        return cls(TopoDS.Shell(_make_loft(objs, False, ruled)))
+        objs = list(objs)
+        if len(objs) < 2:
+            raise ValueError("More than one wire is required")
+        if any(isinstance(obj, Vertex) for obj in objs):
+            raise gap("loft", "a loft to a vertex")
+        return cls(_sheets.lofted([obj.wrapped for obj in objs], ruled))
 
     @classmethod
     @deprecated("Shell.make_loft is deprecated; use Shell.loft instead.")
@@ -3420,11 +2945,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
             Shell: resulting shell
         """
         profile = Wire(profile.edges())
-        revol_builder = BRepPrimAPI_MakeRevol(
-            profile.wrapped, axis.wrapped, angle * DEG2RAD, True
-        )
-
-        return cls(TopoDS.Shell(revol_builder.Shape()))
+        return cls(_sheets.revolved(profile.wrapped, angle * DEG2RAD, axis))
 
     @classmethod
     def sweep(
@@ -3447,16 +2968,8 @@ class Shell(Mixin2D[TopoDS_Shell]):
             Shell: resulting Shell, may be non-planar
         """
         profile = Wire(profile.edges())
-        path = Wire(Wire(path.edges()).order_edges())
-        builder = BRepOffsetAPI_MakePipeShell(path.wrapped)
-        builder.Add(profile.wrapped, False, False)
-        builder.SetTransitionMode(Shape._transModeDict[transition])
-        builder.Build()
-        result = Shell(TopoDS.Shell(builder.Shape()))
-        if SkipClean.clean:
-            result = result.clean()
-
-        return result
+        path = Wire(path.edges())
+        return Shell(_sheets.swept(profile.wrapped, path.wrapped, transition))
 
     # ---- Instance Methods ----
 
@@ -3513,6 +3026,8 @@ class Shell(Mixin2D[TopoDS_Shell]):
             raise TypeError("sheet_parameters must be a SheetMetalParameters")
         if not self:
             raise ValueError("unfold requires a non-empty Shell")
+        raise gap("unfold", "unfolding a sheet metal shell")
+        # pylint: disable=unreachable
         flat, developments = _unfold_shell(self.wrapped, sheet_parameters)
         face_map: FaceMap[UnfoldedFace] = FaceMap()
         for flat_face, development in developments:
@@ -3522,9 +3037,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
     def center(self) -> Vector:
         """Center of mass of the shell"""
         self._needs_geometry("center")
-        properties = GProp_GProps()
-        BRepGProp.LinearProperties_s(self.wrapped, properties)
-        return Vector(properties.CentreOfMass())
+        return Vector(*_mass_properties(self.wrapped)["center"])
 
     def location_at(
         self,
@@ -3667,17 +3180,38 @@ def _merge_coplanar_faces(
     return merged, records
 
 
-def _shell_of_faces(faces: list[Any]) -> Any:
+def _shell_of_faces(faces: list[Any], tolerance: float = TOLERANCE) -> Any:
     """The shell the given faces make up: one of their body's shells, as a
-    view, when they are all of its faces"""
+    view, when they are all of its faces; otherwise the faces sewn together
+
+    Raises:
+        ValueError: no faces, or faces that do not sew into one connected shell
+    """
     if not faces:
         raise ValueError("Can't create a Shell from no faces")
-    views = set(faces)
-    if all(isinstance(f, kernel.FaceView) for f in faces):
+    views = set(faces) if all(isinstance(f, kernel.FaceView) for f in faces) else None
+    if views is not None:
         for shell in faces[0].body.shells():
             if set(shell.faces()) == views:
                 return shell
-    raise gap("sew", "sewing faces into a shell")
+    sewn = _sheets.sew(faces, tolerance)
+    shells = sewn.shells()
+    if len(shells) != 1:
+        raise ValueError("the faces do not sew into one connected shell")
+    if any(len(edge.faces()) > 2 for edge in sewn.edges()):
+        raise ValueError("the faces do not sew into one manifold shell")
+    return shells[0] if sewn.kind == "solid" else sewn
+
+
+def _coplanar_shapes(first: Shape, second: Shape) -> bool:
+    """Do all the faces of two 2D shapes lie in one plane"""
+    faces = list(first.faces()) + list(second.faces())
+    if not faces:
+        return False
+    plane = faces[0].is_planar
+    return plane is not None and all(
+        f.is_planar is not None and f.is_coplanar(plane) for f in faces
+    )
 
 
 Shape.register_shape_constructor("Face", Face)
@@ -3685,13 +3219,28 @@ Shape.register_shape_constructor("Shell", Shell)
 Shape.register_geometry_constructor(Plane, Face)
 
 # Methods still written for another kernel's objects refuse with a gap
-kernel.guard_unported(Mixin2D, "faces", ported={"_dim", "extrude"})
+kernel.guard_unported(
+    Mixin2D,
+    "faces",
+    ported={
+        "_dim",
+        "extrude",
+        "split_by_perimeter",
+        "find_intersection_points",
+        "_intersect",
+        "touch",
+        "location_at",
+        "offset",
+    },
+)
 kernel.guard_unported(
     Face,
     "faces",
     ported={
         "area_without_holes",
         "axis_of_rotation",
+        "extrusion_direction",
+        "axes_of_symmetry",
         "convexity",
         "center_location",
         "geometry",
@@ -3701,19 +3250,74 @@ kernel.guard_unported(
         "length",
         "radii",
         "radius",
+        "seams",
         "semi_angle",
+        "_uv_edge",
+        "uv_face_with_map",
+        "uv_face",
         "volume",
         "mass",
         "width",
+        "extrude",
+        "make_bezier_surface",
+        "make_gordon_surface",
+        "make_rect",
+        "_surface_exterior_edges",
+        "_add_surface_holes",
+        "make_surface",
+        "make_surface_from_array_of_points",
+        "make_surface_from_curves",
+        "make_surface_patch",
+        "revolve",
+        "sew_faces",
+        "sweep",
         "center",
+        "chamfer_2d",
+        "derivative_at",
+        "fillet_2d",
+        "_with_corners",
+        "geom_adaptor",
         "inner_wires",
         "is_coplanar",
+        "interior_point",
+        "is_inside",
         "normal_at",
         "location_at",
+        "make_holes",
+        "offset_2d",
         "outer_wire",
         "param_at_point",
         "position_at",
+        "project_to_shape",
+        "without_holes",
+        "silhouette_edges",
+        "uv_frame",
+        "wrap",
+        "wrap_faces",
         "_uv_bounds",
     },
 )
-kernel.guard_unported(Shell, "faces", ported={"volume", "mass"})
+kernel.guard_unported(
+    Shell,
+    "faces",
+    ported={
+        "volume",
+        "mass",
+        "_split_parts",
+        "_split_side",
+        "bends",
+        "flats",
+        "_make_sheet",
+        "_cut_sheet",
+        "_sewn_sheet",
+        "extrude",
+        "loft",
+        "make_loft",
+        "revolve",
+        "sweep",
+        "__add__",
+        "unfold",
+        "center",
+        "location_at",
+    },
+)
