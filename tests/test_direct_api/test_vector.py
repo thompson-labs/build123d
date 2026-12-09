@@ -86,6 +86,16 @@ class TestVector(unittest.TestCase):
             Vector("vector")
         with self.assertRaises(ValueError):
             Vector(x=1)
+        with self.assertRaises(TypeError):
+            Vector(X="1")
+
+    def test_vector_scale_must_be_a_number(self):
+        v = Vector(1, 2, 3)
+        self.assertAlmostEqual(v * 2, (2, 4, 6), 7)
+        self.assertAlmostEqual(v * True, (1, 2, 3), 7)
+        for scale in (Vector(1, 1, 1), "2", None, (1, 2, 3)):
+            with self.subTest(scale=scale), self.assertRaises(TypeError):
+                v * scale
 
     @pytest.mark.occt_only
     def test_vector_from_occt(self):

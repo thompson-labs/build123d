@@ -241,6 +241,8 @@ class TestBoundBox(unittest.TestCase):
         self.assertAlmostEqual(bb3.measure, 8, 7)
         self.assertAlmostEqual(bb2.add((3, 3, 3)).size, (3, 3, 3), 7)
         self.assertAlmostEqual(bb2.add(Vector(3, 3, 3)).size, (3, 3, 3), 7)
+        with self.assertRaises(TypeError):
+            bb2.add((3, 3, 3), "0.1")
         self.assertAlmostEqual(bb2.center(), (0.5, 0.5, 0.5), 7)
         self.assertEqual(
             repr(bb2), "bbox: 0.0 <= x <= 1.0, 0.0 <= y <= 1.0, 0.0 <= z <= 1.0"

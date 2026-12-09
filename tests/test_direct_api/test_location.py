@@ -191,6 +191,8 @@ class TestLocation(unittest.TestCase):
         self.assertAlmostEqual((loc4**2).orientation, (0, 0, 30), 5)
         self.assertAlmostEqual((loc4**-2).orientation, (0, 0, -30), 5)
         self.assertEqual(loc4**0, Location())
+        with self.assertRaises(TypeError):
+            loc4**1.5
 
         # rotations about X, Y and Z in turn are the intrinsic XYZ angles
         about = [uniform(-180, 180) for _ in range(3)]
