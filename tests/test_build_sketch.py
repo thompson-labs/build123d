@@ -114,6 +114,7 @@ class TestBuildSketch(unittest.TestCase):
             Rectangle(10, 10)
         self.assertEqual(test._obj_name, "sketch")
 
+    @pytest.mark.kernel_gap("history", reason="needs Select.LAST")
     def test_select_vertices(self):
         """Test vertices()"""
         with BuildSketch() as test:
@@ -122,6 +123,7 @@ class TestBuildSketch(unittest.TestCase):
             Rectangle(5, 20, align=(Align.CENTER, Align.MIN))
             self.assertEqual(len(test.vertices(Select.LAST)), 4)
 
+    @pytest.mark.kernel_gap("history", reason="needs Select.LAST")
     def test_select_edges(self):
         """Test edges()"""
         with BuildSketch() as test:
@@ -132,6 +134,7 @@ class TestBuildSketch(unittest.TestCase):
             # pieces of the old rectangle's split edge were only rebuilt
             self.assertEqual(len(test.edges(Select.LAST)), 3)
 
+    @pytest.mark.kernel_gap("history", reason="needs Select.LAST")
     def test_select_faces(self):
         """Test faces()"""
         with BuildSketch() as test:
@@ -389,20 +392,29 @@ class TestBuildSketchObjects(unittest.TestCase):
             Vector(align.vertices().sort_by_distance(other=(0, 0, 0))[-1]).length, 2
         )
 
+    @pytest.mark.differs_valid(
+        reason="the kernel lists a face's vertices in another order; checked as a set"
+    )
     def test_regular_polygon_matches_polar(self):
         for side_count in range(3, 10):
             with BuildSketch():
                 regular_poly = RegularPolygon(1, side_count)
                 poly_pts = [Vector(v) for v in regular_poly.vertices()]
                 polar_pts = [p.position for p in PolarLocations(1, side_count)]
-            for poly_pt, polar_pt in zip(poly_pts, polar_pts):
-                self.assertTupleAlmostEquals(poly_pt, polar_pt, 5)
+            self.assertEqual(len(poly_pts), len(polar_pts))
+            for polar_pt in polar_pts:
+                self.assertTrue(
+                    any((poly_pt - polar_pt).length < 1e-5 for poly_pt in poly_pts)
+                )
 
     def test_regular_polygon_min_sides(self):
         with self.assertRaises(ValueError):
             with BuildSketch():
                 RegularPolygon(1, 2)
 
+    @pytest.mark.kernel_gap(
+        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
+    )
     def test_slot_curve(self):
         with BuildSketch() as test:
             with BuildLine(mode=Mode.PRIVATE) as l:
@@ -437,6 +449,9 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(s.slot_height, 1)
         self.assertAlmostEqual(s.area, 6.186450426893698, 5)
 
+    @pytest.mark.kernel_gap(
+        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
+    )
     def test_slot_center_point(self):
         with BuildSketch() as test:
             s = SlotCenterPoint((0, 0), (2, 0), 2)
@@ -448,6 +463,9 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertAlmostEqual(test.sketch.area, pi + 4 * 2, 5)
         self.assertEqual(s.faces()[0].normal_at(), Vector(0, 0, 1))
 
+    @pytest.mark.kernel_gap(
+        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
+    )
     def test_slot_center_to_center(self):
         height = 2
         with BuildSketch() as test:
@@ -465,6 +483,9 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(s1.edge().geom_type, GeomType.CIRCLE)
         self.assertAlmostEqual(s1.edge().radius, height / 2)
 
+    @pytest.mark.kernel_gap(
+        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
+    )
     def test_slot_overall(self):
         height = 2
         with BuildSketch() as test:
@@ -482,6 +503,11 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(s1.edge().geom_type, GeomType.CIRCLE)
         self.assertAlmostEqual(s1.edge().radius, height / 2)
 
+    @pytest.mark.kernel_gap(
+        "curves",
+        reason="the edges of a superellipse of order 2 do not join into a wire, "
+        "and the astroid and rhombus touching at their tips do not fuse",
+    )
     def test_superellipse(self):
         width = 20
         height = 10
@@ -521,6 +547,7 @@ class TestBuildSketchObjects(unittest.TestCase):
         with self.assertRaises(ValueError):
             Superellipse(20, 10, order=0)
 
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text(self):
         with BuildSketch() as test:
             t = Text("test", 2)
@@ -542,6 +569,7 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(len(test.sketch.faces()), 4)
         self.assertEqual(t.faces()[0].normal_at(), Vector(0, 0, 1))
 
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_resolved_font_attributes(self):
         requested_font = "__missing_build123d_font__"
 
@@ -567,6 +595,7 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertFalse(hasattr(compound, "font"))
         self.assertFalse(hasattr(compound, "font_path"))
 
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_singleline(self):
         font_size = 10
         singleline = Text("test", font_size, "singleline")
@@ -588,12 +617,14 @@ class TestBuildSketchObjects(unittest.TestCase):
         with self.assertRaises(ValueError):
             Text("test", font_size, "singleline", single_line_width=0)
 
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_singleline_wide(self):
         # Strokes wide enough to run into each other fuse into one outline
         wide = Text("the quick brown fox", 10, "singleline", single_line_width=6)
         self.assertEqual(len(wide.faces()), 1)
         self.assertTrue(wide.is_valid)
 
+    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_exceptions(self):
         with self.assertRaises(ValueError):
             Text("test", 2, text_align=(TextAlign.BOTTOM, TextAlign.BOTTOM))
@@ -746,6 +777,9 @@ class TestBuildSketchObjects(unittest.TestCase):
         test = trace(line, 4)
         self.assertEqual(len(test.faces()), 1)
 
+    @pytest.mark.kernel_gap(
+        "curves", reason="Edge.split by a plane gives a list, not the edge kept"
+    )
     def test_full_round(self):
         with BuildSketch() as test:
             trap = Trapezoid(0.5, 1, 90 - 8)

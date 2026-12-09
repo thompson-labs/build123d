@@ -875,13 +875,11 @@ class OffsetTests(unittest.TestCase):
         self.assertEqual(len(sk2.faces()), 2)
         self.assertAlmostEqual(sk2.area, 2 * 16 * 5.5, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_offset_face_with_min_length(self):
         c = Circle(0.5)
         c = offset(c, amount=0.125, min_edge_length=0.1)
         self.assertAlmostEqual(c.area, pi * (0.5 + 0.125) ** 2, 5)
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_circle")
     def test_offset_face_with_min_length_and_inner(self):
         # offset amount causes the inner wire to have zero length
         c = Circle(0.5)
@@ -1330,7 +1328,6 @@ class TestProjectToPlane(unittest.TestCase):
         self.knob = Pos(0, 0, 25) * (Cylinder(5, 10) - Cylinder(2, 20))
         self.housing = Pos(10, 0, 0) * Box(20, 10, 30)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_from_part_modifies_part(self):
         # The primary use: bring a part into a sketch, enhance it, cut the part
         with BuildSketch() as groove:
@@ -1344,7 +1341,6 @@ class TestProjectToPlane(unittest.TestCase):
             extrude(amount=50, mode=Mode.INTERSECT)
         self.assertLess(grooved.part.volume, self.knob.volume)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_no_objects_projects_the_enclosing_part(self):
         # Nested in a BuildPart, a sketch or line projects the part by default
         with BuildPart() as grooved:
@@ -1376,7 +1372,6 @@ class TestProjectToPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             project_to_plane(workplane=Plane.XY)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_builder_projects_onto_the_given_plane(self):
         # Projected onto the sketch's own plane, the result is placed back
         # where the object is
@@ -1415,14 +1410,12 @@ class TestProjectToPlane(unittest.TestCase):
             Polyline(*corners, close=True)
         self.assertEqual(len(outline.line.edges()), 4)
 
-    @pytest.mark.kernel_gap("projection", reason="needs edges projected onto a plane")
     def test_face_into_build_line(self):
         with BuildLine() as outline:
             project_to_plane(self.housing.faces().sort_by(Axis.Z)[-1], Plane.XY)
         self.assertEqual(len(outline.line.edges()), 4)
         self.assertEqual(outline.line.bounding_box().size, Vector(20, 10, 0))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_algebra_local_coordinates(self):
         sketch = project_to_plane(self.knob, workplane=Plane.XY.offset(30))
         self.assertIsInstance(sketch, Sketch)
@@ -1432,7 +1425,6 @@ class TestProjectToPlane(unittest.TestCase):
         points = project_to_plane([Vertex(5, 5, 5), (10, 0, 20)], workplane=Plane.XZ)
         self.assertEqual(points, [Vector(5, 5, 0), Vector(10, 20, 0)])
 
-    @pytest.mark.kernel_gap("curves", reason="needs Edge.make_line")
     def test_straight_edges_tilted_to_the_plane(self):
         # A straight edge lies on an endless line; its shadow has to be that
         # of the edge alone, with its ends under the ends of the edge
@@ -1517,14 +1509,12 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(tube, Plane.XY)
         self.assertEqual([e.geom_type for e in rim.line.edges()], [GeomType.CIRCLE])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_box_faces_onto_a_plane(self):
         """#563: the faces edge-on to the plane gave the whole screen back"""
         projection = project_to_plane(Box(10, 10, 10).faces(), workplane=Plane.XY)
         self.assertEqual(len(projection.faces()), 2)
         self.assertTrue(all(abs(f.area - 100) < 1e-6 for f in projection.faces()))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_objects_on_both_sides_of_the_plane(self):
         projection = project_to_plane(
             [
@@ -1568,7 +1558,6 @@ class TestProjectToPlane(unittest.TestCase):
         # three quarters of the ring between the ramp's inner and outer radii
         self.assertAlmostEqual(projection.area, 0.75 * pi * (10.6**2 - 9.4**2), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_objects_far_from_the_plane_origin(self):
         far = Pos(1000, 1000, 50) * Box(10, 10, 10)
         projection = project_to_plane(
@@ -1579,7 +1568,6 @@ class TestProjectToPlane(unittest.TestCase):
         outline = project_to_plane(far.edges(), workplane=Plane.XY)
         self.assertEqual(len(outline.edges()), 4)  # coincident shadows become one
 
-    @pytest.mark.kernel_gap("projection", reason="needs edges projected onto a plane")
     def test_edges_into_sketch_private_only(self):
         with BuildSketch():
             with self.assertRaises(ValueError):

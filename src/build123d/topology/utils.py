@@ -59,23 +59,11 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.BRepCheck import BRepCheck_Analyzer
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-from OCP.BRepGProp import BRepGProp, BRepGProp_Face
-from OCP.BRepTools import BRepTools
-from OCP.BRepLib import BRepLib_FindSurface
 from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-from OCP.GProp import GProp_GProps
-from OCP.gp import gp_Pnt, gp_Vec
-from OCP.ShapeFix import ShapeFix_Face, ShapeFix_Shape
-from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
+from OCP.TopAbs import TopAbs_ShapeEnum
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import (
-    TopoDS,
     TopoDS_Face,
     TopoDS_Shape,
     TopoDS_Shell,
@@ -85,12 +73,12 @@ from OCP.TopoDS import (
 )
 from build123d.geometry import TOLERANCE, Vector, VectorLike
 
+from . import _evaluate as _ev
 from . import _kernel as kernel
+from . import _sheets
 from ._occt import (
     downcast,
     _make_topods_compound_from_shapes,
-    _sew_topods_faces,
-    _topods_face_normal_at,
 )
 from .shape_core import Shape, ShapeList, _bounds, _closest_point
 
@@ -99,52 +87,37 @@ if TYPE_CHECKING:  # pragma: no cover
     from .one_d import Edge, Wire  # pylint: disable=R0801
 
 
-def _topods_face_position(face: TopoDS_Face, u: float, v: float) -> Vector:
-    """The point of a face at normalized (u, v), each from 0 to 1 across the
-    face's own parameter range."""
-    u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(face)
-    surface = BRep_Tool.Surface_s(face)
-    return Vector(
-        surface.Value(u_min + u * (u_max - u_min), v_min + v * (v_max - v_min))
-    )
+def _topods_face_position(face: Any, u: float, v: float) -> Vector:
+    """The point of a face value at normalized (u, v), each from 0 to 1 across
+    the face's own parameter range."""
+    return Vector(*_ev.face_point(face, u, v))
 
 
-def _topods_face_normal(face: TopoDS_Face, u: float = 0.5, v: float = 0.5) -> Vector:
-    """The unit normal of a face at normalized (u, v), with the face's own
-    orientation: reversed faces point the other way from their surface."""
-    u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(face)
-    point, normal = gp_Pnt(), gp_Vec()
-    BRepGProp_Face(face).Normal(
-        u_min + u * (u_max - u_min), v_min + v * (v_max - v_min), point, normal
-    )
-    return Vector(normal).normalized()
+def _topods_face_normal(face: Any, u: float = 0.5, v: float = 0.5) -> Vector:
+    """The unit normal of a face value at normalized (u, v), with the face's
+    own orientation."""
+    return Vector(*_ev.face_normal(face, u, v)).normalized()
 
 
-def _topods_face_center(face: TopoDS_Face) -> Vector:
-    """The centre of mass of a face's area."""
-    properties = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(face, properties)
-    return Vector(properties.CentreOfMass())
+def _topods_face_center(face: Any) -> Vector:
+    """The centre of mass of a face value's area."""
+    return Vector(*kernel.face_view(face).center())
 
 
 def _topods_point_on_face(
-    face: TopoDS_Face, point: VectorLike, tolerance: float = TOLERANCE
+    face: Any, point: VectorLike, tolerance: float = TOLERANCE
 ) -> bool:
-    """Whether a point lies on a face, its boundary included, within a
+    """Whether a point lies on a face value, its boundary included, within a
     tolerance."""
-    classifier = BRepClass3d_SolidClassifier(face)
-    classifier.Perform(gp_Pnt(*Vector(point)), tolerance)
-    return classifier.IsOnAFace()
+    return kernel.face_view(face).project_point(tuple(Vector(point)), tolerance) is not None
 
 
-def _make_topods_shell(
-    faces: Iterable[TopoDS_Face], tolerance: float = TOLERANCE
-) -> TopoDS_Shell:
-    """One shell from faces: a single face held in a shell of its own, or
+def _make_topods_shell(faces: Iterable[Any], tolerance: float = TOLERANCE) -> Any:
+    """One shell from face values: a single face as a sheet of its own, or
     several sewn together.
 
     Args:
-        faces (Iterable[TopoDS_Face]): the faces of the shell
+        faces (Iterable): the face values of the shell
         tolerance (float, optional): largest gap between edges that are sewn
             as one. Defaults to TOLERANCE.
 
@@ -155,46 +128,43 @@ def _make_topods_shell(
     if not faces:
         raise ValueError("a shell needs at least one face")
     if len(faces) == 1:
-        shell = TopoDS_Shell()
-        builder = BRep_Builder()
-        builder.MakeShell(shell)
-        builder.Add(shell, faces[0])
-        return shell
-    sewn = _sew_topods_faces(faces, tolerance)
-    if not isinstance(sewn, TopoDS_Shell):
+        return kernel.to_free(faces[0])
+    sewn = _sheets.sew(faces, tolerance)
+    if len(sewn.shells()) != 1:
         raise ValueError("the faces do not sew into one connected shell")
     return sewn
 
 
-def _topods_material_side(face: TopoDS_Face, edge: TopoDS_Edge) -> Vector:
+def _topods_material_side(face: Any, edge: Any) -> Vector:
     """The direction into a face's material across one of its edges.
 
-    A valid face keeps its material on the left of every wire as it walks
+    A valid face keeps its material on the left of every loop as it walks
     it, holes included, so the face's normal crossed with the edge's tangent,
     both taken at the edge's middle and the tangent as the face walks the
-    edge, points into the material. The edge is read as it occurs in the
-    face, whatever orientation, or moved copy, of it was given.
+    edge, points into the material. The edge is found in the face by
+    identity, or failing that by where its middle is.
 
     Raises:
         ValueError: the edge is not an edge of the face
     """
-    occurrence = None
-    explorer = TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_EDGE)
-    while explorer.More():
-        if explorer.Current().IsSame(edge):
-            occurrence = TopoDS.Edge(explorer.Current())
-            break
-        if occurrence is None and explorer.Current().IsPartner(edge):
-            occurrence = TopoDS.Edge(explorer.Current())
-        explorer.Next()
-    if occurrence is None:
-        raise ValueError("the edge is not an edge of the face")
-    curve = BRepAdaptor_Curve(occurrence)
-    point, tangent = gp_Pnt(), gp_Vec()
-    curve.D1((curve.FirstParameter() + curve.LastParameter()) / 2, point, tangent)
-    if occurrence.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
-        tangent.Reverse()
-    return _topods_face_normal_at(face, point).cross(Vector(tangent).normalized())
+    view = kernel.face_view(face)
+    given = kernel.to_free(edge) if not isinstance(edge, kernel.Curve) else edge
+    start, end = given.interval
+    given_middle = np.asarray(given.point_at((start + end) / 2))
+    for loop in view.loops():
+        wire = _sheets.loop_wire(loop)
+        for occurrence, curve in zip(loop, wire.curves):
+            low, high = curve.interval
+            middle = (low + high) / 2
+            point = np.asarray(curve.point_at(middle))
+            if occurrence != edge and np.linalg.norm(point - given_middle) > TOLERANCE:
+                continue
+            tangent = Vector(*curve.derivative_at(middle)).normalized()
+            normal = view.normal_at_point(tuple(point))
+            if normal is None:
+                break
+            return Vector(*normal).cross(tangent)
+    raise ValueError("the edge is not an edge of the face")
 
 
 def _extrude_topods_shape(obj: TopoDS_Shape, direction: VectorLike) -> TopoDS_Shape:
@@ -307,15 +277,15 @@ def _make_loft(
 
 
 def _make_topods_face_from_wires(
-    outer_wire: TopoDS_Wire, inner_wires: Iterable[TopoDS_Wire] | None = None
-) -> TopoDS_Face:
+    outer_wire: Any, inner_wires: Iterable[Any] | None = None
+) -> Any:
     """_make_topods_face_from_wires
 
-    Makes a planar face from one or more wires
+    Makes a planar face from one or more wire values
 
     Args:
-        outer_wire (TopoDS_Wire): closed perimeter wire
-        inner_wires (Iterable[TopoDS_Wire], optional): holes. Defaults to None.
+        outer_wire: closed perimeter wire
+        inner_wires (Iterable, optional): holes. Defaults to None.
 
     Raises:
         ValueError: outer wire not closed
@@ -324,81 +294,24 @@ def _make_topods_face_from_wires(
         ValueError: internal error
 
     Returns:
-        TopoDS_Face: planar face potentially with holes
+        a one-face sheet: planar face potentially with holes
     """
-    if inner_wires and not BRep_Tool.IsClosed_s(outer_wire):
-        raise ValueError("Cannot build face(s): outer wire is not closed")
-    inner_wires = list(inner_wires) if inner_wires else []
-
-    # check if wires are coplanar
-    verification_compound = _make_topods_compound_from_shapes(
-        [outer_wire] + inner_wires
-    )
-    if not BRepLib_FindSurface(verification_compound, OnlyPlane=True).Found():
-        raise ValueError("Cannot build face(s): wires not planar")
-
-    # fix outer wire
-    sf_s = ShapeFix_Shape(outer_wire)
-    sf_s.Perform()
-    topo_wire = TopoDS.Wire(sf_s.Shape())
-
-    face_builder = BRepBuilderAPI_MakeFace(topo_wire, True)
-
-    for inner_wire in inner_wires:
-        if not BRep_Tool.IsClosed_s(inner_wire):
-            raise ValueError("Cannot build face(s): inner wire is not closed")
-        sf_s = ShapeFix_Shape(inner_wire)
-        sf_s.Perform()
-        fixed_inner_wire = TopoDS.Wire(sf_s.Shape())
-        face_builder.Add(fixed_inner_wire)
-
-    face_builder.Build()
-
-    if not face_builder.IsDone():
-        raise ValueError(f"Cannot build face(s): {face_builder.Error()}")
-
-    face = face_builder.Face()
-
-    sf_f = ShapeFix_Face(face)
-    sf_f.FixOrientation()
-    sf_f.Perform()
-
-    return TopoDS.Face(sf_f.Result())
+    return _sheets.planar_face(outer_wire, list(inner_wires or []))
 
 
 def _make_topods_face_on_surface(
-    surface_face: TopoDS_Face,
-    outer_wire: TopoDS_Wire,
-    inner_wires: Iterable[TopoDS_Wire] | None = None,
-) -> TopoDS_Face:
-    """A face on the surface of ``surface_face`` bounded by wires lying on it.
-
-    The surface is taken untrimmed and where the face places it, so the extent
-    of ``surface_face`` does not matter. The wires' curves are projected onto
-    it, and the face is fixed afterwards, which supplies the seam of a periodic
-    surface that the wires wrap around.
+    surface_face: Any,
+    outer_wire: Any,
+    inner_wires: Iterable[Any] | None = None,
+) -> Any:
+    """A face on the surface of the face value ``surface_face`` bounded by
+    wires lying on it.
 
     Raises:
-        ValueError: the wires do not bound a face on the surface
-        RuntimeError: the face built is not valid, as when the wires do not
-            lie on the surface
+        ValueError: a wire is not closed
+        RuntimeError: the wires do not bound a face on the surface
     """
-    surface = BRep_Tool.Surface_s(surface_face)
-    face_builder = BRepBuilderAPI_MakeFace(surface, outer_wire, True)
-    for inner_wire in inner_wires or []:
-        face_builder.Add(inner_wire)
-    if not face_builder.IsDone():
-        raise ValueError(f"Cannot build face(s): {face_builder.Error()}")
-
-    sf_s = ShapeFix_Shape(face_builder.Face())
-    sf_s.Perform()
-    fixed = sf_s.Shape()
-    if fixed.ShapeType() != TopAbs_ShapeEnum.TopAbs_FACE:
-        raise RuntimeError("Cannot build face(s): the wires do not bound one face")
-    face = TopoDS.Face(fixed)
-    if not BRepCheck_Analyzer(face).IsValid():
-        raise RuntimeError("Cannot build face(s): the wires do not lie on the surface")
-    return face
+    return _sheets.face_on_surface(surface_face, outer_wire, list(inner_wires or []))
 
 
 def delta(shapes_one: Iterable[Shape], shapes_two: Iterable[Shape]) -> list[Shape]:

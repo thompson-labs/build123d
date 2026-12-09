@@ -63,6 +63,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from typing import cast as tcast
 from typing import overload
 
+import numpy as np
 from typing_extensions import Self, deprecated
 
 from build123d.build_enums import (
@@ -114,17 +115,12 @@ from .shape_core import (
     SkipClean,
     _mass_properties,
 )
-from .silhouette import (
-    Viewer,
-    _project_profile_by_extrusion,
-    visible_regions,
-)
-from .uv_write import UVFrame
 from .zero_d import Vertex
 
 if TYPE_CHECKING:  # pragma: no cover
     from .composite import Compound, Curve  # pylint: disable=R0801
     from .three_d import Solid  # pylint: disable=R0801
+    from .uv_write import UVFrame  # pylint: disable=R0801
 
 
 class Mixin2D(ABC, Shape[TOPODS]):
@@ -370,7 +366,17 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         # 2D + Edge: Section for intersection
         elif isinstance(other, (Edge, Wire)):
-            raise gap("section", "where an edge meets a face")
+            faces = self.faces()
+            if not all(f.is_planar for f in faces):
+                raise gap("section", "where an edge meets a curved face")
+            for face in faces:
+                view = kernel.face_view(face.wrapped)
+                for curve in _sheets.curves_of(other.wrapped):
+                    pieces, points = _sheets.curve_on_planar_face(
+                        view, curve, max(tolerance, 1e-7)
+                    )
+                    results.extend(Edge(piece) for piece in pieces)
+                    results.extend(Vertex(*point) for point in points)
 
         # 2D + Vertex: point containment on surface
         elif isinstance(other, Vertex):
@@ -486,7 +492,12 @@ class Mixin2D(ABC, Shape[TOPODS]):
             if isinstance(value, sc.Shell) and value.body.kind == "solid":
                 # a closed shell: the offset of the solid it bounds
                 solid = kernel.to_free(value)
-                offset_shape: Any = sc.offset_solid(solid, amount).shells()[0]
+                offset_shape: Any = sc.offset_solid(solid, amount, round=False)
+                offset_shape = offset_shape.shells()[0]
+            elif kernel.lone_face(value):
+                # the only face of a closed body: the offset of that body
+                offset_shape = sc.offset_solid(value.body, amount, round=False)
+                offset_shape = offset_shape.faces()[0]
             else:
                 sheets = kernel.bodies(value, "offset")
                 if len(sheets) != 1:
@@ -496,7 +507,8 @@ class Mixin2D(ABC, Shape[TOPODS]):
             raise
         except kernel.KernelError as err:
             raise ValueError(
-                f"Unable to offset {type(self).__name__} by {amount}"
+                f"Unable to offset {type(self).__name__} by {amount}: the surface "
+                f"collapsed, inverted or could not be offset ({err})"
             ) from err
         result = Mixin2D.cast(offset_shape)
         if isinstance(self, Face) and len(result.faces()) == 1:
@@ -717,6 +729,9 @@ class Face(Mixin2D[Any]):
         if self.is_empty:
             return None
         found = kernel.surface_type(self.wrapped)
+        if found.kind == "sphere" and found.origin is not None and found.axis is None:
+            # the axis the parallels of the sphere's parameterisation turn about
+            return Axis(found.origin, _sheets.parallels_axis(kernel.face_view(self.wrapped)))
         if found.kind in ("cone", "cylinder", "sphere", "torus", "revolution") and (
             found.origin is not None and found.axis is not None
         ):
@@ -814,6 +829,21 @@ class Face(Mixin2D[Any]):
             else:
                 mid_points = [e @ p for e in shape_edges for p in [0.0, 0.5, 1.0]]
             cross_dirs = [(mid_point - cog).normalized() for mid_point in mid_points]
+            if curved_edges:
+                # the principal directions of the boundary, evenly sampled: an
+                # ellipse's axes, which the box around it may miss
+                samples = np.array(
+                    [
+                        tuple(e @ (i / 32))
+                        for e in shape_edges
+                        for i in range(32)
+                    ]
+                )
+                centered = samples - samples.mean(axis=0)
+                for direction in np.linalg.eigh(centered.T @ centered)[1].T:
+                    candidate = Vector(*direction)
+                    if abs(candidate.dot(normal)) < 0.5:
+                        cross_dirs.append(candidate.normalized())
 
         symmetry_dirs: set[Vector] = set()
         for cross_dir in cross_dirs:
@@ -824,7 +854,10 @@ class Face(Mixin2D[Any]):
                 z_dir=cross_dir.cross(normal),
             )
             # Split by plane
-            top, bottom = self.split(split_plane, keep=Keep.BOTH)
+            try:
+                top, bottom = self.split(split_plane, keep=Keep.BOTH)
+            except kernel.KernelError:
+                continue  # the kernel could not cut along this candidate
 
             if type(top) != type(bottom):  # exit early if not same
                 continue
@@ -845,7 +878,18 @@ class Face(Mixin2D[Any]):
 
             bottom_area = sum(f.area for f in bottom_list)
             for flipped_face, bottom_face in zip(top_flipped_list, bottom_list):
-                intersection = flipped_face.intersect(bottom_face)
+                try:
+                    intersection = flipped_face.intersect(bottom_face)
+                except (kernel.KernelError, ValueError):
+                    # halves that coincide can be too much alike to intersect
+                    intersect_area = (
+                        bottom_face.area
+                        if _coincide(flipped_face, bottom_face)
+                        else -1.0
+                    )
+                    if intersect_area == -1.0:
+                        break
+                    continue
                 if not intersection:
                     intersect_area = -1.0
                     break
@@ -1011,7 +1055,7 @@ class Face(Mixin2D[Any]):
         if self.geom_type == GeomType.CYLINDER:
             # the parametric domain's own bounds are padded where the trim is
             # curved, so the boundary is measured rather than the surface
-            return self.uv_face.bounding_box().size.Y
+            return self._uv_extent(along_u=False)
         return None
 
     @property
@@ -1103,7 +1147,48 @@ class Face(Mixin2D[Any]):
                 uniquely with an edge in the completed UV face.
         """
         self._needs_geometry("surface")
-        raise gap("uv-face", "a face's boundary in its parameter space")
+        view = kernel.face_view(self.wrapped)
+        sources: list[tuple[Any, Any]] = []
+        wires = []
+        for loop in _sheets.uv_loops(view):
+            curves = []
+            for index, (edge, curve) in enumerate(loop):
+                curves.append(curve)
+                sources.append((edge, curve))
+                # a pole the loop passes through has no edge: bridge it
+                following = loop[(index + 1) % len(loop)][1]
+                end, start = np.asarray(curve.end_point), np.asarray(following.start_point)
+                if np.linalg.norm(end - start) > 1e-9:
+                    curves.append(sc.Curve.line(tuple(end), tuple(start)))
+            wires.append(_sheets.binding_wire(sc.Wire(curves, sequence=True)))
+        uv_face = Face(
+            _sheets.planar_face(
+                wires[0], wires[1:], frame=_sheets.plane_frame(Plane.XY)
+            )
+        )
+        uv_edges = uv_face.edges()
+        mapping: dict[int, tuple[Edge, Edge]] = {}
+        for edge, curve in sources:
+            ends = sorted([tuple(curve.start_point), tuple(curve.end_point)])
+            middle = Vector(*curve.position_at(0.5))
+            matches = sorted(
+                (
+                    e
+                    for e in uv_edges
+                    if all(
+                        (Vector(*a) - Vector(*b)).length < 1e-7
+                        for a, b in zip(
+                            ends, sorted([tuple(e @ 0.0), tuple(e @ 1.0)])
+                        )
+                    )
+                ),
+                key=lambda e: (e @ 0.5 - middle).length,
+            )
+            if not matches:
+                raise ValueError("a UV edge could not be matched to its source edge")
+            source = Edge(edge)
+            mapping[hash(source.wrapped)] = (source, matches[0])
+        return uv_face, mapping
 
     @property
     def uv_face(self) -> Face:
@@ -1147,8 +1232,19 @@ class Face(Mixin2D[Any]):
             face_vertices = flat_face.vertices().sort_by(Axis.Y)
             return face_vertices[-1].Y - face_vertices[0].Y
         if self.geom_type == GeomType.CYLINDER and self.radius is not None:
-            return self.uv_face.bounding_box().size.X * self.radius
+            return self._uv_extent(along_u=True)
         return None
+
+    def _uv_extent(self, along_u: bool) -> float:
+        """The extent of the face's boundary in u or v, measured on the
+        surface along the line of the other parameter through the middle"""
+        view = kernel.face_view(self.wrapped)
+        bounds = self.uv_face.bounding_box()
+        if along_u:
+            low, high, fixed = bounds.min.X, bounds.max.X, (bounds.min.Y + bounds.max.Y) / 2
+        else:
+            low, high, fixed = bounds.min.Y, bounds.max.Y, (bounds.min.X + bounds.max.X) / 2
+        return _sheets.isoline_length(view, along_u, fixed, low, high)
 
     # ---- Class Methods ----
 
@@ -1765,7 +1861,7 @@ class Face(Mixin2D[Any]):
             corners = _sheets.corner_indices(wire, points)
             if corners:
                 try:
-                    wire = change(wire, corners)
+                    wire = _sheets.tidied_loop(change(wire, corners))
                 except KernelGapError:
                     raise
                 except kernel.KernelError as err:
@@ -2025,8 +2121,8 @@ class Face(Mixin2D[Any]):
         if surface_point is None:
             u_val, v_val = _ev.face_parameters(view, u, v)
         else:
-            _found, (u_val, v_val), _distance = view.closest_point(
-                tuple(Vector(surface_point))
+            (u_val, v_val), _distance = _sheets.surface_parameters(
+                view, tuple(Vector(surface_point))
             )
         (u_min, u_max), _v_range = view.uv_bounds()
         step = max(abs(u_max - u_min), 1.0) * 1e-6
@@ -2219,7 +2315,7 @@ class Face(Mixin2D[Any]):
         if self.is_planar is None:
             raise gap("offset-2d", "offsetting a curved face within its surface")
         if amount == 0:
-            return ShapeList([copy.deepcopy(self)])
+            return ShapeList([self])
         return ShapeList(
             Face(face)
             for face in _sheets.offset_planar_face(self.wrapped, amount, kind.name)
@@ -2264,7 +2360,7 @@ class Face(Mixin2D[Any]):
             raise ValueError("Can't find param on empty face")
         view = kernel.face_view(self.wrapped)
         pnt = Vector(point)
-        found, (u, v), separation = view.closest_point(tuple(pnt))
+        (u, v), separation = _sheets.surface_parameters(view, tuple(pnt))
         if separation > TOLERANCE:
             raise ValueError(f"point ({pnt}) is {separation} from the face's surface")
         if normalize:
@@ -2325,27 +2421,9 @@ class Face(Mixin2D[Any]):
         Returns:
             ShapeList[Face]: Face(s) projected on target object ordered by distance
         """
-        raise gap("project", "projecting a face onto a shape")
-        # pylint: disable=unreachable
-        if hit == Hit.VISIBLE:
-            return ShapeList(visible_regions(self, target_object, direction))
-        regions = _project_profile_by_extrusion(self, target_object, direction)
-        if callable(hit):
-            faces = ShapeList(face for region in regions for face in region.faces())
-            return ShapeList(hit(faces.sort_by(Axis(self.center(), direction))))
-        if hit == Hit.NEAREST:
-            regions = regions[:1]
-        elif hit == Hit.FARTHEST:
-            regions = regions[-1:]
-        projected_shapes: ShapeList[Face | Shell] = ShapeList()
-        for region in regions:
-            if len(region.faces()) == 1:
-                region_face = region.face()
-                if region_face is not None:
-                    projected_shapes.append(region_face)
-            else:
-                projected_shapes.append(region)
-        return projected_shapes
+        if isinstance(target_object, Vertex):
+            raise TypeError("projection to a vertex is not supported")
+        raise gap("projection", "projecting a face onto a shape")
 
     def without_holes(self) -> Face:
         """without_holes
@@ -2361,9 +2439,8 @@ class Face(Mixin2D[Any]):
         if not self.inner_wires():
             return self
 
-        outer = _sheets.binding_wire(self.outer_wire().wrapped)
         return self._copied(
-            lambda node: _sheets.rebuilt_face(node.wrapped, [outer]),
+            lambda node: _sheets.outer_only(node.wrapped),
             keep_history=False,
         )
 
@@ -2396,13 +2473,10 @@ class Face(Mixin2D[Any]):
         Returns:
             ShapeList[Edge]: the silhouette edges, empty if the face has none
         """
-        if direction is not None and eye is None:
-            viewer = Viewer.along(direction)
-        elif eye is not None and direction is None:
-            viewer = Viewer.at(eye)
-        else:
+        if (direction is None) == (eye is None):
             raise ValueError("one of direction or eye must be given")
-        del viewer  # validated; the kernel's silhouettes are not ported yet
+        if direction is not None and Vector(direction).length == 0:
+            raise ValueError("the viewing direction can't be zero")
         raise gap("silhouette", "the silhouette edges of a face")
 
     def uv_frame(self, location: Location, tolerance: float = 1e-4) -> UVFrame:
@@ -3206,6 +3280,20 @@ def _shell_of_faces(faces: list[Any], tolerance: float = TOLERANCE) -> Any:
     if any(len(edge.faces()) > 2 for edge in sewn.edges()):
         raise ValueError("the faces do not sew into one manifold shell")
     return shells[0] if sewn.kind == "solid" else sewn
+
+
+def _coincide(first: Face, second: Face) -> bool:
+    """Do two faces cover the same region: equal areas, and the boundary of
+    each lies on the other"""
+    if abs(first.area - second.area) > TOLERANCE:
+        return False
+    for one, other in ((first, second), (second, first)):
+        view = kernel.face_view(other.wrapped)
+        for edge in one.edges():
+            for i in range(9):
+                if view.project_point(tuple(edge @ (i / 8)), 1e-5) is None:
+                    return False
+    return True
 
 
 def _coplanar_shapes(first: Shape, second: Shape) -> bool:
