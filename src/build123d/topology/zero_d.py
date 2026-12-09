@@ -181,7 +181,9 @@ class Vertex(Shape):
         """
         for step in reversed(self.topo_path):
             if not step.is_empty and step.shape_type == "Face":
-                raise gap("convexity", "the convexity of a vertex at a corner of a face")
+                raise gap(
+                    "convexity", "the convexity of a vertex at a corner of a face"
+                )
         parent = self.topo_parent
         if parent is None or parent.is_empty:
             raise ValueError(

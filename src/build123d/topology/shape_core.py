@@ -440,9 +440,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         shape = kernel.kind_of(self.wrapped)
         if shape == "Edge":
-            return GeomType[
-                kernel.CURVE_TYPES[kernel.curve_type(self.wrapped).kind]
-            ]
+            return GeomType[kernel.CURVE_TYPES[kernel.curve_type(self.wrapped).kind]]
         if shape == "Face":
             return GeomType[
                 kernel.SURFACE_TYPES[kernel.surface_type(self.wrapped).kind]
@@ -1142,9 +1140,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             ancestor = node
             while ancestor is not self:
                 ancestor = tcast(Shape, ancestor.parent)
-                within = kernel.compose(
-                    within, kernel.placement_of(ancestor.wrapped)
-                )
+                within = kernel.compose(within, kernel.placement_of(ancestor.wrapped))
             placed = (
                 node.wrapped if within is None else kernel.moved(node.wrapped, within)
             )
@@ -1551,7 +1547,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if select == Select.ALL:
             return shapes
         if select not in (Select.LAST, Select.NEW):
-            raise ValueError(f"Invalid input, must be one of {[s.name for s in Select]}")
+            raise ValueError(
+                f"Invalid input, must be one of {[s.name for s in Select]}"
+            )
         raise gap(
             "history",
             f"Select.{select.name}, which needs the kernel's record of what an "
@@ -2309,13 +2307,17 @@ class Shape(NodeMixin, Generic[TOPODS]):
         to_plane = plane.location
         values = kernel.bodies(self.wrapped, "split")
         top_tool = sc.make_box(
-            size, size, size,
+            size,
+            size,
+            size,
             placement=kernel.compose(
                 _translation(-size / 2, -size / 2, 0.0), _matrix_of(to_plane)
             ),
         )
         bottom_tool = sc.make_box(
-            size, size, size,
+            size,
+            size,
+            size,
             placement=kernel.compose(
                 _translation(-size / 2, -size / 2, -size), _matrix_of(to_plane)
             ),
@@ -2325,7 +2327,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
             return [
                 piece
                 for value in values
-                for piece in kernel.result_values(_kernel_call(sc.intersect, value, tool))
+                for piece in kernel.result_values(
+                    _kernel_call(sc.intersect, value, tool)
+                )
             ]
 
         tops = side(top_tool) if keep != Keep.BOTTOM else []
@@ -2375,7 +2379,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
             mesh = _kernel_call(sc.tessellate, value, tolerance, angular_tolerance)
             offset = len(vertices)
             vertices += [Vector(*p) for p in mesh.positions]
-            triangles += [(a + offset, b + offset, c + offset) for a, b, c in mesh.triangles]
+            triangles += [
+                (a + offset, b + offset, c + offset) for a, b, c in mesh.triangles
+            ]
         return vertices, triangles
 
     def tessellate_with_uvs(
@@ -3222,7 +3228,9 @@ class ShapeList(list[T]):
                     return False
                 kind = kernel.kind_of(shape.wrapped)
                 if kind == "Face" and _is_planar_face(shape.wrapped):
-                    shape_axis = Axis(shape.center(), _planar_face_normal(shape.wrapped))
+                    shape_axis = Axis(
+                        shape.center(), _planar_face_normal(shape.wrapped)
+                    )
                 elif getattr(shape, "axis_of_rotation", None) is not None:
                     shape_axis = getattr(shape, "axis_of_rotation")
                 elif kind == "Edge" and shape.geom_type == GeomType.LINE:
@@ -3242,7 +3250,9 @@ class ShapeList(list[T]):
                     return False
                 kind = kernel.kind_of(shape.wrapped)
                 if kind == "Face" and _is_planar_face(shape.wrapped):
-                    shape_axis = Axis(shape.center(), _planar_face_normal(shape.wrapped))
+                    shape_axis = Axis(
+                        shape.center(), _planar_face_normal(shape.wrapped)
+                    )
                     return plane_axis.is_parallel(shape_axis, tolerance)
                 if kind == "Wire":
                     return all(pred(e) for e in shape.edges())
@@ -4127,7 +4137,9 @@ def _transformed_point(transformation: Matrix, point: VectorLike) -> Vector:
 
 def _transformed_direction(transformation: Matrix, direction: VectorLike) -> Vector:
     """A unit direction under a transformation (its linear part)"""
-    turned = kernel.transform_direction(transformation._matrix, tuple(Vector(direction)))
+    turned = kernel.transform_direction(
+        transformation._matrix, tuple(Vector(direction))
+    )
     return Vector(*turned).normalized()
 
 
@@ -4240,9 +4252,7 @@ def _mass_properties(value: Any) -> dict[str, Any]:
     if kind == "Solid":
         return value.mass_properties()
     if kind in ("Face", "Shell"):
-        faces = (
-            [value] if kind == "Face" else kernel.entities(value, "Face")
-        )
+        faces = [value] if kind == "Face" else kernel.entities(value, "Face")
         parts = []
         for face in faces:
             view = kernel.face_view(face)
