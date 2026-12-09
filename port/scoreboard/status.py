@@ -171,22 +171,24 @@ def test_tables(fork: dict | None, stock: dict | None) -> list[str]:
     lines += [
         "### By test module",
         "",
-        "Fork columns, then stock passed for reference. Failed includes errors.",
+        "Fork columns, then stock passed for reference. Failed includes errors; "
+        "XFailed counts every expected failure, triaged or marked xfail upstream.",
         "",
-        "| Module | Tests | Passed | Failed | Skipped | Gap | OCCT only | Differs (valid) | XPassed | Stock passed |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Module | Tests | Passed | Failed | Skipped | XFailed | Gap | OCCT only | Differs (valid) | XPassed | Stock passed |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name in sorted(modules):
         f, s = modules[name]["fork"], modules[name]["stock"]
         failed = f["failed"] + f["error"] + f["collection_error"]
         if fork is None:
-            cells = [""] * 8
+            cells = [""] * 9
         else:
             cells = [
                 f["tests"],
                 f["passed"],
                 failed,
                 f["skipped"],
+                f["xfailed"],
                 f["kernel_gap"],
                 f["occt_only"],
                 f["differs_valid"],
