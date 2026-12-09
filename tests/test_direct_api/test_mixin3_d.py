@@ -29,6 +29,7 @@ license:
 import unittest
 from unittest.mock import Mock, patch, PropertyMock
 
+import pytest
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.ChFiDS import ChFiDS_ErrorStatus
 from OCP.Standard import Standard_Failure
@@ -63,6 +64,9 @@ class TestFilletFailures(unittest.TestCase):
         "[9] at (0, -10, 1), [10] at (0, 10, -1), [11] at (0, 10, 1))" + advice
     )
 
+    @pytest.mark.occt_only(
+        reason="checks OpenCASCADE's per-edge fillet diagnostics in the message"
+    )
     def test_plate(self):
         """Box, Solid and Part share the same diagnostic path."""
         box = Box(20, 20, 2)
@@ -73,6 +77,9 @@ class TestFilletFailures(unittest.TestCase):
                 self.assertEqual(str(caught.exception), self.plate_message)
                 self.assertIsInstance(caught.exception.__cause__, KERNEL_FAILURES)
 
+    @pytest.mark.occt_only(
+        reason="checks OpenCASCADE's per-edge fillet diagnostics in the message"
+    )
     def test_operation(self):
         """The fillet operation reports the same edges in algebra and builder mode."""
         with self.subTest(mode="algebra"):
@@ -86,6 +93,7 @@ class TestFilletFailures(unittest.TestCase):
                     fillet(plate.edges(), radius=3)
             self.assertEqual(str(caught.exception), self.plate_message)
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_tangent_chain(self):
         """Unselected tangent edges are counted, with a point on a curved selection."""
         rounded = extrude(RectangleRounded(20, 10, 3), 2)
@@ -120,6 +128,9 @@ class TestFilletFailures(unittest.TestCase):
                     + self.advice,
                 )
 
+    @pytest.mark.occt_only(
+        reason="expects OpenCASCADE's fillet of the notched part to fail; the kernel makes it"
+    )
     def test_plain_message(self):
         """Failures not traced to a selected contour keep the plain message."""
         cube = Box(10, 10, 10)
@@ -137,6 +148,7 @@ class TestFilletFailures(unittest.TestCase):
                     f"Failed creating a fillet with radius of {radius}" + self.advice,
                 )
 
+    @pytest.mark.occt_only(reason="reads OpenCASCADE's per-edge fillet diagnostics")
     def test_generator_duplicates_and_reversed_edges(self):
         """Indices follow the iterable, including repeated and reversed selections."""
         plate = Box(20, 20, 2)
@@ -154,6 +166,7 @@ class TestFilletFailures(unittest.TestCase):
             "[2] at (-10, 0, 1), [3] at (-10, 0, 1))" + self.advice,
         )
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's fillet builder")
     def test_diagnostic_readback_failure(self):
         """Any readback failure gives the plain message and keeps the original cause."""
         plate = Box(20, 20, 2)
@@ -179,6 +192,7 @@ class TestFilletFailures(unittest.TestCase):
                 )
                 self.assertIsInstance(caught.exception.__cause__, KERNEL_FAILURES)
 
+    @pytest.mark.occt_only(reason="reads OpenCASCADE's per-edge fillet diagnostics")
     def test_group_failure_reasons(self):
         """Different kernel statuses form separate readable groups in caller order."""
         plate = Box(20, 20, 2)
@@ -212,11 +226,17 @@ class TestMixin3D(unittest.TestCase):
         chamfer_box = box.chamfer(0.1, None, box.edges().sort_by(Axis.Z)[-1:])
         self.assertAlmostEqual(chamfer_box.volume, 1 - 0.005, 5)
 
+    @pytest.mark.kernel_gap(
+        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
+    )
     def test_chamfer_asym_length(self):
         box = Solid.make_box(1, 1, 1)
         chamfer_box = box.chamfer(0.1, 0.2, box.edges().sort_by(Axis.Z)[-1:])
         self.assertAlmostEqual(chamfer_box.volume, 1 - 0.01, 5)
 
+    @pytest.mark.kernel_gap(
+        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
+    )
     def test_chamfer_asym_length_with_face(self):
         box = Solid.make_box(1, 1, 1)
         face = box.faces().sort_by(Axis.Z)[0]
@@ -313,6 +333,7 @@ class TestMixin3D(unittest.TestCase):
     def test_is_inside(self):
         self.assertTrue(Solid.make_box(1, 1, 1).is_inside((0.5, 0.5, 0.5)))
 
+    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_dprism(self):
         # face
         f = Face.make_rect(0.5, 0.5)

@@ -20,7 +20,7 @@ desc:
                         with several faces
     Face                ``solidcore_py.Face`` view, or a sheet ``Body``
                         with one face
-    Wire                :class:`Chain`: a tuple of edge views or curves
+    Wire                :class:`Chain` of a body's edge views, or a binding ``Wire``
     Edge                ``solidcore_py.Edge`` view, or a free
                         ``solidcore_py.Curve``
     Vertex              ``solidcore_py.Vertex`` view, or a free
@@ -187,14 +187,27 @@ def transform_direction(matrix: Matrix4 | None, direction: Sequence[float]) -> t
 class Point:
     """A free vertex: a point in space, not part of any body
 
+    Like a body, a point keeps a placement: ``base`` is where it was made and
+    ``placement`` where it has been moved since, so a moved vertex keeps its
+    location as well as its position. ``xyz`` (and ``point``) is the placed
+    position.
+
     Compares and hashes by identity, like the vertices of a body: two
     vertices made at the same place are two vertices.
     """
 
-    __slots__ = ("xyz", "__weakref__")
+    __slots__ = ("base", "placement", "xyz", "__weakref__")
 
-    def __init__(self, x: float, y: float, z: float):
-        self.xyz = (float(x), float(y), float(z))
+    def __init__(
+        self, x: float, y: float, z: float, placement: Matrix4 | None = None
+    ):
+        self.base = (float(x), float(y), float(z))
+        self.placement = None if is_identity(placement) else placement
+        self.xyz = (
+            self.base
+            if self.placement is None
+            else tuple(float(c) for c in transform_point(self.placement, self.base))
+        )
 
     @property
     def point(self) -> tuple[float, float, float]:
@@ -202,11 +215,11 @@ class Point:
         return self.xyz
 
     def __reduce__(self):
-        return (Point, self.xyz)
+        return (Point, self.base + (self.placement,))
 
     def moved(self, matrix: Matrix4) -> Point:
-        """A new point at the image of this one"""
-        return Point(*transform_point(matrix, self.xyz))
+        """The point with the placement ``matrix`` applied on top"""
+        return Point(*self.base, compose(self.placement, matrix))
 
     def __repr__(self) -> str:
         return f"<Point {self.xyz}>"
@@ -224,6 +237,25 @@ class Chain(tuple):
 
     def __repr__(self) -> str:
         return f"<Chain of {len(self)} edges>"
+
+
+# A free wire is the binding's own Wire: an ordered chain of free curves
+WIRES = (Chain, sc.Wire)
+
+
+def wire_edges(value: Any) -> list:
+    """The edges of a wire value, in order"""
+    if isinstance(value, sc.Wire):
+        return list(value.curves)
+    return list(value)
+
+
+def free_wire(curves: Sequence[Any], sequence: bool = False) -> Any:
+    """A binding Wire of free curves, or a Chain where they don't connect"""
+    try:
+        return sc.Wire(list(curves), sequence=sequence)
+    except KernelError:
+        return Chain(curves)
 
 
 class Group:
@@ -265,11 +297,8 @@ class Group:
         """The same items with placement ``matrix`` in place of the current one"""
         return Group(self.items, matrix)
 
-    def __bool__(self) -> bool:
-        return bool(self.items)
-
-    def __len__(self) -> int:
-        return len(self.items)
+    # no __bool__ or __len__: a value is always truthy, as code that tests
+    # ``if not shape.wrapped`` for "unset" expects; use is_empty()
 
     def __repr__(self) -> str:
         return f"<Group of {len(self.items)}>"
@@ -313,7 +342,7 @@ def kind_of(value: Any) -> str:
         return "Vertex"
     if isinstance(value, sc.Shell):
         return "Shell"
-    if isinstance(value, Chain):
+    if isinstance(value, WIRES):
         return "Wire"
     if isinstance(value, Curve):
         return "Edge"
@@ -398,6 +427,8 @@ def placement_of(value: Any) -> Matrix4 | None:
         return value.placement
     if isinstance(value, VIEWS):
         return value.body.placement
+    if isinstance(value, Point):
+        return value.placement
     return None
 
 
@@ -413,7 +444,10 @@ def to_free(value: Any) -> Any:
     if isinstance(value, sc.Edge):
         return value.to_curve()
     if isinstance(value, sc.Vertex):
-        return Point(*value.point)
+        placement = value.body.placement
+        if placement is None:
+            return Point(*value.point)
+        return Point(*transform_point(inverse(placement), value.point), placement)
     if isinstance(value, sc.Shell):
         body = value.body
         if len(body.shells()) == 1:
@@ -425,7 +459,7 @@ def to_free(value: Any) -> Any:
                     return return_
         raise gap("shell-extraction", "taking one shell of a body with several")
     if isinstance(value, Chain):
-        return Chain(to_free(e) if isinstance(e, sc.Edge) else e for e in value)
+        return free_wire([to_free(e) if isinstance(e, sc.Edge) else e for e in value])
     return value
 
 
@@ -454,7 +488,11 @@ def moved(value: Any, matrix: Matrix4) -> Any:
     if isinstance(value, Curve):
         return value.moved(matrix)
     if isinstance(value, Chain):
+        if any(isinstance(e, sc.Edge) for e in value):
+            return moved(to_free(value), matrix)
         return Chain(moved(e, matrix) for e in value)
+    if isinstance(value, sc.Wire):
+        return free_wire([c.moved(matrix) for c in value.curves])
     if isinstance(value, Point):
         return value.moved(matrix)
     raise ValueError(f"Unable to move {type(value).__name__}")
@@ -475,15 +513,30 @@ def located(value: Any, matrix: Matrix4 | None) -> Any:
 def transformed(value: Any, matrix: Matrix4) -> Any:
     """A value with its geometry transformed by any affine ``matrix``
 
-    Unlike :func:`moved`, the result carries no placement of its own: the
-    transformation is applied to the geometry, as a scale or a mirror must be.
+    Unlike :func:`moved`, the transformation goes into the geometry, as a
+    scale or a mirror must: the value keeps its placement, and its geometry
+    is changed so that it lands where ``matrix`` puts it.
     """
-    if isinstance(value, Group):
-        return Group(transformed(v, matrix) for v in value.placed_items())
     if isinstance(value, VIEWS):
         value = to_free(value)
+    placement = placement_of(value)
+    # the transformation as seen from the value's own frame
+    local = (
+        matrix
+        if placement is None
+        else compose(compose(placement, matrix), inverse(placement))
+    )
+    assert local is not None
+    if isinstance(value, Group):
+        return Group((transformed(v, local) for v in value.items), placement)
     if isinstance(value, Body):
-        return value.moved(matrix).resolve()
+        if placement is None:
+            return value.moved(matrix).resolve()
+        # back to the body's own frame, transformed there, then placed again
+        base = value.moved(compose(matrix, inverse(placement))).resolve()
+        return base.moved(placement)
+    if isinstance(value, Point):
+        return Point(*transform_point(local, value.base), placement)
     return moved(value, matrix)
 
 
@@ -602,6 +655,14 @@ def entities(value: Any, kind: str) -> list:
         if kind == "Vertex":
             return _unique(v for e in value for v in entities(e, "Vertex"))
         return []
+    if isinstance(value, sc.Wire):
+        if kind == "Wire":
+            return [value]
+        if kind == "Edge":
+            return list(value.curves)
+        if kind == "Vertex":
+            return [Point(*p) for p in value.vertices()]
+        return []
     if isinstance(value, Curve):
         if kind == "Edge":
             return [value]
@@ -632,6 +693,9 @@ def bodies(value: Any, operation: str) -> list[Body]:
         return [b for item in value.placed_items() for b in bodies(item, operation)]
     if isinstance(value, Body):
         return [value]
+    if isinstance(value, sc.Shell) and value.body.kind == "solid":
+        # the kernel's sheets are open: a closed shell would stand for its solid
+        raise gap("closed-sheet", f"{operation} with a closed shell of a solid")
     if isinstance(value, (sc.Face, sc.Shell)):
         return [to_free(value)]
     raise gap("curves", f"{operation} with a {kind_of(value).lower()}")
@@ -670,28 +734,49 @@ def _record_of_shells(
     record: dict, shells: list, own_shells: list[int], voids: list[dict]
 ) -> dict:
     """A record holding only the shells ``own_shells`` of ``record``"""
+    # Indices are renumbered in the record's canonical order: faces as the
+    # shells list them; edges walking each face's loops (backwards in a face
+    # whose first use is reversed); vertices walking the edges, then the
+    # vertex loops.
     face_map: dict[int, int] = {}
+    forward: dict[int, bool] = {}
     edge_map: dict[int, int] = {}
     vertex_map: dict[int, int] = {}
     for s in own_shells:
         shell = shells[s]
         for oriented in shell.get("faces", []):
-            face_map.setdefault(oriented["face"], len(face_map))
+            if oriented["face"] not in face_map:
+                face_map[oriented["face"]] = len(face_map)
+                forward[oriented["face"]] = oriented["forward"]
+    old_faces = sorted(face_map, key=face_map.get)
+    for old in old_faces:
+        for loop in record["faces"][old]["loops"]:
+            uses = loop.get("edges", [])
+            for use in uses if forward[old] else reversed(uses):
+                edge_map.setdefault(use["edge"], len(edge_map))
+    for s in own_shells:
+        for w in shells[s].get("wires", []):
+            edge_map.setdefault(w, len(edge_map))
+    for old in sorted(edge_map, key=edge_map.get):
+        for v in record["edges"][old]["vertices"]:
+            vertex_map.setdefault(v, len(vertex_map))
+    for old in old_faces:
+        for loop in record["faces"][old]["loops"]:
+            if "vertex" in loop:
+                vertex_map.setdefault(loop["vertex"], len(vertex_map))
     faces = []
-    for old in sorted(face_map, key=face_map.get):
+    for old in old_faces:
         face = json.loads(json.dumps(record["faces"][old]))
         for loop in face["loops"]:
             for use in loop.get("edges", []):
-                use["edge"] = edge_map.setdefault(use["edge"], len(edge_map))
+                use["edge"] = edge_map[use["edge"]]
             if "vertex" in loop:
-                loop["vertex"] = vertex_map.setdefault(loop["vertex"], len(vertex_map))
+                loop["vertex"] = vertex_map[loop["vertex"]]
         faces.append(face)
     edges = []
     for old in sorted(edge_map, key=edge_map.get):
         edge = json.loads(json.dumps(record["edges"][old]))
-        edge["vertices"] = [
-            vertex_map.setdefault(v, len(vertex_map)) for v in edge["vertices"]
-        ]
+        edge["vertices"] = [vertex_map[v] for v in edge["vertices"]]
         edge["uses"] = [
             {**use, "face": face_map[use["face"]]}
             for use in edge["uses"]
@@ -777,7 +862,18 @@ def curve_type(value: Any) -> Any:
 
 # ---- methods not yet ported ----
 
-VALUE_TYPES = (Body, Group, Chain, Point, Curve, sc.Face, sc.Edge, sc.Vertex, sc.Shell)
+VALUE_TYPES = (
+    Body,
+    Group,
+    Chain,
+    sc.Wire,
+    Point,
+    Curve,
+    sc.Face,
+    sc.Edge,
+    sc.Vertex,
+    sc.Shell,
+)
 
 
 def is_value(obj: Any) -> bool:
@@ -789,7 +885,8 @@ def _is_foreign_call(error: BaseException) -> bool:
     """Did ``error`` come from handing a kernel value to code written for
     another kernel's objects"""
     if isinstance(error, TypeError):
-        return "incompatible function arguments" in str(error)
+        message = str(error)
+        return "incompatible" in message and "arguments" in message
     if isinstance(error, AttributeError):
         obj = getattr(error, "obj", None)
         # kernel values, and geometry objects, which no longer convert to
