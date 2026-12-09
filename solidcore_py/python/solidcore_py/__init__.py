@@ -139,3 +139,30 @@ __all__ += [
     "mesh_many",
     "silhouettes",
 ]
+
+# Curves, wires and planar profiles
+from ._core import (  # noqa: E402
+    Wire,
+    boolean2d,
+    boundary_surface,
+    face_on_surface,
+    gordon_surface,
+    make_face,
+    offset_profile,
+    plane_of,
+    ruled_surface,
+    tangent_circles,
+)
+
+__all__ += [
+    "Wire",
+    "boolean2d",
+    "boundary_surface",
+    "face_on_surface",
+    "gordon_surface",
+    "make_face",
+    "offset_profile",
+    "plane_of",
+    "ruled_surface",
+    "tangent_circles",
+]

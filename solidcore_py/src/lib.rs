@@ -11,6 +11,11 @@ use pyo3::prelude::*;
 
 mod body;
 mod curve;
+// curves, wires and planar profiles
+mod curve_ext;
+mod profile;
+mod tangent;
+mod wire;
 mod errors;
 mod geomtype;
 mod mesh;
@@ -46,5 +51,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     hlr::register(m)?;
     persist::register(m)?;
     dxf::register(m)?;
+    // curves, wires and planar profiles
+    wire::register(m)?;
+    profile::register(m)?;
+    tangent::register(m)?;
     Ok(())
 }
