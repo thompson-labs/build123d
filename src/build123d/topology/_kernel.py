@@ -813,6 +813,63 @@ def result_values(body: Body | None) -> list[Body]:
     return lumps(body)
 
 
+def lumps_with_indices(body: Body) -> list[tuple[Body, list[int], list[int]]]:
+    """A body's lumps, as :func:`lumps`, each with the record indices in
+    ``body`` of its faces and of its edges, in the lump's own order
+
+    ``lump.faces()[i]`` is ``body.faces()[faces[i]]``, and the same for edges,
+    which is what an operation's history (indexed on ``body``) needs to speak
+    of the lumps.
+    """
+    if body.kind != "solid" or body.solid_count() <= 1:
+        return [
+            (body, list(range(len(body.faces()))), list(range(len(body.edges()))))
+        ]
+    record = json.loads(body.to_record_json())
+    regions = record["regions"]
+    shells = record["shells"]
+    found = []
+    for region in regions[1:]:
+        if region["void"]:
+            continue
+        own_shells = list(region["shells"])
+        voids = [
+            r
+            for r in regions[1:]
+            if r["void"] and r["shells"] and r["shells"][0] in own_shells[1:]
+        ]
+        # the renumbering of _record_of_shells: faces as the shells list them,
+        # edges walking each face's loops (backwards in a reversed face), then
+        # the shells' wire edges
+        face_order: list[int] = []
+        forward: dict[int, bool] = {}
+        for s in own_shells:
+            for oriented in shells[s].get("faces", []):
+                if oriented["face"] not in forward:
+                    forward[oriented["face"]] = oriented["forward"]
+                    face_order.append(oriented["face"])
+        edge_order: list[int] = []
+        seen: set[int] = set()
+        for old in face_order:
+            for loop in record["faces"][old]["loops"]:
+                uses = loop.get("edges", [])
+                for use in uses if forward[old] else reversed(uses):
+                    if use["edge"] not in seen:
+                        seen.add(use["edge"])
+                        edge_order.append(use["edge"])
+        for s in own_shells:
+            for w in shells[s].get("wires", []):
+                if w not in seen:
+                    seen.add(w)
+                    edge_order.append(w)
+        lump = Body.from_record_json(
+            json.dumps(_record_of_shells(record, shells, own_shells, voids)),
+            trusted=True,
+        )
+        found.append((lump, face_order, edge_order))
+    return found
+
+
 # ---- geometry types ----
 
 SURFACE_TYPES = {

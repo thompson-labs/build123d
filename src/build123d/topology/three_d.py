@@ -59,6 +59,7 @@ import math
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
 
+import numpy as np
 from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial
@@ -103,6 +104,7 @@ from .shape_core import (
     JointDict,
     Shape,
     ShapeList,
+    _bounds,
     _mass_properties,
     _matrix_of,
 )
@@ -612,7 +614,20 @@ class Mixin3D(Shape[TOPODS]):
             raise ValueError("Kind.TANGENT not supported")
 
         if not openings:
-            raise gap("offset", "offsetting a whole solid (offset_3d with no openings)")
+            own = kernel.bodies(self.wrapped, "offset")
+            if len(own) != 1:
+                raise gap("offset", "offset of several solids at once")
+            body = _build(
+                "offset Error, an alternative kind may resolve this error",
+                RuntimeError,
+                sc.offset_solid,
+                own[0],
+                thickness,
+                round=kind == Kind.ARC,
+            )
+            offset_solid = _as_solid(body, "offset")
+            self.copy_attributes_to(offset_solid, ["wrapped", "_NodeMixin__children"])
+            return offset_solid
         offset_solid = self._wall(openings, thickness, kind, "offset")
         self.copy_attributes_to(offset_solid, ["wrapped", "_NodeMixin__children"])
         return offset_solid
@@ -950,8 +965,13 @@ class Solid(Mixin3D[Body]):
         builder: Any,
         path: Wire | Edge,
         binormal: Vector | Wire | Edge,
-    ) -> bool:
-        raise gap("sweep", "a sweep")
+    ) -> Any:
+        """The kernel's sweep frame for a sweep mode: a fixed direction keeps
+        the profile parallel to itself; a guide curve has no kernel form"""
+        del path
+        if isinstance(binormal, Vector):
+            return "translate"
+        raise gap("sweep", "a sweep guided by an auxiliary curve (binormal mode)")
 
     @classmethod
     def extrude(cls, obj: Face, direction: VectorLike) -> Solid:
@@ -969,7 +989,22 @@ class Solid(Mixin3D[Body]):
         Returns:
             Edge: extruded shape
         """
-        raise gap("extrude", "extruding a face into a solid")
+        direction = Vector(direction)
+        if direction.length < TOLERANCE:
+            raise ValueError("Can't extrude by a zero length vector")
+        if not isinstance(obj, Face):
+            raise ValueError(f"Solid.extrude takes a Face, not a {type(obj).__name__}")
+        loops = _section_loops(obj)
+        _profile_plane(loops, "extrude")
+        body = _build(
+            "extrude",
+            RuntimeError,
+            sc.extrude,
+            [c for loop in loops for c in loop],
+            tuple(direction.normalized()),
+            direction.length,
+        )
+        return _as_solid(body, "extrude")
 
     @classmethod
     def extrude_linear_with_rotation(
@@ -996,7 +1031,33 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: extruded object
         """
-        raise gap("extrude", "a twisted extrusion")
+        center = Vector(center)
+        normal = Vector(normal)
+        if normal.length < TOLERANCE:
+            raise ValueError("Can't extrude by a zero length vector")
+        loops = _section_loops(section, inner_wires)
+        _origin, plane_normal = _profile_plane(loops, "extrude")
+        if abs(abs(plane_normal.dot(normal.normalized())) - 1) > TOLERANCE:
+            raise gap(
+                "extrude",
+                "a twisted extrusion along a direction that is not square to the section",
+            )
+        # the twist is about the axis through center: the path runs along it
+        # from where it meets the section's plane
+        start = center + normal.normalized() * (
+            (Vector(*loops[0][0].start_point) - center).dot(normal.normalized())
+        )
+        path = [kernel.Curve.line(tuple(start), tuple(start + normal))]
+        body = _build(
+            "extrude_linear_with_rotation",
+            RuntimeError,
+            sc.sweep_controlled,
+            [c for loop in loops for c in loop],
+            tuple(normal.normalized()),
+            path,
+            twist=math.radians(angle),
+        )
+        return _as_solid(body, "extrude_linear_with_rotation")
 
     @classmethod
     def extrude_taper(
@@ -1029,7 +1090,79 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: extruded cross section
         """
-        raise gap("extrude", "a tapered extrusion")
+        direction = Vector(direction)
+        if direction.length < TOLERANCE:
+            raise ValueError("Can't extrude by a zero length vector")
+        if taper == 0:
+            return cls.extrude(profile, direction)
+        pull = direction.normalized()
+        loops = _section_loops(profile)
+        _origin, normal = _profile_plane(loops, "extrude")
+        failure = (
+            f"Tapered extrusion of {taper} degrees over {direction.length} "
+            "could not be built. The taper may collapse the profile - "
+            "reduce the taper or the extrusion distance"
+        )
+        # A hole's walls lean the other way to the outside's with flip_inner,
+        # so that the material narrows everywhere
+        hole_taper = -taper if flip_inner else taper
+        if abs(pull.dot(normal)) > 1 - TOLERANCE:
+            # the kernel drafts the walls of the extrusion, keeping planes
+            # and cones
+            def tapered(loop: list[kernel.Curve], angle: float) -> Body:
+                return _build(
+                    "extrude_taper",
+                    RuntimeError,
+                    sc.extrude,
+                    loop,
+                    tuple(pull),
+                    direction.length,
+                    taper=math.radians(angle),
+                )
+
+            try:
+                outside = tapered(loops[0], taper)
+                holes = [tapered(loop, hole_taper) for loop in loops[1:]]
+                body = sc.cut(outside, *holes) if holes else outside
+            except (RuntimeError, KernelError) as err:
+                if isinstance(err, KernelGapError):
+                    raise
+                raise RuntimeError(failure) from err
+        else:
+            # a loft from each loop to its offset at the far end
+            offset = direction.length * math.tan(math.radians(taper))
+
+            def lofted(loop: list[kernel.Curve], angle_sign: float) -> Body:
+                wire = sc.Wire(loop)
+                side = "inside" if angle_sign * offset > 0 else "outside"
+                far = wire.offset_2d(
+                    abs(offset), side=side, corner="intersection", normal=tuple(normal)
+                )
+                if len(far) != 1:
+                    raise RuntimeError(failure)
+                shift = kernel.as_matrix(
+                    [
+                        [1, 0, 0, direction.X],
+                        [0, 1, 0, direction.Y],
+                        [0, 0, 1, direction.Z],
+                    ]
+                )
+                return sc.loft(
+                    [list(wire.curves), [c.moved(shift) for c in far[0].curves]],
+                    ruled=True,
+                )
+
+            try:
+                outside = lofted(loops[0], 1.0)
+                holes = [lofted(loop, 1.0 if not flip_inner else -1.0) for loop in loops[1:]]
+                body = sc.cut(outside, *holes) if holes else outside
+            except KernelGapError:
+                raise
+            except KernelError as err:
+                raise RuntimeError(failure) from err
+        if body is None or not body.check().valid:
+            raise RuntimeError(failure)
+        return _as_solid(body, "extrude_taper")
 
     @classmethod
     def extrude_until(
@@ -1100,7 +1233,46 @@ class Solid(Mixin3D[Body]):
             material, stops each part at its own surface, and the parts come
             back as a Compound when they do not join.
         """
-        raise gap("extrude", "an extrusion up to a shape")
+        direction = Vector(direction)
+        if until in [Until.PREVIOUS, Until.FIRST]:
+            direction *= -1
+            until = Until.NEXT if until == Until.PREVIOUS else Until.LAST
+
+        # Extrude the profile far enough to pass right through the target
+        reach = _max_dimension(profile, target)
+        if taper == 0:
+            extrusion = Solid.extrude(profile, direction * reach)
+        else:
+            try:
+                extrusion = Solid.extrude_taper(profile, direction * reach, taper)
+            except RuntimeError:
+                # The taper closes the profile before it is through the target.
+                # A narrowing extrusion stays inside the straight one, so it
+                # need go no deeper than the straight one does
+                straight = cls.extrude_until(profile, target, direction, until)
+                ahead = Plane(profile.center(), z_dir=direction)
+                depth = 1.05 * ahead.to_local_coords(straight.bounding_box()).max.Z
+                extrusion = Solid.extrude_taper(
+                    profile, direction.normalized() * depth, taper
+                )
+        # The extrusion's own base face is the one followed
+        along = Axis(profile.center(), direction)
+        base = extrusion.faces().sort_by(along)[0]
+
+        if until == Until.NEXT:
+            return cls._extrusion_until_next(extrusion, base, target, direction, reach)
+
+        # LAST: seen from the far end of the extrusion, looking back toward the
+        # profile, the last surface is the first one reached; what lies beyond
+        # it is cut away
+        far_face = extrusion.faces().sort_by(along)[-1]
+        beyond = cls._extrusion_until_next(
+            extrusion, far_face, target, -direction, reach
+        )
+        solids = extrusion.cut(beyond).solids()
+        if len(solids) != 1:  # pragma: no cover
+            raise RuntimeError("Extrusion is not a single solid")
+        return solids[0]
 
     @classmethod
     def _extrusion_until_next(
@@ -1112,14 +1284,92 @@ class Solid(Mixin3D[Body]):
         reach: float,
     ) -> Solid | Compound:
         """The part of ``extrusion``, from its ``profile`` face along
-        ``direction``, that lies before the first surface of ``target``"""
-        raise gap("extrude", "an extrusion up to a shape")
+        ``direction``, that lies before the first surface of ``target``
+
+        The extrusion is divided by the target into the parts outside it and
+        the parts inside it; the parts that hold the profile are kept. Each
+        is bounded, where it meets the target, by surfaces that face along
+        the direction from inside it: what a ray from the profile reaches
+        first. A part also bounded by a surface of the target that faces
+        back toward the profile reaches round the target and past it, which
+        only walls swept along the direction from the target's silhouette
+        would cut off; that is refused.
+        """
+        del reach
+        body = extrusion.wrapped
+        base = profile.wrapped
+        if not isinstance(base, sc.Face) or base.body is not body:
+            raise ValueError("the profile must be a face of the extrusion")
+        targets = [
+            b for b in kernel.bodies(target.wrapped, "extrude until") if b.kind == "solid"
+        ]
+        if not targets:
+            raise ValueError("No target object provided")
+        tool = targets[0] if len(targets) == 1 else sc.fuse(*targets)
+        ahead = direction.normalized()
+
+        pieces: list[Body] = []
+        holders: list[Body] = []
+        for operation in ("cut", "intersect"):
+            answer = _build(
+                "extrude until",
+                ValueError,
+                sc.boolean,
+                operation,
+                body,
+                [tool],
+                history=True,
+            )
+            if answer is None or answer[0] is None:
+                continue
+            result, record = answer
+            for lump, faces, _edges in kernel.lumps_with_indices(result):
+                pieces.append(lump)
+                origins = [record.face_origins[old] for old in faces]
+                if not any((0, "face", base.index) in found for found in origins):
+                    continue
+                for face, found in zip(lump.faces(), origins):
+                    if any(operand == 1 for operand, _, _ in found) and not (
+                        _faces_along(face, ahead)
+                    ):
+                        raise gap(
+                            "extrude-until",
+                            "an extrusion stopped by a target that it reaches "
+                            "round, past a surface facing back at the profile",
+                        )
+                holders.append(lump)
+
+        if len(pieces) <= 1:
+            if extrusion.distance(target) > TOLERANCE:
+                raise ValueError("No intersection: extrusion does not contact target")
+            raise ValueError(
+                "the surface reached does not cut the extrusion - the profile "
+                "lies in it, or only touches it"
+            )
+        if not holders:
+            raise ValueError(
+                "the surface reached does not cut the extrusion - the profile "
+                "lies in it, or only touches it"
+            )
+        if len(holders) == 1:
+            return Solid(holders[0])
+        # The profile straddles a step in the target, part on a face and part
+        # inside the material beyond the face's end: each part stopped at its
+        # own surface
+        return Solid(holders[0]).fuse(*[Solid(h) for h in holders[1:]])
 
     @staticmethod
     def _became(pieces: Iterable[Shape], faces: list[Any]) -> list[Any]:
         """What ``faces`` became in the split(s) that made ``pieces``: the
         sub-faces a split cut a face into, or the face itself when left whole"""
-        raise gap("history", "what a split made of faces")
+        records = {id(p._history): p._history for p in pieces if p._history is not None}
+        became: list[Any] = []
+        for face in faces:
+            modified = [
+                sub for record in records.values() for sub in record.modified(face)
+            ]
+            became.extend(modified if modified else [face])
+        return became
 
     @classmethod
     def from_bounding_box(cls, bbox: BoundBox | OrientedBoundBox) -> Solid:
@@ -1223,7 +1473,7 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: Lofted object
         """
-        raise gap("loft", "a loft")
+        return _as_solid(_loft(objs, True, ruled), "loft")
 
     @classmethod
     @deprecated("Solid.make_loft is deprecated; use Solid.loft instead.")
@@ -1359,7 +1609,27 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: the revolved cross section
         """
-        raise gap("revolve", "a revolve")
+        loops = _section_loops(section, inner_wires)
+        _profile_plane(loops, "revolve")
+        # as the kernel of reference does, a turn of more than 360 degrees is
+        # its remainder, a whole number of turns one turn
+        sign = 1.0 if angle >= 0 else -1.0
+        size = abs(angle)
+        if size > 360:
+            size = size % 360 or 360.0
+        if size < TOLERANCE:
+            raise ValueError("Can't revolve through no angle")
+        direction = axis.direction * sign
+        body = _build(
+            "revolve",
+            ValueError,
+            sc.revolve,
+            [c for loop in loops for c in loop],
+            tuple(axis.position),
+            tuple(direction),
+            math.radians(min(size, 360.0)),
+        )
+        return _as_solid(body, "revolve")
 
     @classmethod
     def sweep(
@@ -1409,7 +1679,8 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: the swept cross section
         """
-        raise gap("sweep", "a sweep")
+        loops = _section_loops(section, inner_wires)
+        return _sweep(loops, path, make_solid, is_frenet, mode, transition)
 
     @classmethod
     def sweep_multi(
@@ -1450,6 +1721,16 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: swept object
         """
+        profiles = list(profiles)
+        if len(profiles) == 1:
+            profile = profiles[0]
+            return cls.sweep(
+                profile if isinstance(profile, Face) else profile,
+                path,
+                make_solid=make_solid,
+                is_frenet=is_frenet,
+                mode=binormal,
+            )
         raise gap("sweep", "a sweep through several sections")
 
     @classmethod
@@ -1483,7 +1764,26 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: The resulting Solid object
         """
-        raise gap("thicken", "thickening a face")
+        # Check to see if the normal needs to be flipped
+        adjusted_depth = depth
+        if isinstance(surface, Face) and normal_override is not None:
+            surface_center = surface.center()
+            surface_normal = surface.normal_at(surface_center).normalized()
+            if surface_normal.dot(Vector(normal_override).normalized()) < 0:
+                adjusted_depth = -depth
+        sheets = kernel.bodies(surface.wrapped, "thicken")
+        if len(sheets) != 1:
+            raise gap("thicken", "thickening several separate sheets at once")
+        if sheets[0].kind != "sheet":
+            raise ValueError("thicken takes a face or an open shell")
+        body = _build(
+            "Error applying thicken to given surface",
+            RuntimeError,
+            sc.thicken,
+            sheets[0],
+            adjusted_depth,
+        )
+        return _as_solid(body, "thicken")
 
     def draft(self, faces: Iterable[Face], neutral_plane: Plane, angle: float) -> Solid:
         """Apply a draft angle to the given faces of the solid.
@@ -1499,7 +1799,43 @@ class Solid(Mixin3D[Body]):
         Raises:
             RuntimeError: If draft application fails on any face or during build.
         """
-        raise gap("draft", "drafting faces")
+        faces = list(faces)
+        valid_geom_types = {GeomType.PLANE, GeomType.CYLINDER, GeomType.CONE}
+        for face in faces:
+            if face.geom_type not in valid_geom_types:
+                raise ValueError(
+                    f"Face {face} has unsupported geometry type {face.geom_type.name}. "
+                    "Only PLANAR, CYLINDRICAL, and CONICAL faces are supported."
+                )
+        body = self.wrapped
+        views = []
+        for face in faces:
+            view = face.wrapped
+            if not isinstance(view, kernel.FaceView) or view.body is not body:
+                raise DraftAngleError(
+                    "Draft could not be added to a face: it is not a face of this solid.",
+                    face=face,
+                )
+            views.append(view)
+        pull = neutral_plane.z_dir
+        try:
+            drafted = sc.draft(
+                body,
+                views,
+                tuple(neutral_plane.origin),
+                tuple(pull),
+                tuple(pull),
+                math.radians(angle),
+            )
+        except KernelGapError:
+            raise
+        except KernelError as err:
+            raise DraftAngleError(
+                "Draft build failed on the given solid.", face=None
+            ) from err
+        result = _as_solid(drafted, "draft")
+        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
 
 
 class DraftAngleError(RuntimeError):
@@ -1614,3 +1950,489 @@ def _has_edges_rounded_by_arcs(
         if concave == (thickness < 0):
             return True
     return False
+
+
+# ---- profiles and paths for the kernel's solid builders ----
+
+
+def _free_curves(value: Any) -> list[kernel.Curve]:
+    """The free curves of an edge or wire value, in order along it"""
+    if isinstance(value, kernel.WIRES):
+        edges = kernel.wire_edges(value)
+    elif isinstance(value, (sc.Edge, kernel.Curve)):
+        edges = [value]
+    else:
+        raise ValueError(f"{kernel.kind_of(value)} is not an edge or a wire")
+    return [e.to_curve() if isinstance(e, sc.Edge) else e for e in edges]
+
+
+def _face_loops(value: Any) -> list[list[kernel.Curve]]:
+    """The loops of a face value, outer loop first, as free curves"""
+    view = kernel.face_view(value)
+    return [[edge.to_curve() for edge in loop] for loop in view.loops()]
+
+
+def _section_loops(
+    section: Face | Wire, inner_wires: Iterable[Wire] | None = None
+) -> list[list[kernel.Curve]]:
+    """The loops of a cross section: a face's, or a wire and its holes"""
+    if section.is_empty:
+        raise ValueError("Can't make a solid from an empty section")
+    if isinstance(section, Face):
+        return _face_loops(section.wrapped)
+    loops = [_free_curves(section.wrapped)]
+    loops += [_free_curves(w.wrapped) for w in inner_wires or []]
+    return loops
+
+
+def _profile_plane(
+    loops: list[list[kernel.Curve]], operation: str
+) -> tuple[Vector, Vector]:
+    """The plane of a profile's loops as (origin, normal)
+
+    Raises:
+        KernelGapError: the loops are not planar, which the kernel's builders
+            need
+    """
+    found = sc.plane_of([c for loop in loops for c in loop])
+    if found is None:
+        raise gap(operation, f"{operation} of a section that is not planar")
+    return Vector(*found[0]), Vector(*found[1])
+
+
+def _build(operation: str, error: type[Exception], function: Any, *args, **kwargs):
+    """Run a kernel builder, turning its refusal into ``error`` as upstream
+    raises it, with the kernel's error as the cause"""
+    try:
+        return function(*args, **kwargs)
+    except KernelGapError:
+        raise
+    except KernelError as err:
+        raise error(f"{operation} failed: {err}") from err
+
+
+def _as_solid(body: Body, operation: str) -> Solid:
+    """A builder's result, which is one solid"""
+    values = kernel.result_values(body)
+    if len(values) != 1:
+        raise RuntimeError(f"{operation} made {len(values)} solids, not one")
+    return Solid(values[0])
+
+
+def _path_curves(path: Wire | Edge) -> list[kernel.Curve]:
+    """A sweep path's curves, end to end in order"""
+    if path.is_empty:
+        raise ValueError("Can't sweep along an empty path")
+    curves = _free_curves(path.wrapped)
+    if len(curves) > 1:
+        # the binding's wire puts them end to end, each running on from the last
+        curves = list(_build("sweep", ValueError, sc.Wire, curves).curves)
+    return curves
+
+
+def _path_corners(curves: list[kernel.Curve], tolerance: float = 1e-6) -> int:
+    """How many of the joins of a path's curves are corners, where the
+    tangent turns"""
+    corners = 0
+    joins = list(zip(curves, curves[1:]))
+    if len(curves) > 1 and _close(curves[-1].end_point, curves[0].start_point):
+        joins.append((curves[-1], curves[0]))
+    for before, after in joins:
+        t_out = Vector(*before.tangent_at(before.interval[1])).normalized()
+        t_in = Vector(*after.tangent_at(after.interval[0])).normalized()
+        if (t_out - t_in).length > max(tolerance, 1e-5):
+            corners += 1
+    return corners
+
+
+def _close(a: Any, b: Any, tolerance: float = 1e-6) -> bool:
+    return (Vector(*a) - Vector(*b)).length <= tolerance
+
+
+def _frenet_axis(curves: list[kernel.Curve]) -> Vector | None:
+    """The direction every principal normal of a path is square to, if there
+    is one: along a planar curve or a helix the Frenet frame is the frame kept
+    upright about that direction"""
+    normals: list[Vector] = []
+    tangents: list[Vector] = []
+    for curve in curves:
+        start, end = curve.interval
+        for i in range(17):
+            t = start + (end - start) * i / 16
+            tangent = Vector(*curve.derivative_at(t))
+            bend = Vector(*curve.curvature_at(t))
+            tangents.append(tangent.normalized())
+            if bend.length > 1e-9:
+                normals.append(bend.normalized())
+    if not normals:
+        return None  # straight: no frame to keep
+    axis: Vector | None = None
+    for i, first in enumerate(normals):
+        for second in normals[i + 1 :]:
+            cross = first.cross(second)
+            if cross.length > 1e-3:
+                axis = cross.normalized()
+                break
+        if axis is not None:
+            break
+    if axis is None:
+        # every normal along one line: a planar curve, the axis square to
+        # both the normal and the tangents
+        for tangent in tangents:
+            cross = normals[0].cross(tangent)
+            if cross.length > 1e-3:
+                axis = cross.normalized()
+                break
+    if axis is None:
+        return None
+    if all(abs(n.dot(axis)) < 1e-6 for n in normals):
+        return axis
+    return None
+
+
+def _faces_along(face: sc.Face, direction: Vector, samples: int = 5) -> bool:
+    """Does a face of a solid face along ``direction``, or square to it,
+    everywhere: its outward normal never points back against it"""
+    (u0, u1), (v0, v1) = face.uv_bounds()
+    for i in range(samples):
+        for j in range(samples):
+            u = u0 + (u1 - u0) * (i + 0.5) / samples
+            v = v0 + (v1 - v0) * (j + 0.5) / samples
+            # a point of the face itself, as the parameter rectangle reaches
+            # outside a trimmed face
+            _point, (fu, fv), _distance = face.closest_point(face.point_at(u, v))
+            normal = Vector(*face.normal_at(fu, fv))
+            if normal.dot(direction) < -1e-6:
+                return False
+    return True
+
+
+def _max_dimension(*shapes: Shape) -> float:
+    """The diagonal of the box around some shapes"""
+    bounds = _bounds(Group(s.wrapped for s in shapes if not s.is_empty), True)
+    if bounds is None:
+        return 0.0
+    return float(sum((h - l) ** 2 for l, h in zip(*bounds)) ** 0.5)
+
+
+def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> Body:
+    """The kernel's loft through wires, starting or ending at a vertex
+
+    Vertices can appear only at the beginning or end of the list, but cannot
+    appear consecutively within the list nor between wires.
+
+    Args:
+        objs (Iterable[Vertex | Wire]): section perimeters, optionally starting or
+            ending with a vertex
+        filled (bool): make a solid rather than a sheet
+        ruled (bool, optional): stepped or smooth. Defaults to False (smooth).
+
+    Raises:
+        ValueError: Too few wires, or vertices out of place
+        KernelGapError: a vertex at both ends, or an open loft to a vertex
+
+    Returns:
+        Body: the lofted body
+    """
+    objs = list(objs)  # To determine its length
+    if len(objs) < 2:
+        raise ValueError("More than one wire is required")
+    is_vertex = [isinstance(obj, Vertex) for obj in objs]
+    vertex_count = sum(is_vertex)
+
+    if vertex_count > 2:
+        raise ValueError("Only two vertices are allowed")
+    if vertex_count == 1 and not (is_vertex[0] or is_vertex[-1]):
+        raise ValueError(
+            "The vertex must be either at the beginning or end of the list"
+        )
+    if vertex_count == 2:
+        if len(objs) == 2:
+            raise ValueError(
+                "You can't have only 2 vertices to loft; try adding some wires"
+            )
+        if not (is_vertex[0] and is_vertex[-1]):
+            raise ValueError(
+                "The vertices must be at the beginning and end of the list"
+            )
+        raise gap("loft", "a loft between two vertices")
+
+    if not vertex_count:
+        sections = _compatible_sections([_free_curves(obj.wrapped) for obj in objs])
+        return _build("loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled)
+
+    if not filled:
+        raise gap("loft", "an open loft to a vertex")
+    if is_vertex[0]:
+        objs = objs[::-1]
+    apex = tuple(Vector(objs[-1]))
+    sections = [_free_curves(obj.wrapped) for obj in objs[:-1]]
+    if len(sections) > 1:
+        sections = _compatible_sections(sections)
+    if len(sections) == 1:
+        return _build("loft", ValueError, sc.loft_to_point, sections[0], apex)
+    if ruled:
+        raise gap("loft", "a ruled loft through several sections to a vertex")
+    # the rows placed along the loft by the distances between their centres
+    centres = [np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections]
+    centres.append(np.asarray(apex, dtype=float))
+    steps = [float(np.linalg.norm(b - a)) for a, b in zip(centres, centres[1:])]
+    total = sum(steps)
+    if total <= 0:
+        raise ValueError("the sections and the vertex of a loft can't all be at one place")
+    params = [sum(steps[:i]) / total for i in range(len(centres))]
+    return _build(
+        "loft",
+        ValueError,
+        sc.loft_to_point,
+        sections[0],
+        apex,
+        stations=sections[1:],
+        params=params,
+    )
+
+
+def _sweep(
+    loops: list[list[kernel.Curve]],
+    path: Wire | Edge,
+    make_solid: bool,
+    is_frenet: bool,
+    mode: Vector | Wire | Edge | None,
+    transition: Transition,
+) -> Solid | Shell:
+    """The kernel's sweep of a profile's loops along a path"""
+    curves = _path_curves(path)
+    if _path_corners(curves):
+        raise gap(
+            "sweep",
+            f"a sweep along a path with corners (Transition.{transition.name})",
+        )
+    frame: Any = "follow"
+    if mode is not None:
+        frame = Solid._set_sweep_mode(None, path, mode)
+        # a fixed frame along a direction sweeps sections square to it
+        _origin, normal = _profile_plane(loops, "sweep")
+        if isinstance(mode, Vector) and abs(abs(normal.dot(mode.normalized())) - 1) > 1e-6:
+            raise gap(
+                "sweep",
+                "a sweep in a fixed frame whose direction is not square to the section",
+            )
+    elif is_frenet:
+        axis = _frenet_axis(curves)
+        if axis is not None:
+            frame = tuple(axis)
+        elif any(Vector(*c.curvature_at(sum(c.interval) / 2)).length > 1e-9 for c in curves):
+            raise gap("sweep", "a sweep in Frenet mode along a path that is not a helix")
+    profile = [c for loop in loops for c in loop]
+    body = _build(
+        "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
+    )
+    if make_solid:
+        return _as_solid(body, "sweep")
+    return Shell(body)
+
+
+# ---- making loft sections compatible ----
+#
+# The kernel lofts section i's curve j to section i+1's curve j, from start to
+# start. Upstream's kernel first makes the sections compatible: each runs the
+# same way round, starts where the one before starts, and, when they have
+# different numbers of edges, is divided at the angles about its centre where
+# the others have vertices (the polar method). This does the same.
+
+
+def _loop_frame(loop: list[kernel.Curve]) -> tuple[np.ndarray, np.ndarray] | None:
+    """The centre and unit normal of a closed planar loop"""
+    found = sc.plane_of(loop)
+    if found is None:
+        return None
+    points = np.array([p for c in loop for p in _curve_samples(c, 32)])
+    return points.mean(axis=0), np.asarray(found[1], dtype=float)
+
+
+def _curve_samples(curve: kernel.Curve, count: int) -> list[np.ndarray]:
+    start, end = curve.interval
+    return [
+        np.asarray(curve.point_at(start + (end - start) * i / count), dtype=float)
+        for i in range(count)
+    ]
+
+
+def _winding(loop: list[kernel.Curve], center: np.ndarray, normal: np.ndarray) -> float:
+    """Twice the signed area a loop encloses about ``normal``"""
+    points = [p - center for c in loop for p in _curve_samples(c, 32)]
+    total = np.zeros(3)
+    for a, b in zip(points, points[1:] + points[:1]):
+        total += np.cross(a, b)
+    return float(total.dot(normal))
+
+
+def _reversed_loop(loop: list[kernel.Curve]) -> list[kernel.Curve]:
+    return [c.reversed() for c in reversed(loop)]
+
+
+def _polar_angle(point: Any, center: np.ndarray, x_dir: np.ndarray, y_dir: np.ndarray) -> float:
+    offset = np.asarray(point, dtype=float) - center
+    return math.atan2(float(offset.dot(y_dir)), float(offset.dot(x_dir)))
+
+
+def _split_at_angles(
+    loop: list[kernel.Curve],
+    angles: list[float],
+    center: np.ndarray,
+    x_dir: np.ndarray,
+    y_dir: np.ndarray,
+) -> list[kernel.Curve] | None:
+    """A loop divided where it crosses the rays from its centre at
+    ``angles``, starting at the first of them, or None when it isn't
+    star-shaped about the centre (a ray crossing it more than once)"""
+    two_pi = 2.0 * math.pi
+    pieces: list[tuple[float, kernel.Curve]] = []
+    swept = 0.0
+    for curve in loop:
+        start, end = curve.interval
+        count = 64
+        params = [start + (end - start) * i / count for i in range(count + 1)]
+        thetas = [_polar_angle(curve.point_at(t), center, x_dir, y_dir) for t in params]
+        # unwrap, and check the angle only grows (a star-shaped loop)
+        unwrapped = [thetas[0]]
+        for theta in thetas[1:]:
+            step = (theta - unwrapped[-1] + math.pi) % two_pi - math.pi
+            if step < -1e-9:
+                return None
+            unwrapped.append(unwrapped[-1] + step)
+        cuts = []
+        for target in angles:
+            # the turns of target inside this curve's open span
+            k = math.ceil((unwrapped[0] - target) / two_pi)
+            value = target + k * two_pi
+            while value < unwrapped[-1]:
+                if value > unwrapped[0] + 1e-9:
+                    i = max(j for j in range(count + 1) if unwrapped[j] <= value)
+                    i = min(i, count - 1)
+                    low, high = params[i], params[i + 1]
+                    base = unwrapped[i]
+                    for _ in range(60):
+                        middle = (low + high) / 2
+                        theta = _polar_angle(curve.point_at(middle), center, x_dir, y_dir)
+                        theta = base + ((theta - base + math.pi) % two_pi - math.pi)
+                        if theta < value:
+                            low = middle
+                        else:
+                            high = middle
+                    cuts.append((low + high) / 2)
+                value += two_pi
+        rest = curve
+        for t in sorted(cuts):
+            if t - rest.interval[0] < 1e-9 * max(1.0, abs(end - start)) or (
+                rest.interval[1] - t < 1e-9 * max(1.0, abs(end - start))
+            ):
+                continue
+            head, rest = rest.split_at(t)
+            pieces.append((swept, head))
+        pieces.append((swept, rest))
+        swept += unwrapped[-1] - unwrapped[0]
+    if abs(swept - two_pi) > 1e-3:
+        return None  # it does not go round its centre once
+    # start at the piece beginning at the first angle
+    first = angles[0]
+    starts = [
+        abs(((_polar_angle(c.start_point, center, x_dir, y_dir) - first + math.pi) % two_pi) - math.pi)
+        for _, c in pieces
+    ]
+    begin = int(np.argmin(starts))
+    curves = [c for _, c in pieces]
+    return curves[begin:] + curves[:begin]
+
+
+def _compatible_sections(sections: list[list[kernel.Curve]]) -> list[list[kernel.Curve]]:
+    """Loft sections made to run the same way round and start together,
+    with the same number of curves where that is possible"""
+    frames = [_loop_frame(s) for s in sections]
+    if any(f is None for f in frames):
+        return sections  # not planar: left as given
+    centers = [f[0] for f in frames]  # type: ignore[index]
+    normals = [f[1] for f in frames]  # type: ignore[index]
+    # every normal along the loft, as the first leads to the second
+    lead = centers[1] - centers[0]
+    if np.linalg.norm(lead) > 1e-9 and normals[0].dot(lead) < 0:
+        normals[0] = -normals[0]
+    for i in range(1, len(normals)):
+        if normals[i].dot(normals[i - 1]) < 0:
+            normals[i] = -normals[i]
+    # each the same way round its normal
+    sections = [
+        s if _winding(s, c, n) >= 0 else _reversed_loop(s)
+        for s, c, n in zip(sections, centers, normals)
+    ]
+    # the frame of each, the x direction carried from one to the next
+    x_dirs = []
+    first = np.asarray(sections[0][0].start_point, dtype=float) - centers[0]
+    x_dir = first - first.dot(normals[0]) * normals[0]
+    if np.linalg.norm(x_dir) < 1e-12:
+        return sections
+    for n in normals:
+        x_dir = x_dir - x_dir.dot(n) * n
+        x_dir = x_dir / np.linalg.norm(x_dir)
+        x_dirs.append(x_dir)
+    y_dirs = [np.cross(n, x) for n, x in zip(normals, x_dirs)]
+
+    counts = {len(s) for s in sections}
+    if len(counts) == 1 and counts != {1}:
+        # the same number of curves: each starts at the vertex that best
+        # matches the vertices of the one before
+        aligned = [sections[0]]
+        for i in range(1, len(sections)):
+            before = aligned[-1]
+            frame_before = (centers[i - 1], x_dirs[i - 1], y_dirs[i - 1])
+            frame_here = (centers[i], x_dirs[i], y_dirs[i])
+
+            def local(curves, frame):
+                c, x, y = frame
+                pts = np.array(
+                    [
+                        [
+                            (np.asarray(k.start_point) - c).dot(x),
+                            (np.asarray(k.start_point) - c).dot(y),
+                        ]
+                        for k in curves
+                    ]
+                )
+                scale = np.sqrt((pts**2).sum(axis=1).mean()) or 1.0
+                return pts / scale
+
+            reference = local(before, frame_before)
+            here = local(sections[i], frame_here)
+            shifts = [
+                float(((np.roll(here, -s, axis=0) - reference) ** 2).sum())
+                for s in range(len(here))
+            ]
+            s = int(np.argmin(shifts))
+            aligned.append(sections[i][s:] + sections[i][:s])
+        return aligned
+
+    # different numbers of curves, or closed single curves: the polar method
+    angles: list[float] = []
+    for s, c, x, y in zip(sections, centers, x_dirs, y_dirs):
+        for curve in s:
+            angle = _polar_angle(curve.start_point, c, x, y)
+            if all(
+                abs(((angle - a + math.pi) % (2 * math.pi)) - math.pi) > 1e-6
+                for a in angles
+            ):
+                angles.append(angle)
+    origin_angle = angles[0]
+    angles.sort(key=lambda a: (a - origin_angle) % (2 * math.pi))
+    divided = []
+    for s, c, x, y in zip(sections, centers, x_dirs, y_dirs):
+        found = _split_at_angles(s, angles, c, x, y)
+        if found is None:
+            raise gap(
+                "loft",
+                "a loft between sections with different numbers of edges, "
+                "not all star-shaped about their centres",
+            )
+        divided.append(found)
+    if len({len(d) for d in divided}) != 1:
+        raise gap("loft", "a loft between sections that could not be matched")
+    return divided
