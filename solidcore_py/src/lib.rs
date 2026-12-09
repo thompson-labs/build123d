@@ -13,6 +13,7 @@ mod body;
 mod curve;
 mod errors;
 mod geomtype;
+mod history;
 mod mesh;
 mod place;
 mod step;
@@ -33,5 +34,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mesh::register(m)?;
     step::register(m)?;
     sweep::register(m)?;
+    // per-operation history
+    history::register(m)?;
     Ok(())
 }
