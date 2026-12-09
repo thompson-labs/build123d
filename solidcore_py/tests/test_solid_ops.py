@@ -246,6 +246,37 @@ def test_offset_faces_and_draft():
     assert close(drafted.volume(), frustum(10, 10 - 2 * t, 10), 1e-9)
 
 
+def test_offset_solid_shrinks_and_leaves_the_input():
+    b = sc.make_box(2, 3, 4)
+    grown = sc.offset_solid(b, 0.5, round=False)
+    assert close(grown.volume(), 3 * 4 * 5)
+    assert len(grown.faces()) == 6
+    assert close(sc.offset_solid(b, -0.5, round=False).volume(), 1 * 2 * 3)
+    r = 0.5
+    expected = 24 + r * 52 + math.pi * r * r / 4 * 36 + 4 / 3 * math.pi * r**3
+    assert close(sc.offset_solid(b, r).volume(), expected, 1e-5)
+    top = max(b.faces(), key=lambda f: f.center()[2])
+    assert close(sc.offset_faces(b, [top], 1.0).volume(), 30)
+    assert close(b.volume(), 24)  # the input is left as it was
+
+
+def test_thicken_a_face_of_a_body():
+    b = sc.make_box(2, 2, 1)
+    top = max(b.faces(), key=lambda f: f.center()[2])
+    solid = sc.thicken(top.to_sheet(), 1.0)
+    assert solid.kind == "solid"
+    assert close(solid.volume(), 4)
+    low, high = solid.bounding_box()
+    assert close(low[2], 1) and close(high[2], 2)
+
+
+def test_draft_refuses_a_face_square_to_the_pull():
+    b = sc.make_box(10, 10, 10)
+    bottom = min(b.faces(), key=lambda f: f.center()[2])
+    with pytest.raises(sc.KernelError):
+        sc.draft(b, [bottom], (0, 0, 0), (0, 0, 1), (0, 0, 1), 0.1)
+
+
 def test_hollow_and_refusal():
     box = sc.make_box(10, 10, 10)
     top = max(box.faces(), key=lambda f: f.center()[2])
