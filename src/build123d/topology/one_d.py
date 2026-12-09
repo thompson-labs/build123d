@@ -52,6 +52,7 @@ license:
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import combinations
@@ -418,16 +419,23 @@ def _extended_to(
                 float(found.radius),
                 float(found.minor_radius),
             )
-        low, high = whole.interval
-        period = high - low
+        period = 2 * pi
+
+        def angle_of(point: Vector) -> float | None:
+            """The angle of a point round the conic, if it is on it"""
+            _p, t, distance = whole.closest_point(_xyz(point))
+            if distance > tolerance:
+                return None
+            if kind == GeomType.ELLIPSE:  # its parameter is the angle
+                return t
+            local = point - center
+            return atan2(local.dot(frame.y_dir), local.dot(frame.x_dir)) % period
+
         params = []
         for edge in (base, extra):
-            ends = []
-            for u in (0, 0.5, 1):
-                _p, t, distance = whole.closest_point(_xyz(edge @ u))
-                if distance > tolerance:
-                    return None
-                ends.append(t)
+            ends = [angle_of(edge @ u) for u in (0, 0.5, 1)]
+            if any(t is None for t in ends):
+                return None
             params.append(_periodic_range(*ends, period))
         (b_start, b_span), (e_start, e_span) = params
         slack = tolerance * period / max(whole.length(), tolerance)
@@ -441,18 +449,43 @@ def _extended_to(
             return None
         if span >= period - slack:
             return whole
+        if kind == GeomType.CIRCLE:
+            radius = float(found.radius)
+
+            def at(angle: float) -> tuple[float, float, float]:
+                return _xyz(frame.from_local_coords((radius * cos(angle), radius * sin(angle))))
+
+            return kernel.Curve.arc_about(
+                _xyz(center), _xyz(normal), at(start), at(start + span)
+            )
         return whole.trimmed(start, start + span)
-    # any other curve: join the two end to end where they touch
-    first, second = _curve_of(base.wrapped), _curve_of(extra.wrapped)
-    for a, b in ((first, second), (second, first)):
-        for b_curve in (b, b.reversed()):
-            if np.linalg.norm(np.subtract(a.end_point, b_curve.start_point)) <= tolerance:
-                try:
-                    joined = a.joined(b_curve, tolerance)
-                except kernel.KernelError:
-                    continue
-                return joined
-    return None
+    # any other curve: extend base along the curve it was cut from
+    base_curve = _curve_of(base.wrapped)
+    record = json.loads(base_curve.to_record_json())
+    knots = record.get("curve", {}).get("knots")
+    basis = base_curve
+    if knots:
+        record["interval"] = [knots[0], knots[-1]]
+        try:
+            basis = kernel.Curve.from_record_json(json.dumps(record))
+        except kernel.KernelError:
+            pass
+    first, last = base_curve.interval
+    params = []
+    for u in (0, 0.5, 1):
+        _p, t, distance = basis.closest_point(_xyz(extra @ u))
+        if distance > tolerance:
+            return None
+        params.append(t)
+    slack = tolerance * (last - first) / max(base.length, tolerance)
+    low, high = sorted((params[0], params[2]))
+    if low > last + slack or high < first - slack:
+        return None
+    low, high = min(low, first), max(high, last)
+    try:
+        return basis.trimmed(low, high)
+    except kernel.KernelError:
+        return None
 
 
 def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
@@ -475,9 +508,11 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
                 return False
         return True
     outer_curve = _curve_of(outer.wrapped)
+    if inner.is_closed and not outer.is_closed:
+        return False
     return all(_on_curve(_xyz(p), outer_curve, tolerance) for p in points) and all(
-        _on_curve(_xyz(inner.position_at(i / 16)), outer_curve, tolerance)
-        for i in range(1, 16, 2)
+        _on_curve(_xyz(inner.position_at(i / 128)), outer_curve, tolerance)
+        for i in range(1, 128, 2)
     )
 
 
@@ -569,6 +604,83 @@ def _ellipse_arc(edge: Edge, found: Any) -> kernel.Curve | None:
         return whole.trimmed(t0, t0 + period)
     t1 = whole.closest_point(_xyz(edge.position_at(1)))[1]
     return whole.trimmed(t0, t0 + (t1 - t0) % period)
+
+
+def _fitted_conic(edge: Edge, tolerance: float) -> kernel.Curve | None:
+    """The arc of a circle or an ellipse an edge lies on, found by fitting a
+    conic to points along it, if every point of each lies within
+    ``tolerance`` of the other"""
+    count = 40
+    points = np.array([_xyz(edge.position_at(i / count)) for i in range(count + 1)])
+    centroid = points.mean(axis=0)
+    _u, sizes, axes = np.linalg.svd(points - centroid)
+    scale = float(sizes[0]) / np.sqrt(len(points))
+    if scale <= 0 or sizes[1] <= 1e-9 * sizes[0]:
+        return None  # a point or a line
+    normal = axes[2]
+    if np.max(np.abs((points - centroid) @ normal)) > tolerance:
+        return None  # not flat
+    flat = (points - centroid) @ axes[:2].T / scale
+    x, y = flat[:, 0], flat[:, 1]
+    design = np.column_stack([x * x, x * y, y * y, x, y, np.ones_like(x)])
+    a, b, c, d, e, f = np.linalg.svd(design)[2][-1]
+    if b * b - 4 * a * c >= 0:
+        return None  # a parabola or a hyperbola
+    x0, y0 = np.linalg.solve([[2 * a, b], [b, 2 * c]], [-d, -e])
+    constant = a * x0 * x0 + b * x0 * y0 + c * y0 * y0 + d * x0 + e * y0 + f
+    values, vectors = np.linalg.eigh(np.array([[a, b / 2], [b / 2, c]]))
+    if constant == 0 or np.any(-constant / values <= 0):
+        return None
+    radii = np.sqrt(-constant / values) * scale  # eigh sorts: major radius first
+    center = centroid + scale * (x0 * axes[0] + y0 * axes[1])
+    major_dir = vectors[0, 0] * axes[0] + vectors[1, 0] * axes[1]
+    edge_curve = _curve_of(edge.wrapped)
+
+    def fits(curve: kernel.Curve) -> bool:
+        """Is every point of each close to the other"""
+        if any(curve.closest_point(tuple(p))[2] > tolerance for p in points):
+            return False
+        return all(
+            edge_curve.closest_point(
+                curve.point_at(_param_at_fraction(curve, i / count))
+            )[2]
+            <= tolerance
+            for i in range(count + 1)
+        )
+
+    candidates: list[Callable[[], kernel.Curve | None]] = []
+    start, middle, end = (edge.position_at(u) for u in (0, 0.5, 1))
+    if edge.is_closed:
+        origin = Vector(*center)
+        turn = (start - origin).cross(edge.position_at(0.25) - origin).normalized()
+        candidates.append(
+            lambda: kernel.Curve.circle(
+                _xyz(origin),
+                _xyz(turn),
+                _xyz((start - origin).normalized()),
+                (start - origin).length,
+            )
+        )
+    else:
+        candidates.append(
+            lambda: kernel.Curve.arc_through(_xyz(start), _xyz(middle), _xyz(end))
+        )
+    recognised = SimpleNamespace(
+        origin=tuple(center),
+        axis=tuple(normal),
+        x_axis=tuple(major_dir),
+        radius=float(radii[0]),
+        minor_radius=float(radii[1]),
+    )
+    candidates.append(lambda: _ellipse_arc(edge, recognised))
+    for candidate in candidates:
+        try:
+            curve = candidate()
+            if curve is not None and fits(curve):
+                return curve
+        except kernel.KernelError:
+            continue
+    return None
 
 
 def _with_ends(
@@ -1514,6 +1626,49 @@ class Mixin1D(Shape[TOPODS]):
         if normal is None:
             raise ValueError("Normal not defined")
         return Vector(*normal)
+
+    def to_splines(
+        self, degree: int = 3, tolerance: float = 1e-3, nurbs: bool = False
+    ) -> Self:
+        """to_splines
+
+        A copy of this edge or wire with every curve a B-spline: converted
+        exactly where it can be, else approximated.
+
+        Args:
+            degree (int, optional): Maximum degree of an approximation.
+                Defaults to 3.
+            tolerance (float, optional): Approximation tolerance. Defaults to 1e-3.
+            nurbs (bool, optional): Allow rational splines, which describe
+                conics exactly. Defaults to False.
+
+        Returns:
+            Self: the shape with B-spline curves
+        """
+        if self.is_empty:
+            raise ValueError("Cannot approximate an empty shape")
+
+        def as_spline(curve: kernel.Curve) -> kernel.Curve:
+            converted = curve.to_nurbs()
+            if nurbs or converted.curve_type(TOLERANCE).stored == "bspline":
+                return converted
+            count = min(2000, max(32, int(curve.length() / max(tolerance, 1e-12) ** 0.5)))
+            points = [
+                curve.point_at(_param_at_fraction(curve, i / count))
+                for i in range(count + 1)
+            ]
+            fitted, _bound = kernel.sc.Curve.approximate(
+                points, tolerance, min(degree, len(points) - 1)
+            )
+            return fitted
+
+        if isinstance(self.wrapped, (kernel.Curve, kernel.EdgeView)):
+            value = as_spline(_curve_of(self.wrapped))
+        else:
+            value = _wire_value(
+                [as_spline(c) for c in _oriented_curves(self.wrapped)], True
+            )
+        return self._copied(lambda _: value, keep_history=False)
 
     def offset_2d(
         self,
@@ -3421,6 +3576,8 @@ class Edge(Mixin1D[Any]):
             float: Normalized arc-length fraction or native OCCT curve parameter for
             the point's closest location on the edge.
         """
+        if self.is_empty:
+            raise ValueError("Can't find param on empty edge")
         edge, parameter, distance = _ev.closest(self.wrapped, tuple(Vector(point)))
         if distance > TOLERANCE * 10:
             raise ValueError(f"point ({point}) is {distance} from edge")
@@ -3542,6 +3699,8 @@ class Edge(Mixin1D[Any]):
                 curve = kernel.Curve.arc_through(_xyz(start), _xyz(middle), _xyz(end))
         elif found.kind == "ellipse" and found.origin is not None:
             curve = _ellipse_arc(self, found)
+        else:
+            curve = _fitted_conic(self, tolerance)
         if curve is None:
             return self
         return self._copied(lambda _: curve, keep_history=False)

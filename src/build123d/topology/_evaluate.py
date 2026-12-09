@@ -83,7 +83,22 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
     if constant_speed(edge):
         # the parameter is proportional to length
         return edge_parameter(edge, distance / length)
-    return float(curve.point_at_length(distance)[1])
+    parameter = float(curve.point_at_length(distance)[1])
+    # refine the kernel's search against its own exact stretch lengths, so a
+    # parameter and the length up to it agree
+    start, end = curve.interval
+    for _ in range(3):
+        if not start < parameter < end:
+            break
+        try:
+            error = float(curve.trimmed(start, parameter).length()) - distance
+        except kernel.KernelError:
+            break
+        speed = float(np.linalg.norm(curve.derivative_at(parameter)))
+        if speed <= 0.0 or abs(error) <= 1e-13 * length:
+            break
+        parameter = min(max(parameter - error / speed, start), end)
+    return parameter
 
 
 def edge_point(edge: Any, parameter: float) -> np.ndarray:
