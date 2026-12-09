@@ -11,6 +11,8 @@ use pyo3::prelude::*;
 
 mod body;
 mod curve;
+// curves, wires and planar profiles
+mod curve_ext;
 mod errors;
 mod geomtype;
 mod mesh;

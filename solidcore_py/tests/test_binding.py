@@ -511,12 +511,13 @@ def test_extrude_and_planar_face():
     assert close(holed.area(), 16 - math.pi)
 
 
-def test_extrude_refuses_a_trimmed_spline():
+def test_extrude_takes_a_trimmed_spline():
     circle = json.loads(sc.Curve.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 1).to_record_json())
     circle["interval"] = [0.0, 0.5]
     half = sc.Curve.from_record_json(json.dumps(circle))
-    with pytest.raises(sc.KernelGapError):
-        sc.extrude([half, sc.Curve.line((-1, 0, 0), (1, 0, 0))], (0, 0, 1), 1)
+    # the half circle goes to the kernel as its exact NURBS form over the interval
+    prism = sc.extrude([half, sc.Curve.line((-1, 0, 0), (1, 0, 0))], (0, 0, 1), 1)
+    assert close(prism.volume(), math.pi / 2)
 
 
 def test_extrude_arguments_refused():
