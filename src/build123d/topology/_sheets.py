@@ -493,9 +493,10 @@ def extruded(value: Any, direction: Any) -> Body:
 
 def revolved(value: Any, angle: float, axis: Any) -> Body:
     """An edge or wire value revolved ``angle`` radians about an Axis: a sheet"""
+    curves = curves_of(value)
     try:
-        return sc.revolve(
-            curves_of(value),
+        sheet = sc.revolve(
+            curves,
             tuple(axis.position),
             tuple(axis.direction),
             angle,
@@ -505,6 +506,25 @@ def revolved(value: Any, angle: float, axis: Any) -> Body:
         raise
     except KernelError as err:
         raise ValueError(f"Unable to revolve: {err}") from err
+    # the normal is the direction of turning crossed with the profile's, as
+    # it is upstream, whichever way the kernel made it
+    origin = np.asarray(tuple(axis.position), dtype=float)
+    turn_axis = np.asarray(tuple(axis.direction), dtype=float)
+    for curve in curves:
+        start, end = curve.interval
+        middle = (start + end) / 2
+        point = np.asarray(curve.point_at(middle), dtype=float)
+        turning = np.cross(turn_axis, point - origin)
+        expected = np.cross(turning, np.asarray(curve.derivative_at(middle)))
+        if np.linalg.norm(expected) < 1e-9:
+            continue
+        for face in sheet.faces():
+            found = face.normal_at_point(tuple(point))
+            if found is not None:
+                if float(np.dot(found, expected)) < 0:
+                    sheet = reversed_sheet(sheet)
+                return sheet
+    return sheet
 
 
 def swept(profile: Any, path: Any, transition: Any = None) -> Body:
@@ -971,3 +991,40 @@ def projected_curve(
         return sc.Curve.from_record_json(json.dumps(record))
     except KernelError:
         return None
+
+
+def _circle_of(curve: sc.Curve) -> tuple[np.ndarray, np.ndarray, float] | None:
+    found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    if found.kind != "circle" or found.origin is None or found.radius is None:
+        return None
+    return np.asarray(found.origin), np.asarray(found.axis), float(found.radius)
+
+
+def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
+    """A loop without the zero-length curves a round can leave where it takes
+    a whole curve, and with the arcs of one circle that meet made one"""
+    curves = [c for c in wire.curves if c.length() > tolerance]
+    if len(curves) == len(wire.curves):
+        return wire
+    def same_circle(one: sc.Curve, other: sc.Curve) -> bool:
+        a, b = _circle_of(one), _circle_of(other)
+        return (
+            a is not None
+            and b is not None
+            and float(np.linalg.norm(a[0] - b[0])) < 1e-6
+            and abs(a[2] - b[2]) < 1e-6
+            and abs(abs(float(a[1] @ b[1])) - 1) < 1e-9
+        )
+
+    def joined(one: sc.Curve, other: sc.Curve) -> sc.Curve:
+        return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
+
+    merged: list[sc.Curve] = []
+    for curve in curves:
+        if merged and same_circle(merged[-1], curve):
+            merged[-1] = joined(merged[-1], curve)
+        else:
+            merged.append(curve)
+    if len(merged) > 1 and same_circle(merged[-1], merged[0]):
+        merged[0] = joined(merged.pop(), merged[0])
+    return sc.Wire(merged, sequence=True)

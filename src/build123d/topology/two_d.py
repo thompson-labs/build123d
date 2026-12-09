@@ -1866,7 +1866,7 @@ class Face(Mixin2D[Any]):
             corners = _sheets.corner_indices(wire, points)
             if corners:
                 try:
-                    wire = change(wire, corners)
+                    wire = _sheets.tidied_loop(change(wire, corners))
                 except KernelGapError:
                     raise
                 except kernel.KernelError as err:
