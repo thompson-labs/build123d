@@ -369,6 +369,12 @@ fn analytic_curve(c: &Curve, interval: [f64; 2]) -> solidcore_ops::Result<Option
         };
         Ok(Some(back.curve))
     })
+    .and_then(|c| match c {
+        Some(c) => solidcore_convert::record_curve(c)
+            .map(Some)
+            .map_err(|_| Error::Argument),
+        None => Ok(None),
+    })
 }
 
 /// What a curve over `interval` is.

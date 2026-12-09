@@ -32,11 +32,6 @@ pub(crate) fn is_rigid(m: &Matrix) -> bool {
     affine::is_rigid(m, 1e-12, 1e-12)
 }
 
-/// Whether `m` is a rotation and translation that keeps handedness (no reflection).
-pub(crate) fn is_proper_rigid(m: &Matrix) -> bool {
-    is_rigid(m) && affine::linear_determinant(m) > 0.0
-}
-
 /// `p` mapped by `m`.
 pub(crate) fn point(m: &Matrix, p: [f64; 3]) -> [f64; 3] {
     affine::point(m, p.into()).into()

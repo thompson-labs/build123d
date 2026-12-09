@@ -105,9 +105,16 @@ fn family(error: &Error) -> Family {
             Error::Refused { .. }
             | Error::NoRoom
             | Error::NotSolid
-            | Error::NotSolidBecause(_)
+            | Error::NotSolidBecause { .. }
             | Error::Degenerate
-            | Error::Declined { .. } => Family::Refusal,
+            | Error::Declined { .. }
+            | Error::EdgeNotBlendable { .. }
+            | Error::NoEffect
+            | Error::CurveDoesNotCut
+            | Error::ToolStopsShort
+            | Error::FacesCloseAtBothEnds
+            | Error::FaceClosesToPoint { .. }
+            | Error::Profile(..) => Family::Refusal,
             _ => Family::Other,
         },
     }
@@ -197,6 +204,11 @@ impl Failure {
             _ => None,
         };
         value.setattr("change", change)?;
+        let edge = match &self.error {
+            Error::EdgeNotBlendable { edge, .. } | Error::ContinuesInto { edge, .. } => Some(*edge),
+            _ => None,
+        };
+        value.setattr("edge", edge)?;
         Ok(())
     }
 }
@@ -221,12 +233,4 @@ pub(crate) fn value_error(message: impl Into<String>) -> PyErr {
 /// The exception class `name` of the package's error module.
 pub(crate) fn error_class<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("solidcore_py._errors")?.getattr(name)
-}
-
-/// A `KernelGapError` raised from Python-facing code, outside a kernel call.
-pub(crate) fn gap_error(py: Python<'_>, message: impl Into<String>) -> PyErr {
-    match error_class(py, "KernelGapError").and_then(|c| c.call1((message.into(),))) {
-        Ok(value) => PyErr::from_value(value),
-        Err(e) => e,
-    }
 }

@@ -27,6 +27,7 @@ from ._core import (
     chamfer,
     cut,
     export_step,
+    extrude,
     fillet,
     fuse,
     import_step,
@@ -37,6 +38,7 @@ from ._core import (
     make_sphere,
     make_torus,
     make_wedge,
+    planar_face,
     shell,
     tessellate,
 )
@@ -71,6 +73,7 @@ __all__ = [
     "chamfer",
     "cut",
     "export_step",
+    "extrude",
     "fillet",
     "fuse",
     "import_step",
@@ -81,6 +84,7 @@ __all__ = [
     "make_sphere",
     "make_torus",
     "make_wedge",
+    "planar_face",
     "shell",
     "tessellate",
 ]

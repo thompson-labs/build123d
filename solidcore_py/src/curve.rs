@@ -29,6 +29,16 @@ impl Curve {
         Curve { curve, interval }
     }
 
+    /// The record curve.
+    pub(crate) fn record(&self) -> &Record {
+        &self.curve
+    }
+
+    /// The parameter interval.
+    pub(crate) fn bounds(&self) -> [f64; 2] {
+        self.interval
+    }
+
     fn exact(&self, operation: &str) -> KResult<ExactCurve> {
         ExactCurve::new(&self.curve).map_err(|e| failure(operation, e))
     }
@@ -50,6 +60,37 @@ fn v3(v: solidcore_record::Vec3) -> Point {
 
 #[pymethods]
 impl Curve {
+    /// The line segment from `start` to `end`, on `[0, 1]`.
+    #[staticmethod]
+    fn line(py: Python<'_>, start: [f64; 3], end: [f64; 3]) -> PyResult<Curve> {
+        detach(py, || {
+            let c = Record::Line { start, end };
+            ExactCurve::new(&c).map_err(|e| failure("line", e))?;
+            if start == end || !start.iter().chain(&end).all(|x| x.is_finite()) {
+                return Err(crate::errors::argument("line"));
+            }
+            Ok(Curve::new(c, [0.0, 1.0]))
+        })
+    }
+
+    /// The full circle about `center` of `radius`, in the plane square to `normal`, starting at
+    /// `center + radius * x_dir` and running anticlockwise about `normal` (`x_dir` square to
+    /// `normal`): the kernel's exact rational quadratic on `[0, 1]`.
+    #[staticmethod]
+    fn circle(
+        py: Python<'_>,
+        center: [f64; 3],
+        normal: [f64; 3],
+        x_dir: [f64; 3],
+        radius: f64,
+    ) -> PyResult<Curve> {
+        detach(py, || {
+            ops_curve::circle(center, normal, x_dir, radius)
+                .kernel("circle")
+                .map(|c| Curve::new(c, [0.0, 1.0]))
+        })
+    }
+
     /// The parameter interval `(start, end)`.
     #[getter]
     fn interval(&self) -> (f64, f64) {

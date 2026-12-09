@@ -13,7 +13,8 @@
 //! the `Body`. Measures that a rigid motion does not change (volume, area) are read from the
 //! base without applying it, and a centre of mass is the base's mapped by the placement.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple, PyType};
@@ -46,6 +47,8 @@ pub(crate) struct Topo {
 pub(crate) struct Resolved {
     pub body: ops::Body,
     topo: OnceLock<Arc<Topo>>,
+    /// Faces extracted as sheet bodies, by record index.
+    sheets: Mutex<BTreeMap<usize, Arc<Resolved>>>,
 }
 
 impl Resolved {
@@ -53,6 +56,7 @@ impl Resolved {
         Arc::new(Resolved {
             body,
             topo: OnceLock::new(),
+            sheets: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -86,6 +90,42 @@ impl Resolved {
         });
         let _ = self.topo.set(Arc::clone(&topo));
         Ok(self.topo.get().map_or(topo, Arc::clone))
+    }
+
+    /// Face `face` as a sheet body of its own: the body without its other faces
+    /// ([`ops::trim::remove_faces`]), made once and shared.
+    pub(crate) fn face_sheet(&self, face: usize) -> KResult<Arc<Resolved>> {
+        let held = |m: &Mutex<BTreeMap<usize, Arc<Resolved>>>| {
+            m.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&face)
+                .cloned()
+        };
+        if let Some(s) = held(&self.sheets) {
+            return Ok(s);
+        }
+        let topo = self.topo()?;
+        let count = topo.record.faces.len();
+        if face >= count {
+            return Err(argument("to_sheet"));
+        }
+        let sheet = if count == 1 {
+            if kind_of(&topo.record) != "sheet" {
+                // remove_faces leaves no face to keep, and the record cannot say a closed
+                // shell bounds no material
+                return Err(crate::errors::gap(
+                    "to_sheet",
+                    "the only face of a closed body as a sheet of its own",
+                ));
+            }
+            self.copy("to_sheet")?
+        } else {
+            let others: Vec<usize> = (0..count).filter(|f| *f != face).collect();
+            ops::trim::remove_faces(&self.body, &topo.order, &others).kernel("to_sheet")?
+        };
+        let made = Resolved::new(sheet);
+        let mut map = self.sheets.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(map.entry(face).or_insert(made)))
     }
 
     /// A copy of the kernel body for an operation to consume.
@@ -271,7 +311,7 @@ impl Body {
 
     /// This body moved by `matrix` (`p' = M @ p`, applied after any placement it has). O(1):
     /// the kernel body is shared and the placement applied when first needed.
-    fn moved(&self, py: Python<'_>, matrix: [[f64; 4]; 4]) -> PyResult<Body> {
+    pub(crate) fn moved(&self, py: Python<'_>, matrix: [[f64; 4]; 4]) -> PyResult<Body> {
         let m = place::from_python(matrix);
         if affine::inverse(&m).is_err() {
             return Err(argument("moved").into_py(py));

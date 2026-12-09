@@ -1,0 +1,4 @@
+/python/solidcore_py/*.so
+/python/solidcore_py/*.pyd
+/target/
+__pycache__/

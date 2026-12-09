@@ -24,6 +24,9 @@ do about it; the attributes carry the kernel's own description of the failure as
     sizes, when it names one); otherwise ``None``.
 ``change``
     For ``remedy == "change_input"``, which part of the input to change.
+``edge``
+    The index of the edge the failure is about, when the kernel names one (an edge that cannot
+    be blended, or one a blend runs on into); otherwise ``None``.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ class KernelError(RuntimeError):
     remedy: str | None = None
     fit: dict[str, Any] | None = None
     change: str | None = None
+    edge: int | None = None
 
 
 class KernelArgumentError(KernelError, ValueError):

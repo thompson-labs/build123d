@@ -17,13 +17,11 @@ use solidcore_ops::blend::{blend_ordered, Blend, BlendOptions, Corners};
 use solidcore_ops::eval_curve::ExactCurve;
 use solidcore_ops::face_surface::FaceSurface;
 use solidcore_ops::Error;
-use solidcore_record::brep::{
-    Brep as Record, EdgeUseRef, Loop, OrientedFace, Region, Shell as RecordShell,
-};
+use solidcore_record::brep::{Loop, Shell as RecordShell};
 
 use crate::body::{Body, Topo, ACCURACY};
 use crate::curve::Curve;
-use crate::errors::{argument, detach, failure, record, KResult, Kernel};
+use crate::errors::{argument, detach, failure, Kernel};
 use crate::geomtype;
 
 type Point = (f64, f64, f64);
@@ -157,25 +155,29 @@ fn face_vertex_list(topo: &Topo, face: usize) -> Vec<usize> {
 
 pub(crate) fn body_faces<'py>(slf: &Bound<'py, Body>) -> PyResult<Bound<'py, PyTuple>> {
     let py = slf.py();
-    let topo = detach(py, || slf.get().topo())?;
+    let body = slf.get();
+    let topo = detach(py, || body.topo())?;
     faces_tuple(py, &slf.clone().unbind(), 0..topo.record.faces.len())
 }
 
 pub(crate) fn body_edges<'py>(slf: &Bound<'py, Body>) -> PyResult<Bound<'py, PyTuple>> {
     let py = slf.py();
-    let topo = detach(py, || slf.get().topo())?;
+    let body = slf.get();
+    let topo = detach(py, || body.topo())?;
     edges_tuple(py, &slf.clone().unbind(), 0..topo.record.edges.len())
 }
 
 pub(crate) fn body_vertices<'py>(slf: &Bound<'py, Body>) -> PyResult<Bound<'py, PyTuple>> {
     let py = slf.py();
-    let topo = detach(py, || slf.get().topo())?;
+    let body = slf.get();
+    let topo = detach(py, || body.topo())?;
     vertices_tuple(py, &slf.clone().unbind(), 0..topo.record.vertices.len())
 }
 
 pub(crate) fn body_shells<'py>(slf: &Bound<'py, Body>) -> PyResult<Bound<'py, PyTuple>> {
     let py = slf.py();
-    let topo = detach(py, || slf.get().topo())?;
+    let body = slf.get();
+    let topo = detach(py, || body.topo())?;
     let owner = slf.clone().unbind();
     let items: Vec<Shell> = (0..topo.record.shells.len())
         .map(|index| Shell {
@@ -184,87 +186,6 @@ pub(crate) fn body_shells<'py>(slf: &Bound<'py, Body>) -> PyResult<Bound<'py, Py
         })
         .collect();
     PyTuple::new(py, items)
-}
-
-/// One face of `record` as a sheet record of its own: the face, its edges and vertices
-/// renumbered, in an open shell that uses it as `forward` says.
-fn face_record(rec: &Record, face: usize, forward: bool) -> Option<Record> {
-    let f = rec.faces.get(face)?;
-    let mut edges: Vec<usize> = Vec::new();
-    let mut vertices: Vec<usize> = Vec::new();
-    let mut new_face = f.clone();
-    let mut edge_uses: Vec<Vec<EdgeUseRef>> = Vec::new();
-    for (li, l) in new_face.loops.iter_mut().enumerate() {
-        match l {
-            Loop::Edges { edges: uses } => {
-                for (pi, u) in uses.iter_mut().enumerate() {
-                    let old = u.edge as usize;
-                    let at = match edges.iter().position(|e| *e == old) {
-                        Some(i) => i,
-                        None => {
-                            edges.push(old);
-                            edge_uses.push(Vec::new());
-                            edges.len() - 1
-                        }
-                    };
-                    u.edge = u32::try_from(at).ok()?;
-                    edge_uses.get_mut(at)?.push(EdgeUseRef {
-                        face: 0,
-                        r#loop: u32::try_from(li).ok()?,
-                        position: u32::try_from(pi).ok()?,
-                        upper: !u.forward,
-                    });
-                }
-            }
-            Loop::Vertex { vertex } => {
-                let old = *vertex as usize;
-                let at = match vertices.iter().position(|v| *v == old) {
-                    Some(i) => i,
-                    None => {
-                        vertices.push(old);
-                        vertices.len() - 1
-                    }
-                };
-                *vertex = u32::try_from(at).ok()?;
-            }
-        }
-    }
-    let mut new_edges = Vec::with_capacity(edges.len());
-    for (i, &old) in edges.iter().enumerate() {
-        let mut e = rec.edges.get(old)?.clone();
-        for v in &mut e.vertices {
-            let o = *v as usize;
-            let at = match vertices.iter().position(|x| *x == o) {
-                Some(i) => i,
-                None => {
-                    vertices.push(o);
-                    vertices.len() - 1
-                }
-            };
-            *v = u32::try_from(at).ok()?;
-        }
-        e.uses = edge_uses.get(i)?.clone();
-        new_edges.push(e);
-    }
-    let new_vertices = vertices
-        .iter()
-        .map(|&v| rec.vertices.get(v).cloned())
-        .collect::<Option<Vec<_>>>()?;
-    Some(Record {
-        version: rec.version,
-        tolerance: rec.tolerance,
-        regions: vec![Region {
-            shells: vec![0],
-            void: false,
-        }],
-        shells: vec![RecordShell::Faces {
-            faces: vec![OrientedFace { face: 0, forward }],
-            wires: Vec::new(),
-        }],
-        faces: vec![new_face],
-        edges: new_edges,
-        vertices: new_vertices,
-    })
 }
 
 #[pymethods]
@@ -500,17 +421,14 @@ impl Face {
         })
     }
 
-    /// This face as a sheet body of its own (the face, its edges and vertices, copied out).
+    /// This face as a sheet body of its own: a copy of the body without its other faces
+    /// (the kernel's `trim::remove_faces`). Made once per face of a body and shared.
     fn to_sheet(&self, py: Python<'_>) -> PyResult<Body> {
         let body = self.body.get();
         let index = self.index;
         detach(py, || {
-            let topo = body.topo()?;
-            let forward = topo.forward.get(index).copied().flatten().unwrap_or(true);
-            let rec = face_record(&topo.record, index, forward)
-                .ok_or_else(|| record("to_sheet", "face not in its record".into()))?;
-            let (made, _) = solidcore_ops::Body::from_record(&rec, true).kernel("to_sheet")?;
-            Ok(Body::from_ops(made))
+            let r = body.resolved()?;
+            r.face_sheet(index).map(Body::from_resolved)
         })
     }
 
@@ -805,7 +723,7 @@ impl Shell {
 }
 
 /// Record indices of `views`, checking that each belongs to `body`; repeated ones once.
-fn own_indices<'py, T: PyClass + Sync>(
+fn own_indices<'py, T: pyo3::PyClass + Sync>(
     py: Python<'py>,
     body: &Bound<'py, Body>,
     views: &[PyRef<'py, T>],
