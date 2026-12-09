@@ -9,20 +9,25 @@
 
 use pyo3::prelude::*;
 
+mod blends;
 mod body;
 mod curve;
 // curves, wires and planar profiles
 mod curve_ext;
-mod profile;
-mod tangent;
-mod wire;
 mod errors;
 mod geomtype;
+mod history;
 mod mesh;
+mod op_args;
 mod place;
+mod profile;
+mod repair;
+mod solids;
 mod step;
 mod sweep;
+mod tangent;
 mod topology;
+mod wire;
 
 // Files and exchange
 mod assembly;
@@ -55,5 +60,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     wire::register(m)?;
     profile::register(m)?;
     tangent::register(m)?;
+    // solids from profiles, solid modelling, blends, history, repair
+    solids::register(m)?;
+    blends::register(m)?;
+    history::register(m)?;
+    repair::register(m)?;
     Ok(())
 }
