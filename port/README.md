@@ -1,0 +1,178 @@
+# Measuring the solidcore port
+
+This directory holds the tools that measure how far build123d on the solidcore
+kernel has come, against stock build123d on OpenCASCADE. Progress is what
+these tools report, collected in [`STATUS.md`](STATUS.md).
+
+There are three measurements:
+
+1. **The test suite**, run on the port. Every test that does not pass carries
+   one triage marker (see below).
+2. **The scoreboard**: build123d's example and doc scripts, run on the port
+   and on stock build123d 0.14.0. The shapes each script makes are measured
+   and compared.
+3. **OpenCASCADE imports left in `src/build123d`**: the port is done when there
+   are none.
+
+## Environments
+
+The answer key is stock build123d from PyPI in an environment of its own. The
+port is this checkout installed in another. With [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv venv ../venv-stock --python 3.12
+uv pip install --python ../venv-stock/bin/python "build123d==0.14.0" \
+    "pytest>=9.1.1,<9.2" pytest-xdist pytest-benchmark
+
+uv venv ../venv-fork --python 3.12
+# once solidcore_py/ exists: uv pip install --python ../venv-fork/bin/python ./solidcore_py
+uv pip install --python ../venv-fork/bin/python -e ".[development]"
+```
+
+The scoreboard tools need only the standard library and run under any
+Python 3.11+; the environment being measured is given with `--python`.
+
+## The scoreboard
+
+```sh
+# run every script in each environment; -j is how many run at once
+python port/scoreboard/run.py --python ../venv-stock/bin/python --label stock --out ../port-results/stock.json -j 8
+python port/scoreboard/run.py --python ../venv-fork/bin/python  --label fork  --out ../port-results/fork.json  -j 8
+
+# compare them
+python port/scoreboard/compare.py ../port-results/stock.json ../port-results/fork.json \
+    --out ../port-results/scoreboard.json --md ../port-results/scoreboard.md
+```
+
+Useful options:
+
+- A side takes about ten minutes with `-j 8`, most of it
+  `docs/tutorials/bicycle_tire.py` (five to seven minutes on its own); the
+  other scripts take seconds each. Peak memory per script is in the run's
+  JSON (`max_rss_mb`).
+- `run.py --list` shows the scripts, which are skipped and why, and which
+  reach into OCP directly.
+- `run.py -k 'examples/tea_cup*'` runs only the matching scripts (repeatable),
+  so a change can be checked against a few scripts in seconds. Compare such a
+  partial run against a full stock run: scripts left out of the fork run
+  count as `skipped`.
+- `compare.py --fail-on differs,error` exits 1 when any script has one of
+  those outcomes.
+- `run.py --timeout 600` raises the per-script limit (default 300 s).
+- `compare.py --ignore topology,types` compares only the measurements, not the
+  sub-shape counts and geometry types, while the representation still differs.
+
+### What is run
+
+Every `*.py` under `examples/` and `docs/` except Sphinx's own files. Scripts
+that cannot be scored headless are listed in `scoreboard/inputs.py` (`SKIP`)
+with the reason: at present the `*_shots.py` screenshot drivers, which only
+define a `main()` for `tcv_screenshots` and make nothing when run.
+
+Each script runs in its own subprocess, with `__name__ == "__main__"`, in a
+fresh copy of the tree it comes from (`examples/` or `docs/`), so its own
+files are where it expects them and nothing it writes reaches the checkout.
+`ocp_vscode`, `ocp_viewer` and `tcv_screenshots` are replaced by stand-ins, so
+no viewer is needed.
+
+### What is measured
+
+`scoreboard/harness.py` runs inside the environment under test and uses only
+build123d's public API, so it measures any kernel the same way. It collects:
+
+- every module-level global that is a `Shape`, a builder (`BuildPart`,
+  `BuildSketch`, `BuildLine`, `BuildSheet`: its result) or a list of shapes,
+  keyed `global:<name>`
+- every argument of a `show(...)`/`show_object(...)` call, keyed
+  `show[<call>]:<name>`
+
+and for each records the class, `is_empty`, volume, area, total edge length,
+centre of mass, bounding box, counts of solids, shells, faces, wires, edges
+and vertices, face and edge `geom_type`s, `is_valid`, and the time taken. A
+measurement that raises is recorded with the exception instead of a value, so
+a missing function shows against that field while the rest are still
+measured. The script's own wall time, exception (class, ancestry, cause chain,
+message, traceback), output and peak memory are recorded too.
+
+Files a script writes (STEP, STL, SVG, ...) are not compared, and a shape
+made only inside a function call and never kept or shown is not seen. A
+script that keeps no shape at all (`docs/how_to/line_types.py`, which only
+writes an SVG) is scored on running without error.
+
+### Outcomes
+
+| Outcome | Meaning |
+|---|---|
+| `match` | the same shapes, every measurement within tolerance |
+| `differs` | a shape missing or extra, or a measurement out of tolerance |
+| `refused` | the port raised `KernelGapError` (by class name, anywhere in the exception's ancestry or cause chain) and nothing else went wrong |
+| `error` | any other exception, a crash or a timeout on the port |
+| `no_reference` | stock build123d failed the script itself |
+| `skipped` | listed in `SKIP`, or left out of a partial fork run |
+
+A wrong answer outranks a refusal: a script with both is `differs`.
+Tolerances: volume, area and edge length relative 1e-4; bounding box corners
+absolute 1e-3; centre of mass absolute 1e-3 plus 1e-6 of the box diagonal.
+All can be changed on the command line.
+
+## The test suite
+
+The triage markers are registered in `pyproject.toml` and handled by
+`tests/port_triage.py`:
+
+| Marker | Use |
+|---|---|
+| `@pytest.mark.kernel_gap("gap-id", reason="...")` | the kernel cannot do this yet; `gap-id` names the missing capability (required) |
+| `@pytest.mark.occt_only(reason="...")` | the test checks an OpenCASCADE object or file (OCP types, BREP) |
+| `@pytest.mark.differs_valid(reason="...")` | a correct result in a different form; the test was changed to accept it and must pass |
+
+On a kernel other than OpenCASCADE, `kernel_gap` and `occt_only` tests are
+turned into non-strict `xfail`: one that starts passing is reported as
+`xpassed`, and its marker should go. `BUILD123D_PORT_RAW=1` switches that off.
+The kernel is taken from what `import build123d` loads: `solidcore_py` means
+solidcore, even while modules not yet ported still import OCP; otherwise OCP
+means OpenCASCADE. `BUILD123D_PORT_KERNEL=occt` or `=solidcore` overrides it.
+Test modules that import OCP at the top fail to collect on the port; such a
+module needs its OCP use moved into the tests that need it (and marked) before
+markers can help.
+
+To write the outcome of every test, with its markers, to a JSON file:
+
+```sh
+BUILD123D_PORT_REPORT=../port-results/fork-tests.json \
+    ../venv-fork/bin/python -m pytest -n 16 --benchmark-disable
+```
+
+The same suite run against stock build123d is the reference for the status
+file. Run it from the checkout with the stock interpreter; the tests import
+the installed build123d, not `src/`:
+
+```sh
+BUILD123D_PORT_REPORT=../port-results/stock-tests.json \
+    ../venv-stock/bin/python -m pytest -n 16 --benchmark-disable
+```
+
+One module, or one test, works the same way, and is the quick check while
+porting a module:
+
+```sh
+BUILD123D_PORT_REPORT=../port-results/edge.json \
+    ../venv-fork/bin/python -m pytest tests/test_direct_api/test_edge.py --benchmark-disable
+```
+
+`tests/test_docs_examples.py` and `tests/test_examples.py` run every doc and
+example script as a test as well; they are the slowest modules (the bicycle
+tire tutorial alone takes minutes and a few GB of memory), and with many
+workers on a small machine they can be killed for lack of memory.
+
+## The status file
+
+```sh
+python port/scoreboard/status.py --tests ../port-results/fork-tests.json \
+    --stock-tests ../port-results/stock-tests.json --scoreboard ../port-results/scoreboard.json
+```
+
+writes `port/STATUS.md`. Inputs left out are shown as not run. The
+`port` GitHub Actions workflow (`.github/workflows/port.yml`) does all of the
+above on Linux, except the stock test run, and publishes the status file in the job summary and as an
+artifact.
