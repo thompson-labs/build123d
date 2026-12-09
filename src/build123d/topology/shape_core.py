@@ -70,6 +70,7 @@ from typing import cast as tcast
 from typing import overload
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 from anytree import NodeMixin, RenderTree
 from IPython.lib.pretty import RepresentationPrinter, pretty
 from typing_extensions import Self, TypeVar, deprecated
@@ -4408,15 +4409,36 @@ def _curve_distance(first: Any, second: Any) -> tuple[float, tuple, tuple]:
     swap = kernel.dimension(first) != 1
     curve, other = (second, first) if swap else (first, second)
     candidates = []
+    brackets = []
     for edge, _ in _evaluate.segments(curve):
         start, end = edge.interval
-        for t in np.linspace(start, end, 33):
+        params = np.linspace(start, end, 33)
+        for index, t in enumerate(params):
             here = tuple(edge.point_at(float(t)))
             there, distance = _closest_point(other, here)
             candidates.append((distance, here, there))
-    candidates.sort(key=lambda c: c[0])
-    best = candidates[0]
-    for distance, here, there in candidates[:4]:
+            brackets.append(
+                (edge, float(params[max(index - 1, 0)]), float(params[min(index + 1, 32)]))
+            )
+    order = sorted(range(len(candidates)), key=lambda i: candidates[i][0])
+    best = candidates[order[0]]
+    refined = []
+    for i in order[:4]:
+        # Minimising along the curve converges where projecting back and
+        # forth crawls, as it does between nearly tangent curves
+        edge, low, high = brackets[i]
+
+        def separation(t: float, edge: Any = edge) -> float:
+            return _closest_point(other, tuple(edge.point_at(t)))[1]
+
+        found = minimize_scalar(
+            separation, bounds=(low, high), method="bounded", options={"xatol": 1e-13}
+        )
+        here = tuple(edge.point_at(float(found.x)))
+        there, distance = _closest_point(other, here)
+        refined.append((distance, here, there))
+        refined.append(candidates[i])
+    for distance, here, there in refined:
         for _ in range(30):
             here, _d = _closest_point(curve, there)
             there, new_distance = _closest_point(other, here)

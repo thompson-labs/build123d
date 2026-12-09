@@ -762,6 +762,24 @@ def _self_crossings(
     return found
 
 
+def _plane_crossings(
+    curve: Any, plane: Plane
+) -> tuple[bool, list[tuple[float, tuple]], list[tuple[float, float]]]:
+    """Where a curve meets a plane: whether it lies in it, the isolated
+    crossings as (curve parameter, point) and the parameter stretches in it"""
+    origin, x_dir, y_dir = plane.origin, plane.x_dir, plane.y_dir
+    lies_in, found, stretches = curve.plane_intersections(
+        _xyz(origin), _xyz(x_dir), _xyz(y_dir)
+    )
+    crossings = []
+    for x, y in found:
+        # the kernel gives crossings in the plane's own coordinates
+        point = origin + x_dir * x + y_dir * y
+        _closest, t, _distance = curve.closest_point(_xyz(point))
+        crossings.append((t, _xyz(point)))
+    return lies_in, crossings, stretches
+
+
 def _axis_edge(axis: Axis, reach: Shape) -> Edge:
     """A stretch of an axis long enough to cross the whole of ``reach``"""
     box = reach.bounding_box(optimal=False)
@@ -1043,7 +1061,11 @@ class Mixin1D(Shape[TOPODS]):
             raise TypeError(
                 f"{name} must be a float or VectorLike, not {value!r}"
             ) from exc
-        return edge_wire.param_at_point(point)
+        param = edge_wire.param_at_point(point)
+        if edge_wire.is_closed and min(param, 1.0 - param) < 1e-9:
+            # The seam of a closed edge or wire is both its start and its end
+            return 1.0 if name == "end" else 0.0
+        return param
 
     # ---- Instance Methods ----
 
@@ -1409,22 +1431,15 @@ class Mixin1D(Shape[TOPODS]):
             )
 
         if isinstance(other, Plane):
-            origin, x_dir, y_dir = (
-                _xyz(other.origin),
-                _xyz(other.x_dir),
-                _xyz(other.y_dir),
-            )
             for curve in _oriented_curves(self.wrapped):
-                lies_in, crossings, stretches = curve.plane_intersections(
-                    origin, x_dir, y_dir
-                )
+                lies_in, crossings, stretches = _plane_crossings(curve, other)
                 if lies_in:
                     results.append(Edge(curve))
                     continue
                 for low, high in stretches:
                     results.append(Edge(curve.trimmed(min(low, high), max(low, high))))
-                for t, *_rest in crossings:
-                    results.append(Vertex(*curve.point_at(t)))
+                for _t, point in crossings:
+                    results.append(Vertex(*point))
 
         # 1D + 1D: the stretches they share and the points where they cross
         elif isinstance(other, (Edge, Wire)):
@@ -1478,10 +1493,8 @@ class Mixin1D(Shape[TOPODS]):
         tops: list[kernel.Curve] = []
         bottoms: list[kernel.Curve] = []
         for curve in _oriented_curves(self.wrapped):
-            _lies_in, crossings, _stretches = curve.plane_intersections(
-                _xyz(origin), _xyz(plane.x_dir), _xyz(plane.y_dir)
-            )
-            for piece in _split_curve(curve, [t for t, *_rest in crossings]):
+            _lies_in, crossings, _stretches = _plane_crossings(curve, plane)
+            for piece in _split_curve(curve, [t for t, _point in crossings]):
                 low, high = piece.interval
                 middle = Vector(*piece.point_at((low + high) / 2))
                 (tops if (middle - origin).dot(normal) >= 0 else bottoms).append(piece)
@@ -1563,7 +1576,19 @@ class Mixin1D(Shape[TOPODS]):
                     f"{tuple(Vector(*tangent))}."
                 )
         elif frame_method == FrameMethod.CORRECTED:
-            x_axis = self._corrected_normal(distance, by_length, tangent)
+            if len(_ev.segments(self.wrapped)) > 1:
+                # worked out on the edge of the wire the location is on
+                edge_value, parameter, forward = _ev.locate(
+                    self.wrapped, distance, by_length
+                )
+                piece = Edge(edge_value)
+                along = _ev._length_to(edge_value, parameter)
+                if not forward:
+                    piece = piece.reversed(reconstruct=True)
+                    along = _ev.edge_length(edge_value) - along
+                x_axis = piece._corrected_normal(along, True, tangent)
+            else:
+                x_axis = self._corrected_normal(distance, by_length, tangent)
         else:
             x_axis = _frame_normal(self.wrapped, distance, by_length, tangent)
         return Plane(
