@@ -256,17 +256,15 @@ def test_welded_meshes_are_closed(name):
         assert p[edge_vertices] == pytest.approx(np.frombuffer(m.edge_points).reshape(-1, 3))
 
 
-def test_uv_of_a_plane_face_is_its_parameters():
-    box = sc.make_box(2, 3, 4)
-    m = sc.mesh(box, uvs=True)
-    p, _ = arrays(m)
+@pytest.mark.parametrize("name", BODIES)
+def test_uvs_are_the_faces_parameters(name):
+    body = BODIES[name]()
+    m = sc.mesh(body, 0.01, uvs=True)
+    p, t = arrays(m)
     uv = np.frombuffer(m.uvs).reshape(-1, 2)
     faces = np.frombuffer(m.triangle_faces, dtype=np.uint32)
-    t = np.frombuffer(m.triangles, dtype=np.uint32).reshape(-1, 3)
-    for f in range(6):
-        corners = np.unique(t[faces == f])
-        face = box.faces()[f]
-        for i in corners:
+    for f, face in enumerate(body.faces()):
+        for i in np.unique(t[faces == f])[::5]:
             assert face.point_at(*uv[i]) == pytest.approx(p[i], abs=1e-9)
 
 
