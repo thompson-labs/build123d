@@ -4636,16 +4636,17 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
 
         return _curve_boolean(args, tools, operation)
     if all(kernel.dimension(v) == 1 for v in args) and all(
-        kernel.dimension(v) == 3 for v in tools
+        kernel.dimension(v) in (2, 3) for v in tools
     ):
-        # edges and wires against solids: split where they enter and leave
+        # edges and wires against faces and solids: split where they enter
+        # and leave
         # pylint: disable=import-outside-toplevel
         from .one_d import _curve_solid_boolean
 
         return _curve_solid_boolean(args, tools, operation)
     if (
         operation == "intersect"
-        and all(kernel.dimension(v) == 3 for v in args)
+        and all(kernel.dimension(v) in (2, 3) for v in args)
         and all(kernel.dimension(v) == 1 for v in tools)
     ):
         # pylint: disable=import-outside-toplevel

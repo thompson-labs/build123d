@@ -416,27 +416,35 @@ def _curve_solid_boolean(
     inside or on the surface (intersect) kept
 
     Raises:
-        KernelGapError: a fuse, or a tool that is not a solid
+        KernelGapError: a fuse
     """
     if operation not in ("cut", "intersect"):
         raise gap("curve-boolean", f"the {operation} of an edge with a solid")
-    curves = [
-        _curve_of(e)
+    # each edge on its own, each wire as its curves in order
+    runs = [
+        (
+            _oriented_curves(item)
+            if isinstance(item, kernel.WIRES)
+            else [_curve_of(e) for e in kernel.entities(item, "Edge")]
+        )
         for value in args
         for item in kernel.top_level(value)
-        for e in kernel.entities(item, "Edge")
     ]
-    solids = [b for value in tools for b in kernel.bodies(value, operation)]
+    bodies = [b for value in tools for b in kernel.bodies(value, operation)]
+    solids = [b for b in bodies if b.kind == "solid"]
+    # a sheet has no inside: a point on it, boundary included, is in it
+    sheets = [b for b in bodies if b.kind != "solid"]
 
     def where(curve: kernel.Curve, t: float) -> str:
         point = tuple(curve.point_at(t))
+        if any(b.closest_point(point)[1] <= 1e-9 for b in sheets):
+            return "inside"
         found = [b.classify_point(point) for b in solids]
         if "inside" in found:
             return "inside"
         return "on" if "on" in found else "outside"
 
-    kept: list[Any] = []
-    for curve in curves:
+    def kept_of(curve: kernel.Curve) -> list[Any]:
         start, end = curve.interval
         params = np.linspace(start, end, samples + 1)
         states = [where(curve, float(t)) for t in params]
@@ -470,8 +478,34 @@ def _curve_solid_boolean(
                 mine = [pieces[-1].joined(pieces[0])] + mine[1:-1]
             except kernel.KernelError:
                 pass
-        kept.extend(mine)
+        return mine
+
+    kept: list[Any] = []
+    for curves in runs:
+        kept.extend(_connected_runs([p for c in curves for p in kept_of(c)]))
     return kept
+
+
+def _connected_runs(pieces: list[Any]) -> list[Any]:
+    """Curve pieces in the order they were cut from one edge or wire, those
+    that still meet end to start joined into wires, as a cut keeps them"""
+    groups: list[list[Any]] = []
+    for piece in pieces:
+        if groups and _meet(groups[-1][-1].end_point, piece.start_point):
+            groups[-1].append(piece)
+        else:
+            groups.append([piece])
+    if (
+        len(groups) > 1
+        and _meet(groups[-1][-1].end_point, groups[0][0].start_point)
+    ):
+        # round the start of a closed wire
+        groups[0] = groups.pop() + groups[0]
+    return [g[0] if len(g) == 1 else kernel.free_wire(g) for g in groups]
+
+
+def _meet(first: Any, second: Any) -> bool:
+    return float(np.linalg.norm(np.subtract(first, second))) <= TOLERANCE
 
 
 def _split_edge_at_vertex(edge: Edge, split_vertex: Vertex) -> list[Any]:

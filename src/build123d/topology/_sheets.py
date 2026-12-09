@@ -1070,7 +1070,32 @@ def projected_curve(
         raise gap("projection", f"projecting a curve of kind {kind}")
     record["curve"] = found
     try:
-        return sc.Curve.from_record_json(json.dumps(record))
+        projected = sc.Curve.from_record_json(json.dumps(record))
+    except KernelError:
+        return None
+    if found["kind"] == "ellipse":
+        return _ellipse_as_circle(projected, found) or projected
+    return projected
+
+
+def _ellipse_as_circle(curve: sc.Curve, found: dict) -> sc.Curve | None:
+    """An ellipse of equal radii, as the circle or arc it is (a curve seen
+    square to its plane keeps its nature); None for a true ellipse"""
+    major, minor = found["radii"]
+    if abs(major - minor) > 1e-9 * max(major, 1.0):
+        return None
+    frame = found["frame"]
+    centre = np.asarray(frame["origin"], dtype=float)
+    normal = np.cross(frame["x_axis"], frame["y_axis"])
+    start = np.asarray(curve.start_point, dtype=float)
+    try:
+        if curve.is_closed():
+            return sc.Curve.circle(
+                tuple(centre), tuple(normal), tuple(start - centre), float(major)
+            )
+        return sc.Curve.arc_about(
+            tuple(centre), tuple(normal), tuple(start), tuple(curve.end_point)
+        )
     except KernelError:
         return None
 

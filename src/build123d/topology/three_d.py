@@ -1268,7 +1268,19 @@ class Solid(Mixin3D[Body]):
         base = extrusion.faces().sort_by(along)[0]
 
         if until == Until.NEXT:
-            return cls._extrusion_until_next(extrusion, base, target, direction, reach)
+            try:
+                return cls._extrusion_until_next(
+                    extrusion, base, target, direction, reach
+                )
+            except ValueError as err:
+                if taper == 0 or "No intersection" not in str(err):
+                    raise
+                straight = Solid.extrude(profile, direction * reach)
+                if not straight.intersect(target):
+                    raise
+                raise RuntimeError(
+                    "The taper closes the profile before it reaches the target"
+                ) from err
 
         # LAST: seen from the far end of the extrusion, looking back toward the
         # profile, the last surface is the first one reached; what lies beyond
@@ -1838,9 +1850,9 @@ class Solid(Mixin3D[Body]):
                 tuple(pull),
                 math.radians(angle),
             )
-        except KernelGapError:
-            raise
         except KernelError as err:
+            # upstream reports every face that cannot be drafted this way,
+            # whether the kernel calls it a refusal or not supported
             raise DraftAngleError(
                 "Draft build failed on the given solid.", face=None
             ) from err
