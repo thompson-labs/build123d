@@ -240,6 +240,41 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
     return merged
 
 
+def _closed_loops(chain, tolerance: float) -> list:
+    """Split a chain into wires that end where a loop closes
+
+    A chain may run round a loop and on past the point where the loop closes (a
+    branch at that vertex). The loop is a wire of its own, as when edges are
+    connected one by one and a wire is finished once it closes.
+    """
+    curves = chain.curves
+    if len(curves) < 2:
+        return [chain]
+    loops: list = []
+    current: list = []
+    points: list = []
+    for curve in curves:
+        if not current:
+            points = [Vector(*curve.start_point)]
+        current.append(curve)
+        end = Vector(*curve.end_point)
+        closes = next(
+            (i for i, point in enumerate(points) if (end - point).length <= tolerance),
+            None,
+        )
+        if closes is None:
+            points.append(end)
+            continue
+        loops.append(current[closes:])
+        current = current[:closes]
+        points = points[: closes + 1]
+    if current:
+        loops.append(current)
+    if len(loops) == 1:
+        return [chain]
+    return [kernel.sc.Wire(loop, tolerance) for loop in loops]
+
+
 def _concatenated_splines(first: Edge, second: Edge) -> Edge | None:
     """Two spline edges that run on one into the other without a turn as one
     spline edge, as OCCT's UnifySameDomain concatenates them; None for any
@@ -4452,8 +4487,11 @@ class Wire(Mixin1D[Any]):
         ]
         if not curves:
             return ShapeList()
-        chains = kernel.sc.Wire.chains(curves, tolerance=max(tol, 1e-9))
-        return ShapeList(Wire(chain) for chain in chains)
+        tolerance = max(tol, 1e-9)
+        chains = kernel.sc.Wire.chains(curves, tolerance=tolerance)
+        return ShapeList(
+            Wire(loop) for chain in chains for loop in _closed_loops(chain, tolerance)
+        )
 
     @classmethod
     def extrude(cls, obj: Shape, direction: VectorLike) -> Wire:
