@@ -34,8 +34,10 @@ import pytest
 
 from build123d.build_enums import GeomType
 from build123d.topology import one_d
-from build123d.geometry import Pos
+from build123d.geometry import Axis, Pos
 from build123d.objects_part import Box
+from build123d.objects_sketch import Circle, RectangleRounded
+from build123d.operations_part import extrude
 from build123d.operations_generic import fillet
 from build123d.topology import Compound, Edge, Solid, Wire
 
@@ -199,6 +201,22 @@ class TestDrawingViewOverlaps(unittest.TestCase):
         torus = Solid.make_torus(10, 3)
         visible, _ = torus.drawing_view((100, -100, 100))
         self.assertTrue(all(e.geom_type == GeomType.BSPLINE for e in visible))
+
+    def test_hidden_line_under_visible_line_kept_whole(self):
+        """A hidden line that falls in part on a visible one is drawn whole"""
+        # the silhouette of a back corner's rounding falls in part on the
+        # silhouette of a front one
+        outline = RectangleRounded(80, 60, 8) - Circle(12)
+        plate = extrude(outline, amount=10)
+        _, hidden = plate.drawing_view((300, -300, 275), (0, 0, 1))
+        upright = [
+            e
+            for e in hidden
+            if e.geom_type == GeomType.LINE
+            and abs((e @ 1 - e @ 0).normalized().Y) > 1 - 1e-6
+        ]
+        lengths = sorted(round(e.length, 4) for e in upright)
+        self.assertEqual(len(set(lengths)), 1, lengths)
 
 
 if __name__ == "__main__":
