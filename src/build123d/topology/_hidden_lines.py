@@ -199,6 +199,11 @@ def screen_edges(
                 curve = _ellipse_arc(run, point)
             else:
                 curve = _segment_curve(run[0], point)
+            if curve is not None:
+                # the kernel can't measure or classify a piece much shorter
+                # than its tolerance; such a piece is invisible in a drawing
+                curve.length()
+                curve.curve_type(1e-7)
         except kernel.KernelError:
             # a piece too small to make an edge of
             continue
