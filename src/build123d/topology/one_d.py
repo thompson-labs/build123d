@@ -3545,16 +3545,31 @@ class Edge(Mixin1D[Any]):
         # the cone's half angle widens the radius along the axis
         end_radius = radius + height * np.tan(angle * DEG2RAD) if angle else None
         placement = _matrix_of(Plane(origin=center, z_dir=normal).location)
-        curve = kernel.Curve.helix(
-            height,
-            radius,
-            # the turns are counted along the cone's slant
-            height / pitch / cos(angle * DEG2RAD),
-            end_radius=end_radius,
-            right_handed=not lefthand,
-            tolerance=1e-6,
-            placement=placement,
-        )
+        # the kernel fits the helix with a B-spline of a bounded number of
+        # poles: a long helix can't be fitted that closely, so loosen the fit
+        # rather than fail
+        for tolerance in (1e-6, 1e-5, 1e-4):
+            try:
+                curve = kernel.Curve.helix(
+                    height,
+                    radius,
+                    # the turns are counted along the cone's slant
+                    height / pitch / cos(angle * DEG2RAD),
+                    end_radius=end_radius,
+                    right_handed=not lefthand,
+                    tolerance=tolerance,
+                    placement=placement,
+                )
+                break
+            except kernel.KernelArgumentError:
+                raise
+            except kernel.KernelError as exc:
+                if tolerance == 1e-4:
+                    turns = height / pitch
+                    raise gap(
+                        "helix-turns",
+                        f"a helix of {turns:.4g} turns of radius {radius:.4g}",
+                    ) from exc
         return cls(curve)
 
     @classmethod

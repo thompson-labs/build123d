@@ -68,3 +68,30 @@ class TestChamferCorners:
         part = chamfer(Box(10, 10, 10).edges().group_by(Axis.Z)[-1], 1)
         assert len(part.faces()) == 10
         assert part.volume == pytest.approx(1000 - 4 * 10 * 0.5 + 4 * (1 / 3))
+
+
+class TestHelix:
+    def test_close_wound_spring(self):
+        """A helix of twenty-odd tight turns is built, close to the exact curve."""
+        pitch, height, radius = 0.43, 9.25, 2.75
+        helix = Helix(pitch=pitch, height=height, radius=radius)
+        turns = height / pitch
+        exact = turns * math.hypot(2 * math.pi * radius, pitch)
+        assert helix.length == pytest.approx(exact, rel=1e-5)
+        assert tuple(helix.start_point()) == pytest.approx((radius, 0, 0))
+        end_angle = 2 * math.pi * turns
+        assert tuple(helix.end_point()) == pytest.approx(
+            (radius * math.cos(end_angle), radius * math.sin(end_angle), height),
+            abs=1e-4,
+        )
+        for i in range(41):
+            p = helix.position_at(i / 40)
+            assert math.hypot(p.X, p.Y) == pytest.approx(radius, abs=1e-4)
+
+    def test_too_many_turns_is_refused_or_built(self):
+        """A very long helix is either built or refused as a kernel gap."""
+        try:
+            helix = Helix(pitch=0.1, height=20, radius=5)
+        except NotImplementedError:
+            return
+        assert helix.length == pytest.approx(200 * math.hypot(10 * math.pi, 0.1), rel=1e-5)
