@@ -1064,7 +1064,9 @@ def surface_type(value: Any) -> Any:
     A spline surface the kernel's recogniser leaves unrecognised is tested
     against the cylinder through its samples, within the recognition
     tolerance: the recogniser misses some trimmed rational cylinders (the
-    side of an arc mirrored in a sketch and extruded).
+    side of an arc mirrored in a sketch and extruded). A sphere it finds
+    only within the tolerance is tested against the cone through the
+    samples, which is taken where it fits far closer.
     """
     view = face_view(value)
     found = view.surface_type(GEOM_TYPE_TOLERANCE)
@@ -1072,13 +1074,20 @@ def surface_type(value: Any) -> Any:
         cylinder = _fitted_cylinder(view, found.stored)
         if cylinder is not None:
             return cylinder
+    if found.kind == "sphere" and not found.exact:
+        # the recogniser tries a sphere before a cone and takes the first
+        # within the tolerance: a narrow band of a cone (a small chamfer
+        # round a hole) is within it of a sphere too
+        cone = _fitted_cone(view, found)
+        if cone is not None:
+            return cone
     return found
 
 
 @dataclass(frozen=True)
 class FittedSurfaceType:
-    """A cylinder found by fitting a face's samples, read like a kernel
-    surface type"""
+    """A cylinder or cone found by fitting a face's samples, read like a
+    kernel surface type"""
 
     kind: str
     origin: tuple[float, float, float]
@@ -1087,8 +1096,8 @@ class FittedSurfaceType:
     stored: str
     x_axis: None = None
     minor_radius: None = None
-    half_angle: None = None
-    apex: None = None
+    half_angle: float | None = None
+    apex: tuple[float, float, float] | None = None
     source: str = "fitted"
     exact: bool = False
     recognition_error: None = None
@@ -1142,6 +1151,57 @@ def _fitted_cylinder(view: Any, stored: str) -> FittedSurfaceType | None:
         tuple(float(v) for v in axis),
         radius,
         stored,
+    )
+
+
+def _fitted_cone(view: Any, sphere: Any) -> FittedSurfaceType | None:
+    """The cone through the samples of a face the recogniser read as a
+    sphere within the tolerance, if they lie within the tolerance of it and
+    far closer to it than to that sphere"""
+    try:
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        grid = [(u, v) for u in np.linspace(u0, u1, 9) for v in np.linspace(v0, v1, 9)]
+        points = np.array([view.point_at(u, v) for u, v in grid], dtype=float)
+        normals = np.array([view.normal_at(u, v) for u, v in grid], dtype=float)
+    except (KernelError, ValueError, TypeError):
+        return None
+    lengths = np.linalg.norm(normals, axis=1)
+    if sphere.origin is None or sphere.radius is None or np.any(lengths < 1e-12):
+        return None
+    normals /= lengths[:, None]
+    off_sphere = np.abs(
+        np.linalg.norm(points - np.asarray(sphere.origin, dtype=float), axis=1)
+        - float(sphere.radius)
+    ).max()
+    # a cone's normals all make one angle with its axis, which is square to
+    # their spread; the spread must be two-dimensional to fix the axis
+    _, spread, frame = np.linalg.svd(normals - normals.mean(axis=0))
+    if spread[1] < 1e-3 * np.sqrt(len(normals)):
+        return None
+    axis = frame[2]
+    # each generator runs through the apex, square to the normal along it
+    apex, *_ = np.linalg.lstsq(normals, (normals * points).sum(axis=1), rcond=None)
+    rays = points - apex
+    reach = np.linalg.norm(rays, axis=1)
+    if np.any(reach < 1e-12) or float(np.max(reach)) > 1e6:
+        return None
+    if float(np.mean(rays @ axis)) < 0:
+        axis = -axis
+    angles = np.arccos(np.clip((rays @ axis) / reach, -1.0, 1.0))
+    half_angle = float(np.mean(angles))
+    if not 1e-6 < half_angle < np.pi / 2 - 1e-6:
+        return None
+    off_cone = np.abs(reach * np.sin(angles - half_angle)).max()
+    if off_cone > GEOM_TYPE_TOLERANCE or off_cone >= 1e-2 * off_sphere:
+        return None
+    return FittedSurfaceType(
+        "cone",
+        tuple(float(v) for v in apex),
+        tuple(float(v) for v in axis),
+        0.0,
+        sphere.stored,
+        half_angle=half_angle,
+        apex=tuple(float(v) for v in apex),
     )
 
 
