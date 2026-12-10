@@ -270,9 +270,11 @@ def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
 
 
 def _unified_curves(curves: list[Any], tolerance: float = TOLERANCE) -> list[Any]:
-    """Free curves with each two that meet end to end at a point no other
-    curve reaches joined where they make one line, one circle or one
-    smooth spline, as OpenCASCADE's clean of a fuse of edges joins them"""
+    """Free curves with each two that run on from one another (the end of
+    one is the start of the other) at a point no other curve reaches joined
+    where they make one line, one circle or one smooth spline, as
+    OpenCASCADE's clean of a fuse of edges joins them. Two curves that both
+    start, or both end, at the point are left apart, as there."""
     curves = list(curves)
     changed = True
     while changed:
@@ -289,6 +291,8 @@ def _unified_curves(curves: list[Any], tolerance: float = TOLERANCE) -> list[Any
             if len(meeting) != 2 or meeting[0][1] == meeting[1][1]:
                 continue
             (_, i, i_start), (_, j, j_start) = meeting
+            if i_start == j_start:
+                continue
             first = curves[i].reversed() if i_start else curves[i]
             second = curves[j] if j_start else curves[j].reversed()
             joined = _smooth_join(first, second, tolerance)
