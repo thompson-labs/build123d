@@ -36,6 +36,7 @@ license:
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -1203,11 +1204,46 @@ def _same_line(one: sc.Curve, other: sc.Curve) -> bool:
     )
 
 
-def _joined_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
+#: The largest angle between the tangents of two splines that meet for them
+#: to be joined into one, OCCT's ``Precision::Angular()``, which its
+#: UnifySameDomain joins B-spline and Bezier edges with
+SPLINE_JOIN_ANGLE = 1e-12
+
+
+def _joined_splines(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
+    """Two polynomial splines that meet end to start with one tangent
+    direction (within :data:`SPLINE_JOIN_ANGLE`) made one spline, exactly:
+    the pieces of the glyph outlines of a TrueType font, quadratic Beziers
+    meeting at implied points, are joined as OCCT's UnifySameDomain joins
+    them (with ``ConcatBSplines``). None for any other pair."""
+    for curve in (one, other):
+        found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+        if found.kind != "bspline" or found.stored != "bspline":
+            return None
+    if one.is_closed() or other.is_closed():
+        return None
+    leaving = np.asarray(one.derivative_at(one.interval[1]), dtype=float)
+    entering = np.asarray(other.derivative_at(other.interval[0]), dtype=float)
+    angle = math.atan2(
+        float(np.linalg.norm(np.cross(leaving, entering))), float(leaving @ entering)
+    )
+    if not angle <= SPLINE_JOIN_ANGLE:
+        return None
+    return one.joined(other)
+
+
+def _joined_pair(
+    one: sc.Curve, other: sc.Curve, splines: bool = False
+) -> sc.Curve | None:
     """Two curves that meet end to start made one, when they are pieces of
-    one line or one circle; None otherwise"""
+    one line or one circle, or with ``splines`` two splines that meet
+    smoothly (see :func:`_joined_splines`); None otherwise"""
     if np.linalg.norm(np.subtract(one.end_point, other.start_point)) > 1e-7:
         return None
+    if splines:
+        both = _joined_splines(one, other)
+        if both is not None:
+            return both
     if _same_line(one, other):
         return sc.Curve.line(one.start_point, other.end_point)
     if _same_circle(one, other):
@@ -1262,20 +1298,22 @@ def straight_chamfer(
     return sc.Wire(lines, sequence=True)
 
 
-def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
+def tidied_loop(
+    wire: sc.Wire, tolerance: float = 1e-7, splines: bool = False
+) -> sc.Wire:
     """A loop without the zero-length curves a round can leave where it takes
     a whole curve, and with the pieces of one line or one circle that meet
-    made one"""
+    made one; with ``splines``, also the splines that meet smoothly"""
     curves = [c for c in wire.curves if c.length() > tolerance]
     merged: list[sc.Curve] = []
     for curve in curves:
-        both = _joined_pair(merged[-1], curve) if merged else None
+        both = _joined_pair(merged[-1], curve, splines) if merged else None
         if both is not None:
             merged[-1] = both
         else:
             merged.append(curve)
     if len(merged) > 1 and wire.is_closed:
-        both = _joined_pair(merged[-1], merged[0])
+        both = _joined_pair(merged[-1], merged[0], splines)
         if both is not None:
             merged[0] = both
             merged.pop()
@@ -1286,14 +1324,15 @@ def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
 
 def tidied_sheet(sheet: Body) -> Body:
     """A planar sheet of one face with the pieces of one line or one circle
-    in its loops made one; any other sheet as it is"""
+    in its loops made one, and the splines that meet smoothly; any other
+    sheet as it is"""
     if sheet.kind != "sheet" or len(sheet.faces()) != 1:
         return sheet
     view = sheet.faces()[0]
     if face_frame(view) is None:
         return sheet
     loops = [loop_wire(loop) for loop in view.loops()]
-    tidied = [tidied_loop(wire) for wire in loops]
+    tidied = [tidied_loop(wire, splines=True) for wire in loops]
     if all(a is b for a, b in zip(tidied, loops)):
         return sheet
     try:

@@ -34,9 +34,9 @@ from collections.abc import Iterable
 from scipy.spatial import Voronoi
 
 from build123d.build_common import flatten_sequence, validate_inputs
-from build123d.build_enums import Mode, Transition
+from build123d.build_enums import GeomType, Mode, Transition
 from build123d.build_sketch import BuildSketch
-from build123d.geometry import Plane, Vector, VectorLike
+from build123d.geometry import Axis, Plane, Vector, VectorLike
 from build123d.topology import _sheets
 from build123d.topology._kernel import KernelError, sc
 from build123d.topology import (
@@ -348,11 +348,30 @@ def trace(
     return result
 
 
+def _straight_band_plane(path: Wire) -> Plane | None:
+    """The plane of the band traced along a straight wire: a line spans no
+    plane of its own, so the band lies across it as the pen of
+    ``perpendicular_line`` (in the XY plane's sense) sweeps it: in the plane
+    through the line square to the XY plane, the XY plane itself for a line
+    in it. None for a wire that is not straight, or one along Z."""
+    edges = path.edges()
+    if not edges or any(e.geom_type != GeomType.LINE for e in edges):
+        return None
+    axes = [Axis(e @ 0, e % 0) for e in edges]
+    if not all(axes[0].is_coaxial(a) for a in axes[1:]):
+        return None
+    tangent = axes[0].direction
+    normal = Vector(0, 0, 1) - tangent * tangent.Z
+    if normal.length < 1e-9:
+        return None
+    return Plane(axes[0].position, x_dir=tangent, z_dir=normal.normalized())
+
+
 def _traced(path: Wire, width: float) -> Face | None:
     """The band ``width`` wide centred on a planar wire, with mitred corners
     and square ends: what sweeping a line across the wire along it covers.
     None for a wire that is not planar."""
-    plane = path.common_plane()
+    plane = _straight_band_plane(path) or path.common_plane()
     if plane is None:
         return None
     # the plane fixes the normal up to its sign: the wire's own location,
