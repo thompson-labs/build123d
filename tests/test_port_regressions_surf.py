@@ -65,3 +65,39 @@ class TestShallowCrease:
         rounded = fillet(plate.edges().filter_by(Axis.Z), 2)
         assert len(rounded.faces()) == 7 + 5
 
+
+class TestFrenetSweepOfCircles:
+    """A section of circles centred on the path and square to it looks the
+    same however it is turned about the path: a Frenet sweep of it is the
+    sweep in any frame, along any path."""
+
+    # a spline that bends one way, then the other, and climbs: neither
+    # planar nor a helix
+    points = [(0, 0, 0), (20, 0, 5), (40, 6, 20), (60, 4, 18), (80, 10, 10)]
+
+    def test_tube(self):
+        path = Edge.make_spline(self.points)
+        plane = Plane(origin=self.points[0], z_dir=path.tangent_at(0))
+        tube = sweep(Circle(2).moved(plane.location), path=path, is_frenet=True)
+        assert tube.is_valid
+        assert tube.volume == pytest.approx(math.pi * 4 * path.length, rel=1e-6)
+        assert tube.area == pytest.approx(
+            2 * math.pi * 2 * path.length + 2 * math.pi * 4, rel=1e-6
+        )
+
+    def test_hollow_tube(self):
+        path = Edge.make_spline(self.points)
+        plane = Plane(origin=self.points[0], z_dir=path.tangent_at(0))
+        ring = Circle(2).moved(plane.location) - Circle(1).moved(plane.location)
+        tube = sweep(ring, path=path, is_frenet=True)
+        assert tube.is_valid
+        assert tube.volume == pytest.approx(math.pi * 3 * path.length, rel=1e-6)
+
+    def test_tilted_circle_is_still_refused(self):
+        """Tilted against the path, the circle's turn about it shows: the
+        kernel has no Frenet frame to carry it in"""
+        path = Edge.make_spline(self.points)
+        chord = Vector(self.points[1]) - Vector(self.points[0])
+        plane = Plane(origin=self.points[0], z_dir=chord)
+        with pytest.raises(KernelGapError):
+            sweep(Circle(2).moved(plane.location), path=path, is_frenet=True)

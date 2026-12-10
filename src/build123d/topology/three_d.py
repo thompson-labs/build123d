@@ -2483,6 +2483,26 @@ def _close(a: Any, b: Any, tolerance: float = 1e-6) -> bool:
     return (Vector(*a) - Vector(*b)).length <= tolerance
 
 
+def _round_about_path(
+    loops: list[list[kernel.Curve]], curves: list[kernel.Curve]
+) -> bool:
+    """Is every loop of a section a circle centred on the path's start, square
+    to the path there: a section that looks the same however it is turned
+    about the path"""
+    start = curves[0].start_point
+    tangent = Vector(*curves[0].derivative_at(curves[0].interval[0])).normalized()
+    for loop in loops:
+        for curve in loop:
+            found = kernel.curve_type(curve)
+            if found.kind != "circle" or found.origin is None or found.axis is None:
+                return False
+            if not _close(found.origin, start, 1e-6 * max(1.0, found.radius or 0.0)):
+                return False
+            if Vector(*found.axis).normalized().cross(tangent).length > 1e-6:
+                return False
+    return True
+
+
 def _frenet_axis(curves: list[kernel.Curve]) -> Vector | None:
     """The direction every principal normal of a path is square to, if there
     is one: along a planar curve or a helix the Frenet frame is the frame kept
@@ -2668,6 +2688,10 @@ def _sweep(
         axis = _frenet_axis(curves)
         if axis is not None:
             frame = tuple(axis)
+        elif _round_about_path(loops, curves):
+            # every frame that turns with the path, the Frenet one too, sweeps
+            # these circles into the same solid
+            pass
         elif any(
             Vector(*c.curvature_at(sum(c.interval) / 2)).length > 1e-9 for c in curves
         ):
