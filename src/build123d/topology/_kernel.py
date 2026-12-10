@@ -1172,7 +1172,16 @@ def has_constant_speed(value: Any) -> bool:
     """Is an edge's curve a line or circle as stored, so that its parameter
     is proportional to length"""
     found = value.curve_type(GEOM_TYPE_TOLERANCE)
-    return found.source == "label" and found.kind in ("line", "circle")
+    if found.source != "label" or found.kind not in ("line", "circle"):
+        return False
+    # a circle's label can sit over a rational quadratic spline, whose speed
+    # changes along each span: measure it
+    start, end = value.interval
+    speeds = [
+        float(np.linalg.norm(value.derivative_at(start + share * (end - start))))
+        for share in (0.13, 0.41, 0.79)
+    ]
+    return max(speeds) - min(speeds) <= 1e-9 * max(speeds)
 
 
 @dataclass(frozen=True)

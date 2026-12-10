@@ -723,10 +723,6 @@ class OffsetTests(unittest.TestCase):
         self.assertLess(sk2.area, sk.area)
         self.assertEqual(len(sk2), 1)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs the offset boundary written into the surface's parameter space",
-    )
     def test_curved_face_offset(self):
         """A face that is not planar is offset within its own surface"""
         barrel = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -758,10 +754,6 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Kind.ARC"):
             offset(cap, 0.5, kind=Kind.INTERSECTION)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs the offset boundary written into the surface's parameter space",
-    )
     def test_curved_face_offset_in_a_part(self):
         """In BuildPart a curved face is handled as a planar one is: left
         pending, where it can be thickened"""
@@ -947,12 +939,10 @@ class ProjectionTests(unittest.TestCase):
     def tearDown(self):
         self._quiet.__exit__(None, None, None)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_is_deprecated(self):
         with self.assertWarnsRegex(DeprecationWarning, "project_to_plane"):
             project(Face.make_rect(1, 1), Plane.XY)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_to_sketch1(self):
         with BuildPart() as loaf_s:
             with BuildSketch(Plane.YZ) as profile:
@@ -969,7 +959,6 @@ class ProjectionTests(unittest.TestCase):
         self.assertAlmostEqual(projection_s.sketch.area, 104.85204601097809, 5)
         self.assertEqual(len(projection_s.edges()), 6)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_to_sketch2(self):
         with BuildPart() as test2:
             Box(4, 4, 1)
@@ -1450,7 +1439,6 @@ class TestProjectToPlane(unittest.TestCase):
             project_to_plane(path, Plane.XY).bounding_box().size, Vector(1, 1, 0)
         )
 
-    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_curved_faces_cast_full_shadows(self):
         # A closed curved face folds back on itself along the direction and a
         # lone face has no hidden side: every part of it casts a shadow
@@ -1535,7 +1523,6 @@ class TestProjectToPlane(unittest.TestCase):
         self.assertIsInstance(projection, Sketch)
         self.assertEqual(sorted(f.area for f in projection.faces()), [4, 9])
 
-    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_a_silhouette_keeps_its_holes(self):
         holed = Box(10, 10, 10) - Cylinder(2, 20)
         projection = project_to_plane(holed, workplane=Plane.XY)
@@ -1548,7 +1535,6 @@ class TestProjectToPlane(unittest.TestCase):
         # in the workplane's own coordinates, as every projection onto a plane
         self.assertAlmostEqual(projection.faces()[0].center().Z, 0, 5)
 
-    @pytest.mark.kernel_gap("projection", reason="needs the shadow of a curved face")
     def test_free_form_walls_along_the_direction_cast_no_shadow(self):
         # A sweep along a helix makes its upright walls as B-splines, which are
         # only nearly edge-on to the plane; they must not cast the whole screen
