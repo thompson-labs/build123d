@@ -1083,7 +1083,7 @@ class Face(Mixin2D[Any]):
             return None
         found = kernel.surface_type(self.wrapped)
         if found.kind in ("cylinder", "sphere") and found.radius is not None:
-            return float(found.radius)
+            return kernel.snapped(float(found.radius))
         return None
 
     @property

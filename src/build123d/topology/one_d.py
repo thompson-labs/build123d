@@ -1214,7 +1214,7 @@ class Mixin1D(Shape[TOPODS]):
         found = kernel.curve_type(value)
         if found.kind != "circle" or found.radius is None:
             raise ValueError("Shape could not be reduced to a circle")
-        return float(found.radius)
+        return kernel.snapped(float(found.radius))
 
     @property
     def volume(self) -> float:
@@ -2151,16 +2151,27 @@ class Mixin1D(Shape[TOPODS]):
 
             left_start, left_end, left_edges = side_ends("left")
             right_start, right_end, right_edges = side_ends("right")
+            # Forward along the right side first, the outline runs
+            # anticlockwise about the normal. Upstream's runs anticlockwise
+            # about the normal of the plane that leans towards +Z, then +Y,
+            # then +X, whichever way the edge/wire runs
+            leaning = next(
+                (c for c in (normal.Z, normal.Y, normal.X) if abs(c) > TOLERANCE), 1
+            )
+            if leaning < 0:
+                left_start, left_end, left_edges, right_start, right_end, right_edges = (
+                    right_start, right_end, right_edges, left_start, left_end, left_edges
+                )
             caps = [
                 Edge.make_three_point_arc(
-                    left_end, end + end_tangent * abs(distance), right_end
+                    right_end, end + end_tangent * abs(distance), left_end
                 ),
                 Edge.make_three_point_arc(
-                    right_start, start - tangent * abs(distance), left_start
+                    left_start, start - tangent * abs(distance), right_start
                 ),
             ]
             offset_wire = Wire(
-                left_edges + caps[:1] + right_edges + caps[1:],
+                right_edges + caps[:1] + left_edges + caps[1:],
                 sequenced=True,
             )
         else:

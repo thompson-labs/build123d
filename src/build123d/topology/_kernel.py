@@ -49,6 +49,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import types
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -970,6 +971,17 @@ def face_view(value: Any) -> sc.Face:
         if len(faces) == 1:
             return faces[0]
     raise ValueError(f"{type(value).__name__} is not a face")
+
+
+def snapped(value: float) -> float:
+    """A measurement read from recognised geometry, with the last few bits of
+    floating-point noise taken off: a radius of 2 recognised from a stored
+    spline can come back as 1.9999999999999998, where OCCT keeps the 2 the
+    circle was made with"""
+    nearest = round(value, 12)
+    if abs(nearest - value) <= 8 * math.ulp(value):
+        return nearest
+    return value
 
 
 def surface_type(value: Any) -> Any:
