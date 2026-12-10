@@ -1444,5 +1444,27 @@ class TestEdgeEllipseType(unittest.TestCase):
         self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
 
 
+class TestFuseOfEdgesJoins(unittest.TestCase):
+    """A fuse of edges joins two that run on from one another, and only those"""
+
+    def test_running_on_lines_join(self):
+        first = Edge.make_line((0, 0, 0), (1, 0, 0))
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((1, 0, 0), (2, 0, 0))).edges()), 1
+        )
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((-1, 0, 0), (0, 0, 0))).edges()), 1
+        )
+
+    def test_lines_from_one_point_stay_apart(self):
+        first = Edge.make_line((0, 0, 0), (1, 0, 0))
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((0, 0, 0), (-1, 0, 0))).edges()), 2
+        )
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((2, 0, 0), (1, 0, 0))).edges()), 2
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1869,7 +1869,17 @@ class Face(Mixin2D[Any]):
 
         def chamfer(wire: Any, corners: list[int]) -> Any:
             if edge is None:
-                return wire.chamfer_2d(distance, corners, distance2)
+                try:
+                    return wire.chamfer_2d(distance, corners, distance2)
+                except kernel.KernelRefusalError:
+                    # the kernel refuses two cuts that take a whole line
+                    # between them; a loop of lines is cut here instead
+                    cut = None
+                    if distance2 is None or distance2 == distance:
+                        cut = _sheets.straight_chamfer(wire, distance, corners)
+                    if cut is None:
+                        raise
+                    return cut
             # ``distance`` is measured along ``edge``: before the corner or after
             middle = Vector(*_ev.position(kernel.to_free(edge.wrapped), 0.5))
             curves = wire.curves
@@ -3403,7 +3413,7 @@ def _shell_of_faces(faces: list[Any], tolerance: float = TOLERANCE) -> Any:
                 return shell
     sewn = _sheets.sew(faces, tolerance)
     shells = sewn.shells()
-    if len(shells) != 1:
+    if len(shells) != 1 or not _sewn_within(faces, sewn, tolerance):
         raise ValueError("the faces do not sew into one connected shell")
     if any(len(edge.faces()) > 2 for edge in sewn.edges()) or _doubled_edges(
         sewn, tolerance
@@ -3431,6 +3441,23 @@ def _edge_connected(faces: list[Any]) -> list[list[Any]]:
     for face in faces:
         groups.setdefault(root(face.index), []).append(face)
     return list(groups.values())
+
+
+def _sewn_within(faces: list[Any], sewn: Any, tolerance: float) -> bool:
+    """Is every corner of the faces still a corner of the sewn body to within
+    ``tolerance``: the kernel's sewing can close a gap a little wider than
+    the tolerance it is given, by moving the corners across it"""
+    points = np.array([v.point for v in sewn.vertices()], dtype=float)
+    if not len(points):
+        return True
+    reach = tolerance * (1 + 1e-9) + 1e-12
+    for face in faces:
+        for body in kernel.bodies(face, "sew"):
+            for vertex in body.vertices():
+                offsets = points - np.asarray(vertex.point, dtype=float)
+                if float(np.min(np.linalg.norm(offsets, axis=1))) > reach:
+                    return False
+    return True
 
 
 def _doubled_edges(body: Any, tolerance: float) -> bool:

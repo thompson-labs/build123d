@@ -422,6 +422,13 @@ class Mixin3D(Shape[TOPODS]):
         except KernelGapError:
             raise
         except KernelError as err:
+            if "corner_edges_not_computed" in str(err):
+                # the kernel's blend can't build the corner where chamfers
+                # along edges that meet at an angle join; OCCT does
+                raise gap(
+                    "blend-corner",
+                    "a chamfer of edges whose corner the kernel cannot join",
+                ) from err
             raise ValueError(
                 "Failed creating a chamfer, try a smaller length value(s)"
             ) from err
@@ -2475,7 +2482,10 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
         raise gap("loft", "a loft between two vertices")
 
     if not vertex_count:
-        sections = _compatible_sections([_free_curves(obj.wrapped) for obj in objs])
+        sections = [_free_curves(obj.wrapped) for obj in objs]
+        if len({len(s) for s in sections}) > 1:
+            return _divided_loft(sections, filled)
+        sections = _compatible_sections(sections)
         return _build("loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled)
 
     if not filled:
@@ -2485,6 +2495,7 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
     apex = tuple(Vector(objs[-1]))
     sections = [_free_curves(obj.wrapped) for obj in objs[:-1]]
     if len(sections) > 1:
+        _refuse_unmatched_sections(sections)
         sections = _compatible_sections(sections)
     if len(sections) == 1:
         return _build("loft", ValueError, sc.loft_to_point, sections[0], apex)
@@ -2776,12 +2787,30 @@ def _section_at_path_start(
 
 
 def _loop_frame(loop: list[kernel.Curve]) -> tuple[np.ndarray, np.ndarray] | None:
-    """The centre and unit normal of a closed planar loop"""
+    """The centre and unit normal of a closed planar loop
+
+    The centre is the loop's centre of mass as a wire, its length spread
+    evenly along it, which is the centre OpenCASCADE divides loft sections
+    about.
+    """
     found = sc.plane_of(loop)
     if found is None:
         return None
-    points = np.array([p for c in loop for p in _curve_samples(c, 32)])
-    return points.mean(axis=0), np.asarray(found[1], dtype=float)
+    total = np.zeros(3)
+    length = 0.0
+    for curve in loop:
+        start, end = curve.interval
+        points = [
+            np.asarray(curve.point_at(start + (end - start) * i / 64), dtype=float)
+            for i in range(65)
+        ]
+        for a, b in zip(points, points[1:]):
+            step = float(np.linalg.norm(b - a))
+            total += step * (a + b) / 2
+            length += step
+    if length <= 0:
+        return None
+    return total / length, np.asarray(found[1], dtype=float)
 
 
 def _curve_samples(curve: kernel.Curve, count: int) -> list[np.ndarray]:
@@ -2887,6 +2916,161 @@ def _split_at_angles(
     begin = int(np.argmin(starts))
     curves = [c for _, c in pieces]
     return curves[begin:] + curves[:begin]
+
+
+def _refuse_unmatched_sections(sections: list[list[kernel.Curve]]) -> None:
+    """Refuse a loft through more than two sections with different numbers
+    of edges (see :func:`_divided_loft`)"""
+    if len({len(s) for s in sections}) > 1:
+        raise gap(
+            "loft-matching",
+            "a loft through more than two sections with different numbers of edges",
+        )
+
+
+def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
+    """A loft between two sections with different numbers of edges
+
+    As OpenCASCADE does, the sections are divided at the angles of each
+    other's vertices about their centres, and each wall is ruled between
+    the pieces that face each other, a line by its length and a circular
+    piece by its angle. The
+    kernel's skin can't be given the divided sections whole: it pairs their
+    corners itself and joins the pieces of a smooth run back up, which
+    twists the loft. So each wall is lofted on its own and the walls are
+    sewn to the caps.
+    """
+    if len(sections) != 2:
+        _refuse_unmatched_sections(sections)
+    divided = _compatible_sections(sections)
+    # a piece of a circle keeps the circle's knots, and the kernel splits a
+    # wall at each of them: make each piece an arc of its own
+    loops = [[_own_arc(curve) for curve in loop] for loop in divided]
+    divided = [list(loop) for loop in loops]
+    for i, (first, second) in enumerate(zip(*divided)):
+        kinds = [c.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind for c in (first, second)]
+        if kinds == ["circle", "line"]:
+            loops[1][i] = _following(second, first)
+        elif kinds == ["line", "circle"]:
+            loops[0][i] = _following(first, second)
+        elif "circle" in kinds:
+            loops[0][i], loops[1][i] = _angular(first), _angular(second)
+    walls = [
+        _build("loft", ValueError, sc.loft, [[a], [b]], ruled=True, cap=False)
+        for a, b in zip(*loops)
+    ]
+    caps = [_build("loft", ValueError, sc.planar_face, loop) for loop in loops]
+    pieces = walls + caps if filled else walls
+    body, _closed, unsewn = _build("loft", ValueError, sc.sew, pieces, 1e-6)
+    if unsewn or (filled and body.kind != "solid"):
+        raise ValueError("loft failed: the walls of the loft did not join up")
+    return body
+
+
+def _own_arc(curve: kernel.Curve) -> kernel.Curve:
+    """A circular piece of a curve as an arc through the same three points,
+    with no knots of the whole circle in it; any other curve as it is"""
+    if curve.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind != "circle":
+        return curve
+    if curve.is_closed():
+        return curve
+    low, high = curve.interval
+    middle = curve.point_at((low + high) / 2)
+    return sc.Curve.arc_through(curve.start_point, middle, curve.end_point)
+
+
+def _arc_turning(arc: kernel.Curve, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Parameters spread evenly over a circular arc, and the fraction of its
+    angle the arc has turned through at each"""
+    found = arc.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    low, high = arc.interval
+    params = np.linspace(low, high, count + 1)
+    start = np.asarray(arc.point_at(low), dtype=float) - centre
+    across = np.cross(axis, start)
+    angles = np.unwrap(
+        [
+            math.atan2(float(offset @ across), float(offset @ start))
+            for offset in (np.asarray(arc.point_at(t), dtype=float) - centre for t in params)
+        ]
+    )
+    return params, (angles - angles[0]) / (angles[-1] - angles[0])
+
+
+def _following(line: kernel.Curve, arc: kernel.Curve) -> kernel.Curve:
+    """A line as a straight spline on the arc's parameters, at each of them
+    as far along the line as the arc has turned: a wall ruled between them
+    pairs points as OpenCASCADE's does, by the length of the line and the
+    angle of the arc"""
+    params, turned = _arc_turning(arc, 256)
+    low, high = arc.interval
+    spans, degree = 16, 3
+    inner = list(np.linspace(low, high, spans + 1)[1:-1])
+    knots = [low] * (degree + 1) + inner + [high] * (degree + 1)
+    basis = np.array([_bspline_basis(knots, degree, t) for t in params])
+    fractions = np.linalg.lstsq(basis, turned, rcond=None)[0]
+    fractions[0], fractions[-1] = 0.0, 1.0
+    start = np.asarray(line.start_point, dtype=float)
+    chord = np.asarray(line.end_point, dtype=float) - start
+    poles = [tuple(float(v) for v in start + chord * f) for f in fractions]
+    return sc.Curve.bspline(poles, [float(k) for k in knots])
+
+
+def _bspline_basis(knots: list[float], degree: int, t: float) -> list[float]:
+    """The values at ``t`` of the B-spline basis functions on ``knots``"""
+    count = len(knots) - degree - 1
+    # the span holding t; the last span holds the end
+    span = degree
+    while span < count - 1 and t >= knots[span + 1]:
+        span += 1
+    values = [0.0] * (degree + 1)
+    values[0] = 1.0
+    left = [0.0] * (degree + 1)
+    right = [0.0] * (degree + 1)
+    for j in range(1, degree + 1):
+        left[j] = t - knots[span + 1 - j]
+        right[j] = knots[span + j] - t
+        saved = 0.0
+        for r in range(j):
+            term = values[r] / (right[r + 1] + left[j - r])
+            values[r] = saved + right[r + 1] * term
+            saved = left[j - r] * term
+        values[j] = saved
+    row = [0.0] * count
+    for r in range(degree + 1):
+        row[span - degree + r] = values[r]
+    return row
+
+
+def _angular(curve: kernel.Curve) -> kernel.Curve:
+    """A circular arc as a spline whose parameter runs with its angle, as
+    OpenCASCADE's circles do; any other curve as it is"""
+    found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    if found.kind != "circle":
+        return curve
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    low, high = curve.interval
+    samples = [
+        np.asarray(curve.point_at(low + (high - low) * i / 64), dtype=float)
+        for i in range(65)
+    ]
+    start = samples[0] - centre
+    across = np.cross(axis, start)
+    angles = np.unwrap(
+        [math.atan2(float((p - centre) @ across), float((p - centre) @ start)) for p in samples]
+    )
+    sweep = float(angles[-1] - angles[0])
+    count = max(16, int(abs(sweep) / (math.pi / 64)) + 1)
+    points = []
+    for i in range(count + 1):
+        turn = sweep * i / count
+        point = centre + start * math.cos(turn) + across * math.sin(turn)
+        points.append(tuple(float(v) for v in point))
+    points[0] = tuple(curve.start_point)
+    points[-1] = tuple(curve.end_point)
+    return sc.Curve.interpolate(points, 3)[0]
 
 
 def _compatible_sections(

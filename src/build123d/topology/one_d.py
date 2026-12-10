@@ -52,6 +52,7 @@ license:
 from __future__ import annotations
 
 import json
+import math
 from types import SimpleNamespace
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -214,6 +215,13 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
     one curve merged into one edge"""
     merged: list[Edge] = []
     for edge in edges:
+        if merged and merged[-1].geom_type == edge.geom_type == GeomType.BSPLINE:
+            joined_curve = _smooth_join(
+                _curve_of(merged[-1].wrapped), _curve_of(edge.wrapped)
+            )
+            if joined_curve is not None:
+                merged[-1] = Edge(joined_curve)
+                continue
         if merged and _same_domain(merged[-1], edge):
             joined = merged[-1].merge(edge)
             if (
@@ -221,11 +229,6 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
                 and abs(joined.length - merged[-1].length - edge.length) <= TOLERANCE
             ):
                 merged[-1] = joined
-                continue
-        if merged:
-            concatenated = _concatenated_splines(merged[-1], edge)
-            if concatenated is not None:
-                merged[-1] = concatenated
                 continue
         merged.append(edge)
     if len(merged) > 1 and _same_domain(merged[-1], merged[0]):
@@ -267,23 +270,76 @@ def _closed_loops(chain, tolerance: float) -> list:
     return [kernel.sc.Wire(loop, tolerance) for loop in loops]
 
 
-def _concatenated_splines(first: Edge, second: Edge) -> Edge | None:
-    """Two spline edges that run on one into the other without a turn as one
-    spline edge, as OCCT's UnifySameDomain concatenates them; None for any
-    other pair"""
-    splines = (GeomType.BSPLINE, GeomType.BEZIER)
-    if first.geom_type not in splines or second.geom_type not in splines:
+def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
+    """The curve ``first`` and then ``second`` make, where the end of one is
+    the start of the other: collinear lines as one line, and splines that
+    carry on smoothly as one spline, as OpenCASCADE's clean concatenates
+    them; None for any other pair"""
+    kinds = [kernel.curve_type(c).kind for c in (first, second)]
+    end = np.asarray(first.end_point, dtype=float)
+    if float(np.linalg.norm(end - np.asarray(second.start_point, dtype=float))) > tolerance:
         return None
-    end, start = first @ 1, second @ 0
-    if (end - start).length > TOLERANCE:
+    if kinds == ["line", "line"]:
+        if not _collinear(first, second, tolerance):
+            return None
+        return kernel.Curve.line(first.start_point, second.end_point)
+    if any(k in ("line", "circle", "ellipse") for k in kinds):
         return None
-    if (first % 1).get_angle(second % 0) > 1e-9 * 180 / np.pi:
+    out = np.asarray(first.derivative_at(first.interval[1]), dtype=float)
+    into = np.asarray(second.derivative_at(second.interval[0]), dtype=float)
+    sizes = float(np.linalg.norm(out)) * float(np.linalg.norm(into))
+    if sizes == 0 or float(out @ into) / sizes < 1 - 1e-9:
         return None
     try:
-        joined = _curve_of(first.wrapped).joined(_curve_of(second.wrapped), TOLERANCE)
+        return first.joined(second, tolerance)
     except kernel.KernelError:
         return None
-    return Edge(joined)
+
+
+def _unified_curves(curves: list[Any], tolerance: float = TOLERANCE) -> list[Any]:
+    """Free curves with each two that run on from one another (the end of
+    one is the start of the other) at a point no other curve reaches joined
+    where they make one line, one circle or one smooth spline, as
+    OpenCASCADE's clean of a fuse of edges joins them. Two curves that both
+    start, or both end, at the point are left apart, as there."""
+    curves = list(curves)
+    changed = True
+    while changed:
+        changed = False
+        ends = [
+            (np.asarray(point, dtype=float), index, at_start)
+            for index, curve in enumerate(curves)
+            for point, at_start in ((curve.start_point, True), (curve.end_point, False))
+        ]
+        for point, index, at_start in ends:
+            meeting = [
+                e for e in ends if float(np.linalg.norm(e[0] - point)) <= tolerance
+            ]
+            if len(meeting) != 2 or meeting[0][1] == meeting[1][1]:
+                continue
+            (_, i, i_start), (_, j, j_start) = meeting
+            if i_start == j_start:
+                continue
+            first = curves[i].reversed() if i_start else curves[i]
+            second = curves[j] if j_start else curves[j].reversed()
+            joined = _smooth_join(first, second, tolerance)
+            if joined is None and all(
+                kernel.curve_type(c).kind == "circle" for c in (first, second)
+            ):
+                found = Edge(first).merge(Edge(second), tolerance)
+                if found is not None and abs(
+                    found.length - _ev.length(first) - _ev.length(second)
+                ) <= tolerance:
+                    joined = _curve_of(found.wrapped)
+            if joined is None:
+                continue
+            if i_start:
+                joined = joined.reversed()
+            curves[i] = joined
+            del curves[j]
+            changed = True
+            break
+    return curves
 
 
 def _same_domain(first: Edge, second: Edge) -> bool:
@@ -456,7 +512,24 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
         kept: list[kernel.Curve] = []
         for curve in everything:
             pieces = _split_curve(curve, _cut_points(curve, everything, tolerance))
+            if (
+                len(pieces) > 2
+                and curve.is_closed()
+                and not any(
+                    other is not curve
+                    and other.closest_point(curve.start_point)[2] <= tolerance
+                    for other in everything
+                )
+            ):
+                # the seam of a closed curve is no vertex of its pieces:
+                # those either side of it are one, as on OpenCASCADE
+                try:
+                    pieces = [pieces[-1].joined(pieces[0])] + pieces[1:-1]
+                except kernel.KernelError:
+                    pass
             kept.extend(p for p in pieces if not _lies_on(p, kept, tolerance))
+        if SkipClean.clean:
+            kept = _unified_curves(kept, tolerance)
         return kept
     pieces = [
         piece
@@ -768,21 +841,118 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
     )
 
 
-def _merge_collinear(wire: Any, tolerance: float = TOLERANCE) -> Any:
+def _on_chord_lengths(curve: kernel.Curve, points: list[Vector]) -> kernel.Curve:
+    """An interpolated spline with its parameter running from 0 to the sum
+    of the distances between the points it passes through, as on
+    OpenCASCADE, rather than from 0 to 1; the curve is unchanged"""
+    total = sum((b - a).length for a, b in zip(points, points[1:]))
+    record = json.loads(curve.to_record_json())
+    knots = record["curve"].get("knots")
+    low, high = curve.interval
+    if not knots or total <= 0 or (low, high) != (0.0, 1.0):
+        return curve
+    record["curve"]["knots"] = [k * total for k in knots]
+    record["interval"] = [low * total, high * total]
+    try:
+        return kernel.Curve.from_record_json(json.dumps(record))
+    except (kernel.KernelError, ValueError):
+        return curve
+
+
+def _native_derivative(edge: Any, parameter: float, order: int) -> np.ndarray:
+    """The ``order``th derivative of an edge's curve at a parameter, by the
+    parameter OpenCASCADE gives a curve of its kind: a line by its length,
+    a circle or an ellipse by its angle; a spline by its own"""
+    found = kernel.curve_type(edge)
+    if found.kind not in ("line", "circle", "ellipse") or (
+        found.kind != "line" and found.origin is None
+    ):
+        return _ev.edge_derivative(edge, parameter, order)
+    tangent = np.asarray(edge.derivative_at(parameter), dtype=float)
+    size = float(np.linalg.norm(tangent))
+    if size == 0:
+        return _ev.edge_derivative(edge, parameter, order)
+    tangent = tangent / size
+    if found.kind == "line":
+        return tangent if order == 1 else np.zeros(3)
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    offset = np.asarray(_ev.edge_point(edge, parameter), dtype=float) - centre
+    offset = offset - axis * float(offset @ axis)
+    if found.kind == "circle" or found.x_axis is None:
+        radius = float(found.radius)
+        x_dir = offset / float(np.linalg.norm(offset))
+        major, minor, angle = radius, radius, 0.0
+    else:
+        x_dir = np.asarray(found.x_axis, dtype=float)
+        major, minor = float(found.radius), float(found.minor_radius)
+        y_axis = np.cross(axis, x_dir)
+        angle = math.atan2(float(offset @ y_axis) / minor, float(offset @ x_dir) / major)
+    y_dir = np.cross(axis, x_dir)
+    if float((-major * math.sin(angle) * x_dir + minor * math.cos(angle) * y_dir) @ tangent) < 0:
+        # the curve turns the other way about the axis
+        y_dir, angle = -y_dir, -angle
+    cos, sin = math.cos(angle), math.sin(angle)
+    # the derivatives of (a cos t, b sin t) in turn
+    cycle = [
+        (-major * sin, minor * cos),
+        (-major * cos, -minor * sin),
+        (major * sin, -minor * cos),
+        (major * cos, minor * sin),
+    ]
+    along_x, along_y = cycle[(order - 1) % 4]
+    result = along_x * x_dir + along_y * y_dir
+    # no rounding noise in the components that are zero
+    result[np.abs(result) <= 1e-14 * max(major, 1.0)] = 0.0
+    return result
+
+
+def _one_sided_offset_reversed(
+    side: Side, distance: float, normal: Vector, is_straight: bool
+) -> bool:
+    """Does upstream's offset of an open wire to one side run against it?
+
+    Upstream offsets the wire all round and keeps the side asked for, which
+    then runs the way the outline round it does. A straight wire's offset
+    runs back along it on the right. Otherwise the side the distance puts
+    the offset on (the other one for a negative distance) is taken about
+    the normal of the plane of the wire that points along its largest
+    component; the offset runs back along the wire on the left.
+    """
+    if is_straight:
+        return side == Side.RIGHT
+    left = (side == Side.LEFT) == (distance >= 0)
+    leading = max((normal.X, normal.Y, normal.Z), key=abs)
+    if leading < 0:
+        left = not left
+    return left
+
+
+def _merge_collinear(
+    wire: Any, tolerance: float = TOLERANCE, kept: list[np.ndarray] | None = None
+) -> Any:
     """A binding wire with each run of consecutive lines along one line made
-    one line, as an offset with extended corners comes back in pieces"""
+    one line, as an offset with extended corners comes back in pieces
+
+    Joints at the points ``kept`` stay: an offset keeps a piece for each
+    piece of the wire it offsets, also where two of them carry on straight.
+    """
+    kept = kept or []
+
+    def joins(first: kernel.Curve, second: kernel.Curve) -> bool:
+        joint = np.asarray(first.end_point)
+        if any(np.linalg.norm(joint - point) <= tolerance for point in kept):
+            return False
+        return _collinear(first, second, tolerance)
+
     curves = list(wire.curves)
     merged: list[kernel.Curve] = []
     for curve in curves:
-        if merged and _collinear(merged[-1], curve, tolerance):
+        if merged and joins(merged[-1], curve):
             merged[-1] = kernel.Curve.line(merged[-1].start_point, curve.end_point)
         else:
             merged.append(curve)
-    if (
-        wire.is_closed
-        and len(merged) > 2
-        and _collinear(merged[-1], merged[0], tolerance)
-    ):
+    if wire.is_closed and len(merged) > 2 and joins(merged[-1], merged[0]):
         merged[0] = kernel.Curve.line(merged[-1].start_point, merged[0].end_point)
         merged.pop()
     if len(merged) == len(curves):
@@ -1672,7 +1842,10 @@ class Mixin1D(Shape[TOPODS]):
                 raise ValueError("position must be a float or a point") from exc
             where = self.param_at_point(point_on_curve)
             by_length = False
-        found = _ev.derivative(self.wrapped, where, by_length, order)
+        edge, parameter, forward = _ev.locate(self.wrapped, where, by_length)
+        found = _native_derivative(edge, parameter, order)
+        if not forward and order % 2:
+            found = -found
         if not np.any(found):
             return Vector(0, 0, 0)
         return Vector(*found)
@@ -2174,7 +2347,21 @@ class Mixin1D(Shape[TOPODS]):
                 raise RuntimeError(
                     f"2D offset failed with distance {distance}"
                 ) from exc
-            return [Wire(_merge_collinear(w)) for w in found]
+            # where two lines of the wire carry on straight, their offsets
+            # meet at the offset of the point they share
+            kept = []
+            pieces = list(wire_value.curves)
+            pairs = list(zip(pieces, pieces[1:]))
+            if wire_value.is_closed and len(pieces) > 2:
+                pairs.append((pieces[-1], pieces[0]))
+            for first, second in pairs:
+                if _collinear(first, second, TOLERANCE):
+                    joint = Vector(*first.end_point)
+                    across = normal.cross(Vector(*second.end_point) - joint)
+                    across = across.normalized() * amount
+                    kept += [np.asarray(tuple(joint + across)),
+                             np.asarray(tuple(joint - across))]
+            return [Wire(_merge_collinear(w, kept=kept)) for w in found]
 
         if line.is_closed:
             if side == Side.BOTH:
@@ -2250,6 +2437,13 @@ class Mixin1D(Shape[TOPODS]):
                     "other side"
                 )
             offset_wire = found[0]
+            if not closed and _one_sided_offset_reversed(
+                side, distance, normal, is_straight
+            ):
+                curves = _oriented_curves(offset_wire.wrapped)
+                offset_wire = Wire(
+                    _wire_value([c.reversed() for c in reversed(curves)], sequenced=True)
+                )
             if closed:
                 self0 = line.position_at(0)
                 self1 = line.position_at(1)
@@ -3400,7 +3594,7 @@ class Edge(Mixin1D[Any]):
             )
         except kernel.KernelError as exc:
             raise ValueError("B-spline interpolation failed") from exc
-        return cls(curve)
+        return cls(_on_chord_lengths(curve, point_vectors))
 
     @classmethod
     def make_bspline(

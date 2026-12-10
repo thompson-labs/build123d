@@ -94,9 +94,6 @@ PORT_TRIAGE = {
     "ttt-23-02-02-sm_hanger": pytest.mark.kernel_gap(
         "history", reason="selects the vertices the last step made"
     ),
-    "ttt-ppp0110": pytest.mark.kernel_gap(
-        "boolean", reason="the kernel fails to fuse the parts (status 1001)"
-    ),
     "vase": pytest.mark.kernel_gap(
         "offset-arc", reason="a shell with rounded corners (Kind.ARC)"
     ),

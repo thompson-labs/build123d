@@ -16,6 +16,9 @@
 # kernel cannot recognise the type; the reason names the gap. Every reason
 # must be something a reviewer can check. Keep the tables sorted by path.
 
+["docs/assets/readme/readme.py"]
+fields = ["counts", "edge_types"]
+reason = "where the top face meets the plate's face at x=0, z=2 the port has one line 8 long and stock three (1, 6, 1), split at y=-3 and y=3 where the filleted corner edges started; those two stock vertices join only the two collinear pieces, so the port has 2 fewer lines and vertices on the same boundary"
 
 ["docs/challenges/ttt/ttt-23-t-24-curved_support.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
@@ -57,6 +60,10 @@ reason = "The sleeve's 8 straight edges between parallel opening sides are B-spl
 fields = ["counts", "edge_types"]
 reason = "The brace is split along the left side of its rectangle; upstream's split keeps that side in three collinear lines (10.612, 53.776, 10.612), the kernel's in one 75 mm line (5 edges for 7). Area and bounding box agree."
 
+["docs/how_to/build_part.py"]
+fields = ["edge_types"]
+reason = "the funnel's five rulings where its walls meet are straight: stock keeps them as B-spline isolines of the ruled walls, the port reads them as lines; the faces, counts, volume and lengths agree"
+
 ["docs/how_to/debugging_examples.py"]
 fields = ["counts"]
 reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so a line of 8 edges meeting end to end counts 16 vertices where the fused OCCT compound counts 8"
@@ -65,6 +72,10 @@ reason = "shared-vertices: the edges of a BuildLine are free curves that share n
 fields = ["counts", "edge_types"]
 reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean joins runs of them into longer B-splines (fewer edges) and reads the rest as BEZIER, the kernel keeps every Bézier, has no Bézier type, reads them as BSPLINE and reads the ones within 1e-4 of a circle as CIRCLE; areas agree"
 
+["docs/how_to/topology_selection/group_properties_with_keys.py"]
+fields = ["counts", "edge_types", "face_types", "edge_length"]
+reason = "seam-vertex: the counterbore of two holes cuts a sliver of a cylinder (area 3.5) that crosses its surface's seam at angle 0, at (-17.5, -8) and (-17.5, 8); the kernel splits a face at its seam, so each is two faces with a 0.8775 long seam line between them and the circles and splines across the seam split; that is 2 faces, 10 edges, 8 vertices and 1.755 of edge length more, volume and area unchanged"
+
 ["docs/tutorials/dimensioned_drawing.py"]
 fields = ["counts"]
 reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 14-edge outline counts 28 vertices where the fused OCCT compound counts 14"
@@ -72,6 +83,10 @@ reason = "shared-vertices: the edges of a BuildLine are free curves that share n
 ["docs/tutorials/drawing_outlines.py"]
 fields = ["counts"]
 reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 8-edge outline counts 16 vertices where the fused OCCT compound counts 8"
+
+["docs/tutorials/key_cap.py"]
+fields = ["edge_types"]
+reason = "8 edges where the offset walls meet the dished top are circular arcs of radius about 40: stock keeps them as the B-splines of the offset, the port reads them as circles within its recognition tolerance (lengths agree to 1e-4, as does every count, area and volume)"
 
 ["examples/benchy.py"]
 fields = ["counts", "edge_types"]

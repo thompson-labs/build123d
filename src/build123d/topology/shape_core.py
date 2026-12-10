@@ -4595,6 +4595,52 @@ def _is_planar_face(value: Any) -> bool:
     return kernel.surface_type(value).kind == "plane"
 
 
+def _solid_face_x_dir(view: Any, normal: Vector) -> Vector:
+    """The x direction of ``Plane(face)`` for a planar face of a solid
+
+    The kernel chooses the frames of the planes of a solid's faces for
+    itself, so they are no guide to the direction a sketch on the face
+    should run. OpenCASCADE's frames come from how the face was made: a
+    cap of an extrusion has the x direction of the sketch, a side the
+    direction of the line of the sketch that made it. Each straight edge
+    of the face's outer loop runs along one of those, so x is the one of
+    them that runs most along the body's own X axis (then Y, then Z),
+    pointing along the axis it runs most along; a face with no straight edge takes the first of
+    those axes that lies along the face, laid flat onto it. The sides of a
+    box differ: OpenCASCADE runs them along Z.
+    """
+    placement = (
+        np.eye(3)
+        if view.body.placement is None
+        else np.array(view.body.placement, dtype=float)[:3, :3]
+    )
+    axes = [Vector(*placement[:, column]).normalized() for column in range(3)]
+
+    def leaning(direction: Vector) -> tuple[float, ...]:
+        return tuple(round(abs(direction.dot(axis)), 9) for axis in axes)
+
+    best: Vector | None = None
+    loops = view.loops()
+    for edge in loops[0] if loops else ():
+        if kernel.curve_type(edge).kind != "line":
+            continue
+        low, high = edge.interval
+        direction = Vector(*edge.point_at(high)) - Vector(*edge.point_at(low))
+        if direction.length <= 1e-9:
+            continue
+        direction = direction.normalized()
+        if best is None or leaning(direction) > leaning(best):
+            best = direction
+    if best is not None:
+        along = max((best.dot(axis) for axis in axes), key=abs)
+        return best if along > 0 else -best
+    for axis in axes:
+        flat = axis - normal * axis.dot(normal)
+        if flat.length > 1e-6:
+            return flat.normalized()
+    raise ValueError("the face has no normal")
+
+
 def _planar_face_normal(value: Any) -> Vector:
     """The outward normal of a planar face"""
     view = kernel.face_view(value)
@@ -5259,7 +5305,9 @@ class _TopologyHooks(TopologyHooks):
         view = kernel.face_view(face.wrapped)
         found = kernel.surface_type(face.wrapped)
         normal = _planar_face_normal(face.wrapped)
-        if found.x_axis is not None:
+        if view.body.kind == "solid":
+            x_dir = _solid_face_x_dir(view, normal)
+        elif found.x_axis is not None:
             x_dir = Vector(*found.x_axis)
         else:
             (u_min, u_max), (v_min, v_max) = view.uv_bounds()
