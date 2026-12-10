@@ -27,6 +27,10 @@
 fields = ["counts", "edge_types"]
 reason = "where the top face meets the plate's face at x=0, z=2 the port has one line 8 long and stock three (1, 6, 1), split at y=-3 and y=3 where the filleted corner edges started; those two stock vertices join only the two collinear pieces, so the port has 2 fewer lines and vertices on the same boundary"
 
+["docs/challenges/ttt/ttt-23-02-02-sm_hanger_algebra.py"]
+fields = ["edge_types", "face_types"]
+reason = "flat-pattern types: unfold lays each bend out exactly, as a PLANE bounded by LINE edges, where OCCT maps the cylinder's parameter space into B-spline faces and edges in the XY plane (12 faces, 32 edges, all straight: stock's samples lie within 1e-14 of their chords); in the thickened part, 8 straight 4.0 mm edges across the thickness are B-splines upstream and lines here. Matched one by one, every face and edge agrees in area or length and position (within 5e-6), and the bounding boxes, areas and volume agree."
+
 ["docs/challenges/ttt/ttt-23-t-24-curved_support.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
 reason = "seam-vertex, shared-vertices: the kernel splits the R15 boss cylinder where it crosses its seam (2 faces and a 21 mm seam line for 1 face; edge length +21) and leaves a 0.086 mm arc at the seam of the R27.5 arc (CIRCLE 19 to 22); the BuildLine profile's edges share no vertices (16 for 8). Volume, area and bounding box agree."
@@ -75,6 +79,10 @@ reason = "the funnel's five rulings where its walls meet are straight: stock kee
 fields = ["counts"]
 reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so a line of 8 edges meeting end to end counts 16 vertices where the fused OCCT compound counts 8"
 
+["docs/how_to/sheet_metal/sheet_metal_examples.py"]
+fields = ["counts", "edge_types", "face_types"]
+reason = "flat-pattern types: in the 12 blank and flat-pattern shapes unfold lays each bend out exactly, as a PLANE bounded by LINE and CIRCLE edges, where OCCT maps the cylinder's parameter space into B-spline faces in z=0 and B-spline edges; matched one by one, every face agrees in area and centre and every edge in length, ends and 201 samples within 2e-7. T-junction: the teardrop hem's return touches the plate along x=22.70, and the kernel's sewing splits the plate's two 60 mm sides at the return's corners (52.70 + 7.30), so teardrop, teardrop_hem and builder_hems have 2 more LINE edges, the same vertices, edge length, areas and bounding boxes."
+
 ["docs/how_to/topology_selection/filter_axisplane.py"]
 fields = ["counts", "edge_types"]
 reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean joins runs of them into longer B-splines (fewer edges) and reads the rest as BEZIER, the kernel keeps every Bézier, has no Bézier type, reads them as BSPLINE and reads the ones within 1e-4 of a circle as CIRCLE; areas agree"
@@ -118,6 +126,14 @@ reason = "curve-type and shared-vertices: the numerals' quadratic Bézier edges 
 ["examples/clock_algebra.py"]
 fields = ["counts", "edge_types"]
 reason = "curve-type: the numerals' quadratic Bézier edges are joined into longer B-splines by OCCT's clean and kept one by one here, read as BSPLINE (no Bézier type) or, within 1e-4 of a circle, as CIRCLE; areas agree"
+
+["examples/din_rail.py"]
+fields = ["edge_types", "face_types"]
+reason = "flat-pattern types: unfold lays the blank's 4 bends out exactly, as PLANE faces bounded by LINE edges, where OCCT maps the cylinders' parameter space into B-spline faces and edges in the XY plane (4 faces of 510.509, 12 edges: 4 of 250 and 8 of 2.042, all on z=0 and on their chords); matched one by one, every face and edge agrees in area or length and position, as do the bounding box and the rail."
+
+["examples/din_rail_algebra.py"]
+fields = ["edge_types", "face_types"]
+reason = "flat-pattern types: unfold lays the blank's 4 bends out exactly, as PLANE faces bounded by LINE edges, where OCCT maps the cylinders' parameter space into B-spline faces and edges in the XY plane (4 faces of 510.509, 12 edges: 4 of 250 and 8 of 2.042, all on z=0 and on their chords); matched one by one, every face and edge agrees in area or length and position, as do the bounding box and the rail."
 
 ["examples/pegboard_j_hook.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
