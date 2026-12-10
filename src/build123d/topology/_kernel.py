@@ -630,6 +630,32 @@ def _unique(values: Iterable[Any]) -> list:
     return found
 
 
+def _free_curves_only(group: Group) -> bool:
+    """Does a compound hold only free edges and wires (and compounds of them)"""
+    return all(
+        _free_curves_only(item) if isinstance(item, Group) else isinstance(item, (Curve, sc.Wire))
+        for item in group.items
+    )
+
+
+def joined_ends(points: list) -> list:
+    """The ends of free curves with those at one place taken once
+
+    Free curves share no vertex values, but curves joined end to end, as a
+    line drawn in a BuildLine or curves added together, share their vertices
+    on OpenCASCADE: each place where curves meet is one vertex.
+    """
+    found: list = []
+    seen: set = set()
+    for point in points:
+        key = tuple(round(c / 1e-7) for c in point.xyz)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(point)
+    return found
+
+
 def _face_wires(face: sc.Face) -> list[Chain]:
     return [Chain(loop) for loop in face.loops()]
 
@@ -654,9 +680,12 @@ def entities(value: Any, kind: str) -> list:
                 if isinstance(item, Group):
                     found.extend(entities(item, kind))
             return found + [value]
-        return _unique(
+        found = _unique(
             sub for item in value.placed_items() for sub in entities(item, kind)
         )
+        if kind == "Vertex" and _free_curves_only(value):
+            found = joined_ends(found)
+        return found
     if kind == "Compound":
         return []
     if isinstance(value, Body):

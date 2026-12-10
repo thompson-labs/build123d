@@ -89,6 +89,7 @@ from build123d.geometry import (
     VectorLike,
     to_align_offset,
 )
+from build123d.topology import _kernel
 from build123d.topology import (
     ShapeHistory,
     Compound,
@@ -785,7 +786,13 @@ class Builder(ABC, Generic[ShapeT]):
                 vertex_list.extend(obj_edge.vertices())
         else:
             return self._selected(Vertex, select)
-        return ShapeList(dict.fromkeys(vertex_list))
+        vertex_list = list(dict.fromkeys(vertex_list))
+        if vertex_list and all(isinstance(v.wrapped, _kernel.Point) for v in vertex_list):
+            # free edges share no vertex values: the ends of joined edges
+            # at one place are one vertex, as when the edges share it
+            kept = {id(p) for p in _kernel.joined_ends([v.wrapped for v in vertex_list])}
+            vertex_list = [v for v in vertex_list if id(v.wrapped) in kept]
+        return ShapeList(vertex_list)
 
     def vertex(self, select: Select = Select.ALL) -> Vertex:
         """Return Vertex
