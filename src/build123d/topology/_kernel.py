@@ -985,8 +985,90 @@ def snapped(value: float) -> float:
 
 
 def surface_type(value: Any) -> Any:
-    """What a face's surface is, recognised by the kernel"""
-    return face_view(value).surface_type(GEOM_TYPE_TOLERANCE)
+    """What a face's surface is, recognised by the kernel
+
+    A spline surface the kernel's recogniser leaves unrecognised is tested
+    against the cylinder through its samples, within the recognition
+    tolerance: the recogniser misses some trimmed rational cylinders (the
+    side of an arc mirrored in a sketch and extruded).
+    """
+    view = face_view(value)
+    found = view.surface_type(GEOM_TYPE_TOLERANCE)
+    if found.kind in ("bspline", "sweep"):
+        cylinder = _fitted_cylinder(view, found.stored)
+        if cylinder is not None:
+            return cylinder
+    return found
+
+
+@dataclass(frozen=True)
+class FittedSurfaceType:
+    """A cylinder found by fitting a face's samples, read like a kernel
+    surface type"""
+
+    kind: str
+    origin: tuple[float, float, float]
+    axis: tuple[float, float, float]
+    radius: float
+    stored: str
+    x_axis: None = None
+    minor_radius: None = None
+    half_angle: None = None
+    apex: None = None
+    source: str = "fitted"
+    exact: bool = False
+    recognition_error: None = None
+
+
+def _fitted_cylinder(view: Any, stored: str) -> FittedSurfaceType | None:
+    """The cylinder a face's surface lies on within the recognition
+    tolerance, if any"""
+    try:
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        grid = [(u, v) for u in np.linspace(u0, u1, 7) for v in np.linspace(v0, v1, 7)]
+        points = np.array([view.point_at(u, v) for u, v in grid], dtype=float)
+        normals = np.array([view.normal_at(u, v) for u, v in grid], dtype=float)
+    except (KernelError, ValueError, TypeError):
+        return None
+    lengths = np.linalg.norm(normals, axis=1)
+    if np.any(lengths < 1e-12):
+        return None
+    normals /= lengths[:, None]
+    # every normal of a cylinder is square to its axis
+    _, spread, frame = np.linalg.svd(normals)
+    if spread[2] > 1e-6 * np.sqrt(len(normals)) or spread[1] < 1e-3:
+        return None
+    axis = frame[2]
+    x_dir, y_dir = frame[0], frame[1]
+    middle = points.mean(axis=0)
+    centred = points - middle
+    flat = np.column_stack([centred @ x_dir, centred @ y_dir])
+    system = np.column_stack([2 * flat, np.ones(len(flat))])
+    rhs = (flat**2).sum(axis=1)
+    (a, b, c), *_ = np.linalg.lstsq(system, rhs, rcond=None)
+    radius_sq = c + a * a + b * b
+    if radius_sq <= 0:
+        return None
+    radius = float(np.sqrt(radius_sq))
+    if radius > 1e6:
+        return None
+    centre = middle + a * x_dir + b * y_dir
+    off_axis = centred - np.outer(centred @ axis, axis)
+    to_axis = (points - centre) - np.outer((points - centre) @ axis, axis)
+    deviation = np.abs(np.linalg.norm(to_axis, axis=1) - radius).max()
+    if deviation > GEOM_TYPE_TOLERANCE or not np.any(off_axis):
+        return None
+    # the normals point straight away from or towards the axis
+    radial = to_axis / np.linalg.norm(to_axis, axis=1)[:, None]
+    if np.abs(np.abs((radial * normals).sum(axis=1)) - 1).max() > 1e-6:
+        return None
+    return FittedSurfaceType(
+        "cylinder",
+        tuple(float(v) for v in centre),
+        tuple(float(v) for v in axis),
+        radius,
+        stored,
+    )
 
 
 def curve_type(value: Any) -> Any:

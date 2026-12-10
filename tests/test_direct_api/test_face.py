@@ -66,10 +66,11 @@ from build123d.objects_sketch import (
     Polygon,
     Rectangle,
     RegularPolygon,
+    SlotOverall,
     Text,
     Triangle,
 )
-from build123d.operations_generic import fillet, offset
+from build123d.operations_generic import fillet, mirror, offset
 from build123d.operations_part import extrude
 from build123d.operations_sketch import make_face
 from build123d.topology import (
@@ -2146,6 +2147,29 @@ class TestShellValidation(unittest.TestCase):
     def test_negate_rejects_an_empty_face(self):
         with self.assertRaisesRegex(ValueError, "Invalid Shape"):
             -Face()
+
+
+class TestFaceCylinderType(unittest.TestCase):
+    """The side of an arc stays a CYLINDER through mirroring and fusing"""
+
+    def test_mirrored_slot_ends(self):
+        with BuildSketch() as plan:
+            Rectangle(10, 10)
+            with Locations((5, 0)):
+                SlotOverall(190, 66, rotation=90)
+            mirror(about=Plane.YZ)
+        part = extrude(plan.sketch, 16)
+        curved = [f for f in part.faces() if f.geom_type != GeomType.PLANE]
+        self.assertEqual(len(curved), 4)
+        for face in curved:
+            self.assertEqual(face.geom_type, GeomType.CYLINDER)
+            self.assertAlmostEqual(face.radius, 33, 5)
+            self.assertAlmostEqual(abs(face.axis_of_rotation.direction.Z), 1, 6)
+
+    def test_spline_extrusion_is_not_a_cylinder(self):
+        edge = Spline((0, 0), (2, 1), (4, 0), (6, 2))
+        face = Face.extrude(edge, (0, 0, 3))
+        self.assertNotEqual(face.geom_type, GeomType.CYLINDER)
 
 
 if __name__ == "__main__":
