@@ -35,6 +35,7 @@ from build123d.build_common import BaseObject, Builder
 from build123d.build_enums import GeomType, Mode, Select, SheetSurface
 from build123d.geometry import Location, Plane
 from build123d.sheet_utils import SheetMetalParameters
+from build123d.topology import _kernel as kernel
 from build123d.topology import (
     Compound,
     Edge,
@@ -367,7 +368,7 @@ class BuildSheet(Builder[Shell]):
             brought = [
                 f.wrapped
                 for f in incoming_faces
-                if not any(f.wrapped.IsSame(c) for c in carried)
+                if not any(kernel.same(f.wrapped, c) for c in carried)
             ]
         else:
             brought = [f.wrapped for f in incoming_faces]

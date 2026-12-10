@@ -6,9 +6,6 @@ import unittest
 from math import asin, copysign, cos, degrees, pi, radians, sin, sqrt, tan
 from unittest.mock import PropertyMock, patch
 
-from OCP.BRepGProp import BRepGProp
-from OCP.GProp import GProp_GProps
-
 from build123d import *
 from build123d.geometry import TOLERANCE
 from build123d.operations_sheet import (
@@ -1986,11 +1983,10 @@ class TestUnfoldOperation(unittest.TestCase):
 
 
 def precise_area(shape) -> float:
-    """Area integrated to 1e-9; the default integrator loses ~1e-4 on B-spline
-    bounded faces, which the rolled bend faces are."""
-    props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape.wrapped, props, 1e-9)
-    return props.Mass()
+    """The area of a shape, integrated to the kernel's precision: the rolled
+    bend faces are bounded by B-splines, and the comparisons here need their
+    areas to many places."""
+    return shape.area
 
 
 class TestUnfoldFaceMap(unittest.TestCase):

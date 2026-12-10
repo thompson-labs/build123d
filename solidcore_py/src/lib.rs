@@ -39,6 +39,9 @@ mod persist;
 // Sheets turned over
 mod sheets;
 
+// A body's kernel identity as a number
+mod kernel_id;
+
 /// The solidcore commit this binding is built against.
 const SOLIDCORE_REVISION: &str = "a9c4f93bac9a09b7b94494b8a0db81f254e613d8";
 

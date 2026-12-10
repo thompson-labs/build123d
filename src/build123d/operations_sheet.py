@@ -35,9 +35,6 @@ from statistics import median
 from typing import Callable, Literal, overload
 
 from scipy.optimize import brentq
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-from OCP.Geom import Geom_CylindricalSurface
-from OCP.gp import gp_Ax3
 
 from build123d.build_common import flatten_sequence, validate_inputs
 from build123d.build_enums import (
@@ -54,6 +51,8 @@ from build123d.build_enums import (
 from build123d.build_sheet import BuildSheet
 from build123d.geometry import Matrix, TOLERANCE, Axis, Location, Plane, Vector
 from build123d.sheet_utils import (
+    _Developable,
+    _rolled_sheet,
     MIN_BEND_RADIUS,
     FaceMap,
     SheetMetalParameters,
@@ -75,12 +74,14 @@ from build123d.topology import (
     Shell,
     Sketch,
     Solid,
-    UVFrame,
     Vertex,
     Wire,
     topo_explore_connected_faces,
 )
 from build123d.topology.shape_core import find_same_topods
+from build123d.topology import _kernel as kernel
+from build123d.topology import _sheets as kernel_sheets
+from build123d.topology._kernel import sc
 from build123d.topology.history import ShapeHistory
 
 
@@ -1345,12 +1346,53 @@ def _bend_beyond(
     return cylinder, cylinder.width * neutral / cylinder.radius
 
 
+class _SheetFrame:
+    """A flat coordinate system laid onto a planar or cylindrical face
+
+    ``mapping`` takes a flat (x, y), as on the blank, to the face's
+    development (a plane laid out by its frame, a cylinder with x the arc
+    length at its own radius): a ``Matrix`` applied to ``Vector(x, y, 0)``
+    and read back as (u, v). Both developments are metric and exact, so a
+    profile drawn flat lands on the development as an affine image of
+    itself.
+
+    Args:
+        face (Face): the face written onto
+        rows (list): the map, as the three rows of a 3x4 matrix
+    """
+
+    def __init__(self, face: Face, rows: list[list[float]]):
+        self.face = face
+        self.rows = rows
+        self.mapping = Matrix(rows)
+
+    def to_uv(self, x: float, y: float) -> Vector:
+        """The development's (u, v) that a flat point lands on"""
+        return self.mapping.multiply(Vector(x, y, 0))
+
+    def lift(self, planar: Face) -> Face:
+        """A planar face on ``Plane.XY`` laid out on the face's development"""
+        return Face(kernel.transformed(planar.wrapped, self.rows + [[0, 0, 0, 1]]))
+
+
+def _developed(face: Face) -> Face:
+    """A planar or cylindrical face laid out flat in its development, on
+    ``Plane.XY`` with its normal along +Z"""
+    return Face(_Developable(face.wrapped).developed())
+
+
 def _onto_surface(face: Face, developed: Face) -> Face:
-    """The face whose outline in ``face``'s parameters is ``developed`` - the
-    inverse of ``Face.uv_face``, so a face can be reshaped in the plane and
-    put back on its surface."""
-    (result,) = UVFrame(face, Matrix()).write_face(developed)
-    return result
+    """The face whose development, as ``_developed`` lays it out, is
+    ``developed`` - so a face can be reshaped in the plane and put back on
+    its surface."""
+    return Face(_Developable(face.wrapped).on_surface(developed.wrapped))
+
+
+def _bend_angle(cylinder: Face) -> float:
+    """The angle in radians a cylindrical bend face wraps through"""
+    developed = _Developable(cylinder.wrapped)
+    box = Face(developed.developed()).bounding_box()
+    return (box.max.X - box.min.X) / developed.cylinder.radius
 
 
 def _bend_miter_cut(
@@ -1361,7 +1403,7 @@ def _bend_miter_cut(
     reach: float,
     allowance: float,
     parameters: SheetMetalParameters,
-) -> tuple[Face, UVFrame, float, float]:
+) -> tuple[Face, _SheetFrame, float, float]:
     """Where a miter's cut continues across the bend, in the bend's flat frame.
 
     A straight line in the flat pattern is not a plane section of the formed
@@ -1393,7 +1435,7 @@ def _remodel_mitered_bends(cuts: list) -> list[tuple[Face, Face]]:
 
 
 def _remodel_bend(
-    cylinder: Face, frame: UVFrame, reach: float, allowance: float
+    cylinder: Face, frame: _SheetFrame, reach: float, allowance: float
 ) -> Face:
     """A bend with one end re-cut along a miter, in its development.
 
@@ -1408,7 +1450,7 @@ def _remodel_bend(
     """
     if abs(reach) < TOLERANCE:
         return cylinder
-    developed = cylinder.uv_face
+    developed = _developed(cylinder)
     corners = [
         frame.to_uv(0.0, 0.0),
         frame.to_uv(0.0, allowance),
@@ -2365,7 +2407,7 @@ def _affine_frame(
     axes: tuple[Vector, Vector],
     scales: tuple[float, float] = (1.0, 1.0),
     origin_at: tuple[float, float] = (0.0, 0.0),
-) -> UVFrame:
+) -> _SheetFrame:
     """The flat frame of a planar or cylindrical face whose flat point (x, y)
     lies at ``origin + axes[0] * (x - origin_at[0]) + axes[1] * (y - origin_at[1])``,
     as far as the face is flat.
@@ -2378,31 +2420,28 @@ def _affine_frame(
     sits on the blank, for a face that starts some way from the flat origin,
     such as the flange past a bend.
     """
-    u0, v0 = face.param_at_point(origin, normalize=False)
-    d_u = face.derivative_at(u0, v0, 1, 0, normalize=False)
-    d_v = face.derivative_at(u0, v0, 0, 1, normalize=False)
-    d_u, d_v = d_u / d_u.dot(d_u), d_v / d_v.dot(d_v)
+    development = _Developable(face.wrapped)
+    u0, v0 = development.uv(origin)
+    d_u, d_v = development.derivatives(origin)
     rates = [
         (axis.dot(d_u) * scale, axis.dot(d_v) * scale)
         for axis, scale in zip(axes, scales)
     ]
     u0 -= rates[0][0] * origin_at[0] + rates[1][0] * origin_at[1]
     v0 -= rates[0][1] * origin_at[0] + rates[1][1] * origin_at[1]
-    return UVFrame(
+    return _SheetFrame(
         face,
-        Matrix(
-            [
-                [rates[0][0], rates[1][0], 0.0, u0],
-                [rates[0][1], rates[1][1], 0.0, v0],
-                [0.0, 0.0, 1.0, 0.0],
-            ]
-        ),
+        [
+            [rates[0][0], rates[1][0], 0.0, u0],
+            [rates[0][1], rates[1][1], 0.0, v0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
     )
 
 
 def _corner_frames(
     shell: Shell, base: Face, corner: Vector, parameters: SheetMetalParameters
-) -> tuple[list[UVFrame], list[UVFrame], list[Vector], bool]:
+) -> tuple[list[_SheetFrame], list[_SheetFrame], list[Vector], bool]:
     """Flat frames for the faces meeting at one corner of a planar face.
 
     All share one flat coordinate system, that of the blank, with its origin
@@ -2488,7 +2527,7 @@ def _flange_frame(
     outward: Vector,
     flat_axes: tuple[Vector, Vector],
     rolling: float,
-) -> UVFrame | None:
+) -> _SheetFrame | None:
     """The flat frame of the flange past a bend, in the corner's coordinates.
 
     On the blank the flange starts one bend width - the neutral radius times
@@ -2516,8 +2555,7 @@ def _flange_frame(
     if far is None:
         return None
     far_edge, flat = far
-    u_min, u_max, _, _ = cylinder._uv_bounds()
-    width = rolling * (u_max - u_min)
+    width = rolling * _bend_angle(cylinder)
     start = far_edge.position_at(0)
     offset = corner - start
     origin = start + along * offset.dot(along)
@@ -2553,13 +2591,13 @@ def _corner_is_concave(base: Face, corner: Vector, axis_dir: list) -> bool:
 # --------------------------------------------------------------------------
 
 
-def _trim_face(frame: UVFrame, profile: Face) -> Face | None:
+def _trim_face(frame: _SheetFrame, profile: Face) -> Face | None:
     """A flat profile cut out of the frame's face, or None where it misses.
 
     Raises:
         ValueError: the cut separates part of the face from the rest
     """
-    developed = frame.face.uv_face
+    developed = _developed(frame.face)
     pieces = list(_faces_of(developed.cut(frame.lift(profile))))
     if len(pieces) > 1:
         raise ValueError("the cut separates part of the face from the rest")
@@ -2568,7 +2606,7 @@ def _trim_face(frame: UVFrame, profile: Face) -> Face | None:
     return _onto_surface(frame.face, pieces[0])
 
 
-def _trim_faces(frames: list[UVFrame], profile: Face) -> dict[Face, Face]:
+def _trim_faces(frames: list[_SheetFrame], profile: Face) -> dict[Face, Face]:
     """Cut a profile into every face it crosses, as ``{face: trimmed face}``."""
     trimmed = {}
     for frame in frames:
@@ -2634,8 +2672,8 @@ class _Corner:
 
     base: Face
     point: Vector
-    frames: list[UVFrame]  # the base's frame, then the two bends'
-    flanges: list[UVFrame]  # the flats past the bends, where there are any
+    frames: list[_SheetFrame]  # the base's frame, then the two bends'
+    flanges: list[_SheetFrame]  # the flats past the bends, where there are any
     axes: list[Vector]  # the 3D directions into the two bends, across their folds
     wrapped: bool  # the sheet wraps around the corner rather than stopping
 
@@ -3334,33 +3372,36 @@ def _wrap_strip(
 ) -> Face:
     """Roll a flat strip of the blank onto the bend's cylinder, exactly.
 
-    A face on a surface is its outline in the surface's parameters, and a
-    planar strip's parameters are flat distances. Rolling it is the affine
-    change from those to the cylinder's: distance past the near line becomes
-    angle about the axis, at ``angle / allowance`` per unit of blank, and
-    distance along the line becomes distance along the axis. So the strip is
-    moved into the frame of the roll and written onto the cylinder through a
-    frame with that map - the reverse of what ``unfold`` does to a bend.
-    Holes, notches, tapers and corner rounds come with it.
+    Rolling is the map from the strip's flat distances to the cylinder's:
+    distance past the near line becomes angle about the axis, at
+    ``angle / allowance`` per unit of blank, and distance along the line
+    becomes distance along the axis - the reverse of what ``unfold`` does to
+    a bend. Each edge of the strip's outline is written onto the cylinder:
+    an edge along the line becomes a line of the cylinder, one across it an
+    arc about the axis, and any other edge the curve through its rolled
+    points. The cylinder is trimmed by what they bound, so holes, notches,
+    tapers and corner rounds come with it.
     """
     sign = 1.0 if angle > 0 else -1.0
     along = (across.cross(normal) * sign).normalized()  # the cylinder's axis
     spoke = (-normal * sign).normalized()  # from the axis to the near line
     axis_point = near + normal * (surface_radius * sign)
-    surface = Geom_CylindricalSurface(
-        gp_Ax3(axis_point.to_pnt(), along.to_dir(), spoke.to_dir()), surface_radius
-    )
-    cylinder = Face(BRepBuilderAPI_MakeFace(surface, TOLERANCE).Face())
     # the strip in the frame of the roll: x past the near line, y along it
     frame = Plane(origin=near, x_dir=across, z_dir=across.cross(along))
     flat = frame.to_local_coords(strip)
     # distance past the near line becomes angle about the axis
     turn = radians(abs(angle)) / allowance
-    to_angle = Matrix(
-        [[turn, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+    return Face(
+        _rolled_sheet(
+            flat.wrapped,
+            lambda x, y: (turn * x, y),
+            axis_point,
+            along,
+            spoke,
+            along.cross(spoke),
+            surface_radius,
+        )
     )
-    (rolled,) = UVFrame(cylinder, to_angle).write_face(flat)
-    return rolled
 
 
 def _fold_setback(

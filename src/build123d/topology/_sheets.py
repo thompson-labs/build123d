@@ -524,11 +524,16 @@ def extruded(value: Any, direction: Any) -> Body:
 def revolved(value: Any, angle: float, axis: Any) -> Body:
     """An edge or wire value revolved ``angle`` radians about an Axis: a sheet"""
     curves = curves_of(value)
+    # the kernel turns by a positive angle; a negative one is the same turn
+    # about the axis the other way round
+    direction = np.asarray(tuple(axis.direction), dtype=float)
+    if angle < 0:
+        angle, direction = -angle, -direction
     try:
         sheet = sc.revolve(
             curves,
             tuple(axis.position),
-            tuple(axis.direction),
+            tuple(direction),
             angle,
             cap=False,
         )
@@ -539,7 +544,7 @@ def revolved(value: Any, angle: float, axis: Any) -> Body:
     # the normal is the direction of turning crossed with the profile's, as
     # it is upstream, whichever way the kernel made it
     origin = np.asarray(tuple(axis.position), dtype=float)
-    turn_axis = np.asarray(tuple(axis.direction), dtype=float)
+    turn_axis = direction
     for curve in curves:
         start, end = curve.interval
         middle = (start + end) / 2

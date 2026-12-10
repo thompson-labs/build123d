@@ -3130,8 +3130,6 @@ class Shell(Mixin2D[Any]):
             raise TypeError("sheet_parameters must be a SheetMetalParameters")
         if not self:
             raise ValueError("unfold requires a non-empty Shell")
-        raise gap("unfold", "unfolding a sheet metal shell")
-        # pylint: disable=unreachable
         flat, developments = _unfold_shell(self.wrapped, sheet_parameters)
         face_map: FaceMap[UnfoldedFace] = FaceMap()
         for flat_face, development in developments:
