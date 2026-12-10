@@ -137,8 +137,18 @@ def _is_smooth(edge: Any) -> bool:
         point = edge.point_at(start + (end - start) * fraction)
         normals = []
         for face in faces:
-            _, (u, v), _ = face.closest_point(point)
-            normals.append(face.normal_at(u, v))
+            try:
+                _, (u, v), _ = face.closest_point(point)
+                normals.append(face.normal_at(u, v))
+            except KernelError:
+                # the kernel's search for the nearest point of a face can
+                # fail on the face's own boundary; the normal there is
+                # found another way, and where it is not the edge is taken
+                # as a crease
+                normal = face.normal_at_point(point)
+                if normal is None:
+                    return False
+                normals.append(normal)
         cosine = sum(a * b for a, b in zip(*normals))
         if cosine < math.cos(math.radians(0.5)):
             return False

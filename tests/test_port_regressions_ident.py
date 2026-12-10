@@ -16,6 +16,8 @@ import math
 import pytest
 
 from build123d import *
+from build123d.topology import _kernel as kernel
+from build123d.topology.three_d import _is_smooth
 
 
 def _top_front(part):
@@ -288,3 +290,42 @@ class TestHash:
         assert all(hash(e) == h for e, h in hashes.items())
         assert sum(e in hashes for e in rounded.edges()) == 7
         assert all(hash(e) == h for e, h in hashes.items())
+
+
+class TestFilletNearTangent:
+    def test_probe_falls_back_to_the_normal(self):
+        """The test for faces meeting tangentially at an edge asks the kernel
+        for the nearest point of each face; where that search fails on the
+        face's boundary, the normal there is taken another way rather than
+        the fillet failing."""
+
+        class Face:
+            def __init__(self, normal, fails):
+                self.normal, self.fails = normal, fails
+
+            def closest_point(self, point):
+                if self.fails:
+                    raise kernel.KernelError("nearest point not found")
+                return point, (0.0, 0.0), 0.0
+
+            def normal_at(self, u, v):
+                return self.normal
+
+            def normal_at_point(self, point):
+                return self.normal
+
+        class Edge:
+            interval = (0.0, 1.0)
+
+            def __init__(self, *faces):
+                self._faces = faces
+
+            def faces(self):
+                return self._faces
+
+            def point_at(self, t):
+                return (t, 0.0, 0.0)
+
+        flat, steep = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
+        assert _is_smooth(Edge(Face(flat, False), Face(flat, True)))
+        assert not _is_smooth(Edge(Face(flat, False), Face(steep, True)))
