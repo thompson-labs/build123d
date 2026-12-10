@@ -2542,8 +2542,10 @@ class Face(Mixin2D[Any]):
         Returns:
             UVFrame: the frame
         """
-        del location, tolerance
-        raise gap("uv-write", "writing shapes into a face's parameter space")
+        # pylint: disable-next=import-outside-toplevel
+        from .uv_write import UVFrame as Frame
+
+        return Frame.at(self, location, tolerance)
 
     @overload
     def wrap(
