@@ -123,6 +123,19 @@ reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean jo
 fields = ["counts", "edge_types", "face_types", "edge_length"]
 reason = "seam-vertex: the counterbore of two holes cuts a sliver of a cylinder (area 3.5) that crosses its surface's seam at angle 0, at (-17.5, -8) and (-17.5, 8); the kernel splits a face at its seam, so each is two faces with a 0.8775 long seam line between them and the circles and splines across the seam split; that is 2 faces, 10 edges, 8 vertices and 1.755 of edge length more, volume and area unchanged"
 
+[["docs/reference/objects_2d.py"]]
+fields = ["counts", "edge_types"]
+reason = "curve-type, shared-vertices: the text outlines (align, t1, t2) are quadratic Bezier edges that stock reads as BEZIER and the kernel, with no Bezier kind, as BSPLINE, or as CIRCLE for the few within 1e-4 of a circle (align CIRCLE 33 to 57, t1 1, t2 2, and tech_drawing's 2 BEZIER as BSPLINE; edge counts agree); in d_line the dimension arrows' tips touch the circular hole at (-45, 0) and (45, 0), where stock's fuse makes the outer face and the arrow faces share a vertex and the port's faces keep their own (64 vertices for 62; faces, edges and areas agree)"
+
+[["docs/reference/objects_2d.py"]]
+kind = "stock-defect"
+fields = ["area", "edge_length", "counts", "edge_types", "face_types"]
+reason = "stock measures an ellipse's perimeter and a text's area at its default integration tolerance, and its fuse of the arrow's head and shaft leaves two overlapping faces"
+evidence = "example_2: perimeter of the ellipse a=1.5, b=1 by Gauss's AGM series in 60-digit decimal arithmetic, 7.932719794645295 (scipy ellipe agrees); stock 7.934849386, stock tight 7.932719794645294, port 7.932719794593453. example_11: area of Text('text', 1) by Green's theorem on the glyphs' quadratic Bezier contours read from the Arial font with fontTools (t -1681579, e -3845142 + 861156, x -2088867, t -1681579 font units squared, scaled by (1/units per em)^2), 0.3661462651614791; stock 0.3661889620534, stock tight 0.36614626516147913, port 0.36614626516147897. arrow: head and shaft overlap, so their union is one face; its outline, found by bisection on exact inside tests of the curved head (two arcs and a chord) and the annular-sector shaft (radii 99.5 and 100.5, from 0.05 rad to 10 degrees) with analytic arc and line lengths, is 27.1871358247 of head outline outside the shaft plus 17.9959864361 of shaft outline outside the head, 45.1831222608 in 7 edges (4 arcs, 3 lines); stock keeps 2 faces, 10 edges and 2 wires whose length 54.0937 adds 8.9106 of internal edges (arcs 4.13137 and 3.77923, line 1.0) that its general fuse could not remove; port 1 face, 7 edges, 45.18312226076824. Areas and boxes agree."
+expected."global:example_2" = { edge_length = 7.932719794645295 }
+expected."global:example_11" = { area = 0.3661462651614791 }
+expected."global:arrow" = { edge_length = 45.1831222608 }
+
 ["docs/tutorials/dimensioned_drawing.py"]
 fields = ["counts"]
 reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 14-edge outline counts 28 vertices where the fused OCCT compound counts 14"
@@ -214,6 +227,43 @@ reason = "OCCT's default surface integration (no tolerance) measures the ring 49
 ["examples/pegboard_j_hook.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
 reason = "seam-vertex, shared-vertices: the two splits leave each tube face running across its seam, where the kernel splits it (9 more faces: CYLINDER 11 to 17, TORUS 6 to 9) with seam edges 6, 6, 6.775, 8, 10 and 18.075 long and seam arcs 1.167, 7.629 and 41.968 long (edge length +105.61), and splits 11 circles and 2 splines at their seam vertices; the path's BuildLine edges share no vertices (14 for 8). Volume, area and bounding box agree."
+
+[["examples/playing_cards.py"]]
+fields = ["edge_types", "face_types"]
+reason = "bezier-type, surface-kind: the kernel keeps no Bezier kind, so the suits' and cutouts' Bezier edges read BSPLINE (cards, hand, box, lid), and the 25 walls of the suit cutouts, extrusions of those Beziers, read BSPLINE where stock has EXTRUSION surfaces. In the drawing (visible, hidden) every edge matches stock's, drawn from the exact centre, in its ends and length to 1e-4, but projected Beziers and arcs are read differently (BEZIER as BSPLINE, three projected arcs as BSPLINE or CIRCLE) and stock draws one hidden elliptical arc at (-22.32, 2.59)-(-22.30, 3.90) as two ellipse pieces (0.7032 + 0.6206) where the port has one spline of 1.3238; counts agree"
+
+[["examples/playing_cards.py"]]
+kind = "stock-defect"
+fields = ["volume", "center_of_mass", "bbox", "edge_length"]
+reason = "stock measures the lid and the suit shapes at its default integration tolerance, takes the centre of the hand (a compound of faces) from volume properties, and draws the box from its own inexact centre, which also misses where a shared corner edge passes out of sight"
+evidence = "True values from the script's own curves without either kernel: Green's theorem on the suits' cubic Beziers (exact extents for the scaling) and on the rank glyphs' quadratic contours from the font, plus the card outline and the box's rectangles and arcs. Lid volume 16234.928913552 (stock 16237.3131, tight 16254.83, port 16234.928913551628), lid centre (-0.04310431426346, 0.14483490725152, 6.4240043805165) and 8.35 higher when shown; box centre (-0.016840010468248, 0.056584158592008, 8.06230767149108) (stock (-0.016095, 0.057969, 8.062685)); ten_spades centre (31.75, 44.48027123) by its half-turn symmetry and areas (stock (31.749893, 44.482639), tight (31.7500001, 44.4802713)); the hand's centre is the area-weighted centre of its five rotated and lowered cards, (30.75904829246582, 43.11699659951143, -2.0035460395684255), (-20, 40, 0) away when shown, where stock takes the volume centre of a compound of faces (-63.43, 110.51, -14.36). The drawing is made looking from (70, -50, 120) at the box's centre: stock's inexact centre tilts the view (box corners off by up to 1.6e-3). Given the exact centre, stock's drawing agrees with the port's edge by edge to 1e-4 except where the box's top outer edge at z=8.35 meets the lid's bottom edge around the rounded corner at (31.52, 44.22): past the corner cylinder's silhouette (54.438 degrees round it), a ray from the edge toward the eye enters the lid wall at once (it runs inward of the corner arc, radius 4.2333, and upward into the wall between radius 2.4833 and 4.2333 and z 8.35 to 14.7), so that part is hidden; its projected lengths, integrated analytically, are 3.4122454480 visible and 2.1540438314 hidden, as the port draws them (3.41224689, 2.15404239), where stock draws all 5.5663 visible. Expected totals are stock's exact-centre totals with that arc corrected: visible 996.2500689 - 5.5662893 + 3.4122454 = 994.0960250, hidden 2329.3480083 + 2.1540438 = 2331.5020521 (port 994.0963078, 2331.5019607)."
+expected."global:lid_builder" = { volume = 16234.928913552, center_of_mass = [-0.04310431426346, 0.14483490725152, 6.4240043805165] }
+expected."show[2]:lid_builder" = { volume = 16234.928913552, center_of_mass = [-0.04310431426346, 0.14483490725152, 14.7740043805165] }
+expected."global:box" = { center_of_mass = [-0.016840010468248, 0.056584158592008, 8.06230767149108] }
+expected."global:hand" = { center_of_mass = [30.75904829246582, 43.11699659951143, -2.0035460395684255] }
+expected."show[0]:0" = { center_of_mass = [10.75904829246582, 83.11699659951143, -2.0035460395684255] }
+expected."global:ten_spades" = { center_of_mass = [31.75, 44.48027123, 0.0] }
+expected."global:visible" = { edge_length = 994.096025 }
+expected."global:hidden" = { edge_length = 2331.5020521 }
+
+[["examples/playing_cards_algebra.py"]]
+fields = ["edge_types", "face_types"]
+reason = "bezier-type, surface-kind: the kernel keeps no Bezier kind, so the suits' and cutouts' Bezier edges read BSPLINE (cards, hand, box, lid), and the 25 walls of the suit cutouts, extrusions of those Beziers, read BSPLINE where stock has EXTRUSION surfaces. In the drawing (visible, hidden) every edge matches stock's, drawn from the exact centre, in its ends and length to 1e-4, but projected Beziers and arcs are read differently (BEZIER as BSPLINE, three projected arcs as BSPLINE or CIRCLE) and stock draws one hidden elliptical arc at (-22.32, 2.59)-(-22.30, 3.90) as two ellipse pieces (0.7032 + 0.6206) where the port has one spline of 1.3238; counts agree"
+
+[["examples/playing_cards_algebra.py"]]
+kind = "stock-defect"
+fields = ["volume", "center_of_mass", "bbox", "edge_length"]
+reason = "stock measures the lid and the suit shapes at its default integration tolerance, takes the centre of the hand (a compound of faces) from volume properties, and draws the box from its own inexact centre, which also misses where a shared corner edge passes out of sight"
+evidence = "True values from the script's own curves without either kernel: Green's theorem on the suits' cubic Beziers (exact extents for the scaling) and on the rank glyphs' quadratic contours from the font, plus the card outline and the box's rectangles and arcs. Lid volume 16234.928913552 (stock 16237.3131, tight 16254.83, port 16234.928913551628), lid centre (-0.04310431426346, 0.14483490725152, 6.4240043805165) and 8.35 higher when shown; box centre (-0.016840010468248, 0.056584158592008, 8.06230767149108) (stock (-0.016095, 0.057969, 8.062685)); ten_spades centre (31.75, 44.48027123) by its half-turn symmetry and areas (stock (31.749893, 44.482639), tight (31.7500001, 44.4802713)); the hand's centre is the area-weighted centre of its five rotated and lowered cards, (30.75904829246582, 43.11699659951143, -2.0035460395684255), (-20, 40, 0) away when shown, where stock takes the volume centre of a compound of faces (-63.43, 110.51, -14.36). The four cutouts' centre (0.5871576599533265, -1.9729098275772694) (stock (0.588679, -1.970769)). The drawing is made looking from (70, -50, 120) at the box's centre: stock's inexact centre tilts the view (box corners off by up to 1.6e-3). Given the exact centre, stock's drawing agrees with the port's edge by edge to 1e-4 except where the box's top outer edge at z=8.35 meets the lid's bottom edge around the rounded corner at (31.52, 44.22): past the corner cylinder's silhouette (54.438 degrees round it), a ray from the edge toward the eye enters the lid wall at once (it runs inward of the corner arc, radius 4.2333, and upward into the wall between radius 2.4833 and 4.2333 and z 8.35 to 14.7), so that part is hidden; its projected lengths, integrated analytically, are 3.4122454480 visible and 2.1540438314 hidden, as the port draws them (3.41224689, 2.15404239), where stock draws all 5.5663 visible. Expected totals are stock's exact-centre totals with that arc corrected: visible 996.2500689 - 5.5662893 + 3.4122454 = 994.0960250, hidden 2329.3480083 + 2.1540438 = 2331.5020521 (port 994.0963078, 2331.5019607)."
+expected."global:lid_part" = { volume = 16234.928913552, center_of_mass = [-0.04310431426346, 0.14483490725152, 6.4240043805165] }
+expected."show[2]:lid" = { volume = 16234.928913552, center_of_mass = [-0.04310431426346, 0.14483490725152, 14.7740043805165] }
+expected."global:box" = { center_of_mass = [-0.016840010468248, 0.056584158592008, 8.06230767149108] }
+expected."global:hand" = { center_of_mass = [30.75904829246582, 43.11699659951143, -2.0035460395684255] }
+expected."show[0]:0" = { center_of_mass = [10.75904829246582, 83.11699659951143, -2.0035460395684255] }
+expected."global:ten_spades" = { center_of_mass = [31.75, 44.48027123, 0.0] }
+expected."global:visible" = { edge_length = 994.096025 }
+expected."global:hidden" = { edge_length = 2331.5020521 }
+expected."global:cutouts" = { center_of_mass = [0.5871576599533265, -1.9729098275772694, 0.0] }
 
 ["examples/python_logo.py"]
 fields = ["edge_types"]

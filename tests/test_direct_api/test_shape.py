@@ -650,6 +650,60 @@ class TestShape(unittest.TestCase):
         self.assertEqual(output.visible, visible)
         self.assertEqual(output.hidden, hidden)
 
+    def test_view_of_unfused_parts_sharing_an_edge(self):
+        """A lid sitting on a base: the corner edge they share passes out of
+        sight at the silhouette of the rounded corner, hidden beyond it by the
+        lid's wall (in exact arithmetic the projected pieces are
+        3.2406143232 and 2.0455154393 long)"""
+        # pylint: disable=import-outside-toplevel
+        from build123d import Rectangle, fillet, offset
+
+        plan = fillet(Rectangle(30, 40).vertices(), radius=4)
+        base = extrude(plan, amount=6)
+        ring = plan - offset(plan, amount=-1.75)
+        lid = Location((0, 0, 6)) * (
+            extrude(ring, amount=6) + Location((0, 0, 6)) * extrude(plan, amount=2)
+        )
+        visible, hidden = Compound([base, lid]).drawing_view(
+            (70, -50, 120), look_at=(0, 0, 6)
+        )
+        near = [e for e in visible if abs(e.length - 3.2406143232) < 1e-3]
+        beyond = [e for e in hidden if abs(e.length - 2.0455154393) < 1e-3]
+        joined = [
+            (v, h)
+            for v in near
+            for h in beyond
+            if min((v @ a - h @ b).length for a in (0, 1) for b in (0, 1)) < 1e-9
+        ]
+        # the shared edge, and the base's bottom edge seen the same way
+        self.assertEqual(len(joined), 2)
+        for v, h in joined:
+            # one line, split once: the pieces neither overlap nor leave a gap
+            self.assertAlmostEqual(v.length + h.length, 5.2861297625, 6)
+
+    def test_view_line_pieces(self):
+        """A piece the kernel could not settle, or one drawn by another line,
+        is hidden where the pieces either side of it are"""
+        # pylint: disable=import-outside-toplevel
+        from build123d.topology._hidden_lines import _line_pieces, _Piece
+
+        def piece(visibility, covered=False):
+            return _Piece(visibility, covered, [visibility], ("analytic", 0.0))
+
+        runs = _line_pieces(
+            [piece("hidden"), piece("uncertain"), piece("hidden", True), piece("hidden")]
+        )
+        self.assertEqual([(r.visibility, r.covered) for r in runs], [("hidden", False)])
+        self.assertEqual(len(runs[0].segments), 4)
+
+        runs = _line_pieces([piece("uncertain"), piece("hidden")])
+        self.assertEqual([r.visibility for r in runs], ["hidden"])
+
+        runs = _line_pieces([piece("visible"), piece("uncertain"), piece("hidden")])
+        self.assertEqual(
+            [r.visibility for r in runs], ["visible", "uncertain", "hidden"]
+        )
+
     def test_project_to_viewport_is_deprecated(self):
         box = Solid.make_box(10, 10, 10)
         for shape in (box, box.shell(), box.edges()[0], Compound([box])):

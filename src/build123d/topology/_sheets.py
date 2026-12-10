@@ -1181,8 +1181,34 @@ def _circle_of(curve: sc.Curve) -> tuple[np.ndarray, np.ndarray, float] | None:
     return np.asarray(found.origin), np.asarray(found.axis), float(found.radius)
 
 
+def _on_circle(
+    curve: sc.Curve, circle: tuple[np.ndarray, np.ndarray, float]
+) -> bool:
+    """Is ``curve`` a piece of ``circle`` too short to be read as one: an arc
+    stored as a spline whose bend the type recognition can't see"""
+    if curve.curve_type(kernel.GEOM_TYPE_TOLERANCE).source == "label":
+        return False  # stored as what it reads as
+    centre, axis, radius = circle
+    start, end = curve.interval
+    for parameter in (start, (start + end) / 2, end):
+        offset = np.asarray(curve.point_at(parameter), dtype=float) - centre
+        if abs(float(offset @ axis)) > 1e-9:
+            return False
+        if abs(float(np.linalg.norm(offset)) - radius) > 1e-9:
+            return False
+    # an arc runs square to its radius, as a chord does not
+    tangent = np.asarray(curve.derivative_at(start), dtype=float)
+    offset = np.asarray(curve.start_point, dtype=float) - centre
+    size = float(np.linalg.norm(tangent))
+    return size > 0 and abs(float(tangent @ offset)) <= 1e-9 * size * radius
+
+
 def _same_circle(one: sc.Curve, other: sc.Curve) -> bool:
     a, b = _circle_of(one), _circle_of(other)
+    if a is None and b is not None:
+        return _on_circle(one, b)
+    if b is None and a is not None:
+        return _on_circle(other, a)
     return (
         a is not None
         and b is not None
@@ -1190,6 +1216,11 @@ def _same_circle(one: sc.Curve, other: sc.Curve) -> bool:
         and abs(a[2] - b[2]) < 1e-6
         and abs(abs(float(a[1] @ b[1])) - 1) < 1e-9
     )
+
+
+def _chord(curve: sc.Curve) -> float:
+    """The distance between the ends of a curve"""
+    return float(np.linalg.norm(np.subtract(curve.end_point, curve.start_point)))
 
 
 def _same_line(one: sc.Curve, other: sc.Curve) -> bool:
@@ -1208,18 +1239,34 @@ def _same_line(one: sc.Curve, other: sc.Curve) -> bool:
     )
 
 
-def _joined_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
+def _joined_pair(
+    one: sc.Curve, other: sc.Curve, splines: bool = False
+) -> sc.Curve | None:
     """Two curves that meet end to start made one, when they are pieces of
-    one line or one circle; None otherwise"""
+    one line or one circle, or (with ``splines``) two splines that carry on
+    smoothly; None otherwise"""
     if np.linalg.norm(np.subtract(one.end_point, other.start_point)) > 1e-7:
         return None
+    if splines:
+        # pylint: disable=import-outside-toplevel
+        from .one_d import _smooth_join
+
+        joined = _smooth_join(one, other)
+        if joined is not None and kernel.curve_type(joined).kind != "line":
+            return joined
     if _same_line(one, other):
         return sc.Curve.line(one.start_point, other.end_point)
     if _same_circle(one, other):
         # two arcs making up the whole circle stay as they are
         if np.linalg.norm(np.subtract(other.end_point, one.start_point)) <= 1e-7:
             return None
-        return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
+        # through a point well inside the joined arc: the shared end may lie
+        # close to either outer end
+        longer = one if _chord(one) >= _chord(other) else other
+        low, high = longer.interval
+        return sc.Curve.arc_through(
+            one.start_point, longer.point_at((low + high) / 2), other.end_point
+        )
     return None
 
 
@@ -1267,20 +1314,24 @@ def straight_chamfer(
     return sc.Wire(lines, sequence=True)
 
 
-def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
+def tidied_loop(
+    wire: sc.Wire, tolerance: float = 1e-7, splines: bool = False
+) -> sc.Wire:
     """A loop without the zero-length curves a round can leave where it takes
     a whole curve, and with the pieces of one line or one circle that meet
-    made one"""
+    made one; with ``splines``, also each two splines that carry on smoothly
+    (tangents within 1e-12 rad), as OCCT's UnifySameDomain concatenates
+    B-splines"""
     curves = [c for c in wire.curves if c.length() > tolerance]
     merged: list[sc.Curve] = []
     for curve in curves:
-        both = _joined_pair(merged[-1], curve) if merged else None
+        both = _joined_pair(merged[-1], curve, splines) if merged else None
         if both is not None:
             merged[-1] = both
         else:
             merged.append(curve)
     if len(merged) > 1 and wire.is_closed:
-        both = _joined_pair(merged[-1], merged[0])
+        both = _joined_pair(merged[-1], merged[0], splines)
         if both is not None:
             merged[0] = both
             merged.pop()
@@ -1291,7 +1342,8 @@ def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
 
 def tidied_sheet(sheet: Body) -> Body:
     """A planar sheet of one face with the pieces of one line or one circle
-    in its loops made one; any other sheet as it is"""
+    in its loops made one, and the splines that carry on smoothly joined, as
+    a clean does there; any other sheet as it is"""
     if sheet.kind != "sheet" or len(sheet.faces()) != 1:
         return sheet
     view = sheet.faces()[0]
@@ -1303,7 +1355,7 @@ def tidied_sheet(sheet: Body) -> Body:
         # a loop whose edges meet only within the body's own tolerance, as
         # where a boolean joined fitted curves, is left as it is
         return sheet
-    tidied = [tidied_loop(wire) for wire in loops]
+    tidied = [tidied_loop(wire, splines=True) for wire in loops]
     if all(a is b for a, b in zip(tidied, loops)):
         return sheet
     try:

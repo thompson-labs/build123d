@@ -163,14 +163,22 @@ def _line_pieces(pieces: list) -> list[_Piece]:
 
     A piece of a hidden line that falls on another, visible, line in the
     view can't be told apart from it by the drawing; it is the line's own
-    continuation, hidden like the rest of it, as OpenCASCADE draws it.
+    continuation, hidden like the rest of it, as OpenCASCADE draws it. So is
+    a piece whose visibility the kernel could not settle ("uncertain"), as
+    where a hidden line passes behind the edge two hiding faces share.
     """
+
+    def unsettled(piece: Any) -> bool:
+        return bool(piece.covered) or piece.visibility == "uncertain"
+
     runs: list[_Piece] = []
     for index, piece in enumerate(pieces):
         visibility, covered = piece.visibility, piece.covered
-        if covered:
-            before = next((p for p in reversed(pieces[:index]) if not p.covered), None)
-            after = next((p for p in pieces[index + 1 :] if not p.covered), None)
+        if unsettled(piece):
+            before = next(
+                (p for p in reversed(pieces[:index]) if not unsettled(p)), None
+            )
+            after = next((p for p in pieces[index + 1 :] if not unsettled(p)), None)
             sides = [p for p in (before, after) if p is not None]
             if sides and all(p.visibility == "hidden" for p in sides):
                 visibility, covered = "hidden", False
@@ -189,6 +197,31 @@ def _line_pieces(pieces: list) -> list[_Piece]:
             _Piece(visibility, covered, list(piece.segments), tuple(piece.accuracy))
         )
     return runs
+
+
+def _beyond_visible(edge: Any, visible: list, tolerance: float) -> Any:
+    """``edge``, a hidden line, without a stretch at either end that one of
+    the ``visible`` lines draws"""
+    box = edge.bounding_box(optimal=False)
+    for line in visible:
+        if not box.intersects(line.bounding_box(optimal=False), tolerance):
+            continue
+        for at_end in (0.0, 1.0):
+            if line.distance_to(edge @ at_end) > tolerance:
+                continue
+            for point in (line @ 0, line @ 1):
+                if edge.distance_to(point) > tolerance:
+                    continue
+                cut = edge.param_at_point(point)
+                if not 1e-9 < cut < 1.0 - 1e-9:
+                    continue
+                # the stretch between is the visible line's, not a gap
+                if line.distance_to(edge @ ((cut + at_end) / 2)) > tolerance:
+                    continue
+                edge = edge.trim(cut, 1.0) if at_end == 0.0 else edge.trim(0.0, cut)
+                box = edge.bounding_box(optimal=False)
+                break
+    return edge
 
 
 def _edges_of(value: Any) -> list:
@@ -440,10 +473,19 @@ def drawing_view(
     lines = view_lines(shape, eye - centre, up, centre, focus)
 
     tolerance = one_d.TOLERANCE
-    visible = [e.to_analytic() for e in lines.visible + lines.covered_visible]
+    settled_visible = [e.to_analytic() for e in lines.visible]
+    covered_visible = [e.to_analytic() for e in lines.covered_visible]
+    visible = settled_visible + covered_visible
+    # Where two unfused bodies share an edge, each body's copy carries its own
+    # estimate of where the edge passes out of sight: a hidden piece of one
+    # copy stops where a visible piece of the other ends. (A hidden line that
+    # merely falls in part on another visible line is drawn whole.)
     hidden = [
-        e.to_analytic()
-        for e in lines.hidden + lines.hidden_smooth + lines.covered_hidden
+        _beyond_visible(e.to_analytic(), covered_visible, tolerance)
+        for e in lines.hidden + lines.hidden_smooth
+    ] + [
+        _beyond_visible(e.to_analytic(), visible, tolerance)
+        for e in lines.covered_hidden
     ]
     # The same line can be drawn more than once: in the pieces of an edge, as
     # the join of unfused parts, or hidden under a visible line. Keep each

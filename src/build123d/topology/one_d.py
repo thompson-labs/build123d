@@ -172,6 +172,17 @@ def _curves_of(shape: Shape) -> list[kernel.Curve]:
     ]
 
 
+def _in_halves(offset_wire: Wire) -> Wire:
+    """A one-sided offset of a single line or arc, split at its middle into
+    a wire of two edges, as OpenCASCADE's open offset gives it: a position
+    along it is then clamped to its ends, as along any wire"""
+    edges = offset_wire.edges()
+    if len(edges) != 1 or edges[0].geom_type not in (GeomType.LINE, GeomType.CIRCLE):
+        return offset_wire
+    edge = edges[0]
+    return Wire([edge.trim(0.0, 0.5), edge.trim(0.5, 1.0)], sequenced=True)
+
+
 def _param_at_fraction(edge: Any, fraction: float) -> float:
     """The curve parameter a fraction of an edge's length from its start"""
     start, end = edge.interval
@@ -270,12 +281,20 @@ def _closed_loops(chain, tolerance: float) -> list:
     return [kernel.sc.Wire(loop, tolerance) for loop in loops]
 
 
+# The angle within which OpenCASCADE takes two tangents as one direction
+# (Precision::Angular), and so joins two splines that meet there
+_JOIN_ANGLE = 1e-12
+
+
 def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
     """The curve ``first`` and then ``second`` make, where the end of one is
     the start of the other: collinear lines as one line, and splines that
     carry on smoothly as one spline, as OpenCASCADE's clean concatenates
     them; None for any other pair"""
-    kinds = [kernel.curve_type(c).kind for c in (first, second)]
+    # the kernel's own reading, not a polynomial spline that only lies
+    # within the recognition tolerance of a circle (a glyph's Bézier): OCCT
+    # keeps such a spline a spline and joins it
+    kinds = [c.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind for c in (first, second)]
     end = np.asarray(first.end_point, dtype=float)
     if float(np.linalg.norm(end - np.asarray(second.start_point, dtype=float))) > tolerance:
         return None
@@ -287,8 +306,13 @@ def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
         return None
     out = np.asarray(first.derivative_at(first.interval[1]), dtype=float)
     into = np.asarray(second.derivative_at(second.interval[0]), dtype=float)
-    sizes = float(np.linalg.norm(out)) * float(np.linalg.norm(into))
-    if sizes == 0 or float(out @ into) / sizes < 1 - 1e-9:
+    if float(np.linalg.norm(out)) * float(np.linalg.norm(into)) == 0:
+        return None
+    # OpenCASCADE joins splines only where their tangents agree within its
+    # angular precision (1e-12 rad): two Béziers whose tangents differ by
+    # 1e-7 rad stay two edges there
+    angle = math.atan2(float(np.linalg.norm(np.cross(out, into))), float(out @ into))
+    if angle > _JOIN_ANGLE:
         return None
     try:
         return first.joined(second, tolerance)
@@ -839,6 +863,87 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
         _on_curve(_xyz(inner.position_at(i / 128)), outer_curve, tolerance)
         for i in range(1, 128, 2)
     )
+
+
+def _bspline_basis(knots: np.ndarray, degree: int, x: float, derivative: int = 0):
+    """The values (or first derivatives) at ``x`` of every B-spline basis
+    function of a clamped knot vector, by Cox-de Boor's recursion"""
+    count = len(knots) - degree - 1
+    # the span holding x, the last non-empty one at the curve's end
+    span = int(np.searchsorted(knots, x, side="right")) - 1
+    span = min(max(span, degree), count - 1)
+    values = np.zeros(len(knots) - 1)
+    values[span] = 1.0
+    for k in range(1, degree + 1):
+        nxt = np.zeros(len(knots) - 1 - k)
+        for i in range(len(nxt)):
+            left = knots[i + k] - knots[i]
+            right = knots[i + k + 1] - knots[i + 1]
+            if derivative and k == degree:
+                term = (values[i] / left if left else 0.0) - (
+                    values[i + 1] / right if right else 0.0
+                )
+                nxt[i] = k * term
+                continue
+            a = (x - knots[i]) / left * values[i] if left else 0.0
+            b = (knots[i + k + 1] - x) / right * values[i + 1] if right else 0.0
+            nxt[i] = a + b
+        values = nxt
+    return values[:count]
+
+
+def _lagrange_derivative(params: np.ndarray, points: np.ndarray, at: float):
+    """The derivative at ``at`` of the polynomial through ``points`` at
+    ``params``"""
+    total = np.zeros(points.shape[1])
+    for j, pj in enumerate(params):
+        weight = 0.0
+        for m, pm in enumerate(params):
+            if m == j:
+                continue
+            term = 1.0 / (pj - pm)
+            for n_, pn in enumerate(params):
+                if n_ not in (j, m):
+                    term *= (at - pn) / (pj - pn)
+            weight += term
+        total += weight * points[j]
+    return total
+
+
+def _interpolated_as_occt(points: list) -> tuple[list, list] | None:
+    """The poles and knots of the spline OpenCASCADE's GeomAPI_Interpolate
+    puts through ``points`` with no tangents given: parameters at the
+    cumulative chord lengths; for two points a line, for three a quadratic
+    Bézier, for more a cubic with a simple knot at every parameter whose
+    end derivatives are those of the cubic through the first (last) four
+    points; None where two points coincide"""
+    pts = np.asarray(points, dtype=float)
+    count = len(pts)
+    chords = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    if count < 2 or np.any(chords <= 1e-12):
+        return None
+    params = np.concatenate([[0.0], np.cumsum(chords)])
+    if count == 2:
+        return [tuple(p) for p in pts], [params[0]] * 2 + [params[-1]] * 2
+    if count == 3:
+        knots = np.array([params[0]] * 3 + [params[-1]] * 3)
+        degree, extra = 2, []
+    else:
+        knots = np.concatenate([[params[0]] * 3, params, [params[-1]] * 3])
+        degree = 3
+        extra = [
+            (params[0], _lagrange_derivative(params[:4], pts[:4], params[0])),
+            (params[-1], _lagrange_derivative(params[-4:], pts[-4:], params[-1])),
+        ]
+    size = len(knots) - degree - 1
+    rows = [_bspline_basis(knots, degree, u) for u in params]
+    rows += [_bspline_basis(knots, degree, u, derivative=1) for u, _ in extra]
+    rhs = np.vstack([pts] + [d[None, :] for _, d in extra])
+    try:
+        poles = np.linalg.solve(np.array(rows)[:, :size], rhs)
+    except np.linalg.LinAlgError:
+        return None
+    return [tuple(map(float, p)) for p in poles], [float(k) for k in knots]
 
 
 def _on_chord_lengths(curve: kernel.Curve, points: list[Vector]) -> kernel.Curve:
@@ -2464,6 +2569,8 @@ class Mixin1D(Shape[TOPODS]):
                 offset_wire = Wire(
                     _wire_value([c.reversed() for c in reversed(curves)], sequenced=True)
                 )
+            if not closed and len(line_edges) == 1:
+                offset_wire = _in_halves(offset_wire)
             if closed:
                 self0 = line.position_at(0)
                 self1 = line.position_at(1)
@@ -3604,6 +3711,10 @@ class Edge(Mixin1D[Any]):
             first, last = tangent_vectors[0], tangent_vectors[-1]
             start_tangent = None if first is None else _xyz(first)
             end_tangent = None if last is None else _xyz(last)
+        if start_tangent is None and end_tangent is None:
+            found = _interpolated_as_occt([_xyz(p) for p in point_vectors])
+            if found is not None:
+                return cls(_curve_or_value_error(kernel.Curve.bspline, *found, None))
         degree = 3 if start_tangent or end_tangent else min(3, len(point_vectors) - 1)
         try:
             curve, _deviation = kernel.Curve.interpolate(

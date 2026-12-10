@@ -34,7 +34,7 @@ from collections.abc import Iterable
 from scipy.spatial import Voronoi
 
 from build123d.build_common import flatten_sequence, validate_inputs
-from build123d.build_enums import Mode, Transition
+from build123d.build_enums import GeomType, Mode, Transition
 from build123d.build_sketch import BuildSketch
 from build123d.geometry import Plane, Vector, VectorLike
 from build123d.topology import _sheets
@@ -358,6 +358,17 @@ def _traced(path: Wire, width: float) -> Face | None:
     # the plane fixes the normal up to its sign: the wire's own location,
     # from the plane it was drawn on, settles it
     up = plane.z_dir
+    edges = path.edges()
+    if all(e.geom_type == GeomType.LINE for e in edges):
+        tangent = edges[0] % 0
+        if all(tangent.cross(e % 0).length <= 1e-9 for e in edges):
+            # a straight path lies in many planes: the pen is drawn on
+            # Plane.XY, as perpendicular_line draws it, so the band's normal
+            # is the one square to the path nearest to +Z
+            z_axis = Vector(0, 0, 1)
+            across = z_axis.cross(tangent)
+            if across.length > 1e-9:
+                up = tangent.cross(across).normalized()
     if up.dot(path.location.z_axis.direction) < 0:
         up = -up
     normal = tuple(up)

@@ -32,6 +32,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import json
+import math
+
 import numpy as np
 
 from . import _kernel as kernel
@@ -69,6 +72,11 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
     if distance <= 0.0 or distance >= length:
         # outside the edge: carry on along the interval in proportion
         return edge_parameter(edge, distance / length)
+    on_circle = _circle_parameter(edge, distance, True)
+    if on_circle is not None:
+        # by angle, as a point at the same distance is found: a trim there
+        # ends where that point is
+        return on_circle
     curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
     if kernel.has_constant_speed(edge):
         # the parameter is proportional to length
@@ -178,7 +186,21 @@ def segments(value: Any) -> list[tuple[Any, bool]]:
 
 def length(value: Any) -> float:
     """Length of an edge or wire value"""
-    return sum(edge_length(e) for e, _ in segments(value))
+    return sum(_measured_length(e) for e, _ in segments(value))
+
+
+def _measured_length(edge: Any) -> float:
+    """The length of an edge: for a line between two vertices, the distance
+    between them, which the line's parameter range gives only to within its
+    rounding (the sides of an equilateral triangle could then measure
+    differently)"""
+    if isinstance(edge, kernel.EdgeView):
+        found = edge.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+        if found.source == "label" and found.kind == "line":
+            ends = edge.vertices()
+            if len(ends) == 2:
+                return math.dist(ends[0].point, ends[1].point)
+    return edge_length(edge)
 
 
 def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bool]:
@@ -189,8 +211,11 @@ def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bo
     curve can; a wire is clamped to its ends.
     """
     parts = segments(value)
-    if len(parts) == 1:
+    if len(parts) == 1 and not isinstance(value, kernel.WIRES):
         edge = parts[0][0]
+        on_circle = _circle_parameter(edge, position, by_length)
+        if on_circle is not None:
+            return edge, on_circle, True
         if by_length:
             return edge, edge_parameter_at_length(edge, position), True
         if kernel.has_constant_speed(edge) or position in (0, 1):
@@ -208,6 +233,98 @@ def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bo
             return edge, edge_parameter_at_length(edge, along), forward
         distance -= size
     raise AssertionError("unreachable")
+
+
+def _circle_parameter(edge: Any, position: float, by_length: bool) -> float | None:
+    """The curve parameter of a circular edge at a fraction of its length,
+    or a distance along it, within the edge; None for other edges and
+    positions
+
+    A circle is stored as a rational quadratic spline, whose speed is not
+    constant. Each of its spans is an arc of angle 2a with middle weight
+    cos(a), on which the angle t from the span's middle and the span's own
+    parameter s are related by tan(t/2) = tan(a/2) (2s - 1); the parameter
+    is found from the angle by that, exactly, so that a point at a knot (a
+    quarter or a half of a whole circle) is the spline's own pole there, as
+    OpenCASCADE's circle gives it, where finding it by length is only as
+    close as the solver's tolerance.
+    """
+    if kernel.curve_type(edge).kind != "circle":
+        return None
+    try:
+        curve = edge.to_curve() if isinstance(edge, kernel.EdgeView) else edge
+        record = json.loads(curve.to_record_json())
+    except (AttributeError, ValueError, kernel.KernelError):
+        return None
+    if list(curve.interval) != list(edge.interval):
+        return None
+    body = record.get("curve", {})
+    homogeneous, knots = body.get("homogeneous"), body.get("knots")
+    if body.get("kind") != "rational_spline" or not homogeneous or not knots:
+        return None
+    poles = np.asarray(homogeneous, dtype=float)
+    if len(knots) != len(poles) + 3:  # quadratic only
+        return None
+    weights = poles[:, 3]
+    points = poles[:, :3] / weights[:, None]
+    start, end = edge.interval
+    length = edge_length(edge)
+    if length <= 0.0:
+        return None
+    fraction = position / length if by_length else position
+    if not 0.0 <= fraction <= 1.0:
+        return None
+    if fraction in (0.0, 1.0):
+        return start if fraction == 0.0 else end
+    found = kernel.curve_type(edge)
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    axis /= np.linalg.norm(axis)
+
+    def angle_of(point: np.ndarray, base: np.ndarray) -> float:
+        """The angle from base to point about the axis, in [0, 2 pi)"""
+        a, b = base - centre, point - centre
+        found_angle = float(np.arctan2(np.dot(np.cross(a, b), axis), np.dot(a, b)))
+        return found_angle if found_angle >= 0.0 else found_angle + 2.0 * np.pi
+
+    first = edge_point(edge, start)
+    # the circle turns positively about its axis as the parameter grows
+    ahead = np.asarray(edge.derivative_at(start), dtype=float)
+    if np.dot(np.cross(first - centre, ahead), axis) < 0.0:
+        axis = -axis
+    last = edge_point(edge, end)
+    sweep = 2.0 * np.pi if is_closed(edge) else angle_of(last, first)
+    target = fraction * sweep
+    # the spans (between distinct knots) the edge's interval covers
+    distinct = sorted(set(knots))
+    for low, high in zip(distinct, distinct[1:]):
+        if high <= start or low >= end:
+            continue
+        # the span's poles: index .. index + 2, from the last knot at its start
+        index = len(knots) - 1 - knots[::-1].index(low) - 2
+        if index < 0 or index + 2 >= len(points):
+            return None
+        q0, q2 = points[index], points[index + 2]
+        if abs(weights[index] - weights[index + 2]) > 1e-12:
+            return None
+        middle = weights[index + 1] / weights[index]
+        half = float(np.arccos(min(max(middle, -1.0), 1.0)))
+        from_start = angle_of(q0, first)
+        if from_start > np.pi and low <= start:
+            from_start -= 2.0 * np.pi  # the span begins before the edge
+        span_end = from_start + angle_of(q2, q0)
+        if half <= 0.0 or not from_start - 1e-12 <= target <= span_end + 1e-12:
+            continue
+        theta = target - from_start - half
+        if abs(abs(theta) - half) <= 1e-12:
+            # at the span's end: the knot itself, as the centre the angles
+            # are measured about is known only to rounding
+            ratio = 1.0 if theta > 0.0 else -1.0
+        else:
+            ratio = np.tan(theta / 2.0) / np.tan(half / 2.0)
+        parameter = low + (high - low) * (ratio + 1.0) / 2.0
+        return float(min(max(parameter, max(low, start)), min(high, end)))
+    return None
 
 
 def _round_circle(
