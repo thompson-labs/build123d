@@ -163,14 +163,22 @@ def _line_pieces(pieces: list) -> list[_Piece]:
 
     A piece of a hidden line that falls on another, visible, line in the
     view can't be told apart from it by the drawing; it is the line's own
-    continuation, hidden like the rest of it, as OpenCASCADE draws it.
+    continuation, hidden like the rest of it, as OpenCASCADE draws it. So is
+    a piece whose visibility the kernel could not settle ("uncertain"), as
+    where a hidden line passes behind the edge two hiding faces share.
     """
+
+    def unsettled(piece: Any) -> bool:
+        return bool(piece.covered) or piece.visibility == "uncertain"
+
     runs: list[_Piece] = []
     for index, piece in enumerate(pieces):
         visibility, covered = piece.visibility, piece.covered
-        if covered:
-            before = next((p for p in reversed(pieces[:index]) if not p.covered), None)
-            after = next((p for p in pieces[index + 1 :] if not p.covered), None)
+        if unsettled(piece):
+            before = next(
+                (p for p in reversed(pieces[:index]) if not unsettled(p)), None
+            )
+            after = next((p for p in pieces[index + 1 :] if not unsettled(p)), None)
             sides = [p for p in (before, after) if p is not None]
             if sides and all(p.visibility == "hidden" for p in sides):
                 visibility, covered = "hidden", False
@@ -440,11 +448,19 @@ def drawing_view(
     lines = view_lines(shape, eye - centre, up, centre, focus)
 
     tolerance = one_d.TOLERANCE
-    visible = [e.to_analytic() for e in lines.visible + lines.covered_visible]
-    hidden = [
-        e.to_analytic()
-        for e in lines.hidden + lines.hidden_smooth + lines.covered_hidden
-    ]
+    settled_visible = [e.to_analytic() for e in lines.visible]
+    settled_hidden = [e.to_analytic() for e in lines.hidden + lines.hidden_smooth]
+    # A covered piece lies on another body's line, where the kernel can't
+    # tell the two apart; where that line is drawn, visible or hidden, its
+    # own visibility stands (a piece of the join between two unfused parts
+    # would otherwise carry the covered copy's less certain split point)
+    drawn = one_d._merge_edges(settled_visible + settled_hidden, tolerance)
+    visible = settled_visible + one_d._drop_subset_edges(
+        [e.to_analytic() for e in lines.covered_visible], drawn, tolerance
+    )
+    hidden = settled_hidden + one_d._drop_subset_edges(
+        [e.to_analytic() for e in lines.covered_hidden], drawn, tolerance
+    )
     # The same line can be drawn more than once: in the pieces of an edge, as
     # the join of unfused parts, or hidden under a visible line. Keep each
     # line once, as visible or as hidden.
