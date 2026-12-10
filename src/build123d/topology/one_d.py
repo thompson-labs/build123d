@@ -393,6 +393,21 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
         kept: list[kernel.Curve] = []
         for curve in everything:
             pieces = _split_curve(curve, _cut_points(curve, everything, tolerance))
+            if (
+                len(pieces) > 2
+                and curve.is_closed()
+                and not any(
+                    other is not curve
+                    and other.closest_point(curve.start_point)[2] <= tolerance
+                    for other in everything
+                )
+            ):
+                # the seam of a closed curve is no vertex of its pieces:
+                # those either side of it are one, as on OpenCASCADE
+                try:
+                    pieces = [pieces[-1].joined(pieces[0])] + pieces[1:-1]
+                except kernel.KernelError:
+                    pass
             kept.extend(p for p in pieces if not _lies_on(p, kept, tolerance))
         return kept
     pieces = [
