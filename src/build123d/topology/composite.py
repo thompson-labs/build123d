@@ -424,7 +424,16 @@ class Compound(Mixin3D[Group]):
             pieces: list[Shape] = []
             for group in _touching_groups(outline):
                 if len(group) > 1:
-                    merged = group[0].fuse(*group[1:])
+                    try:
+                        merged = group[0].fuse(*group[1:])
+                    except ValueError as err:
+                        # the kernel's planar fuse can fail where the round
+                        # ends of two strokes lie on one circle
+                        raise gap(
+                            "stroke-fuse",
+                            "fusing the outlines of strokes that meet at a "
+                            "shared round end",
+                        ) from err
                     pieces.extend(merged.get_top_level_shapes())
                 else:
                     pieces.extend(group)

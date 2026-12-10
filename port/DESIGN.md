@@ -251,6 +251,7 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `seam-vertex`, `merge-faces` | a circle's seam vertex kept through a fuse; flat spline faces that `clean()` cannot merge |
 | `extrude-until` | an extrusion stopped by a target it reaches round (walls from the target's outline needed) |
 | `project` | projecting a face onto a shape |
+| `stroke-fuse` | single line text whose stroke outlines the kernel's planar fuse fails on (round ends on one circle) |
 
 Add new ids freely; keep them short and lower-case with hyphens.
 
