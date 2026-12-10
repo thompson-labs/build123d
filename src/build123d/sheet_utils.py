@@ -540,6 +540,20 @@ def _uv_topods_face_with_map(
     return developed_face, _matched_edges(developed_face, expected)
 
 
+def _runs_along(curve: Any, edge: Any) -> bool:
+    """Does a curve traced from an edge run the edge's own way: a point a
+    quarter of the way along the edge is nearer the curve's first quarter
+    than its last"""
+    def at(value: Any, fraction: float) -> np.ndarray:
+        low, high = value.interval
+        return _vector_of(value.point_at(low + fraction * (high - low)))
+
+    probe = at(edge, 0.25)
+    return np.linalg.norm(at(curve, 0.25) - probe) <= np.linalg.norm(
+        at(curve, 0.75) - probe
+    )
+
+
 def _developed_cylinder(view: Any, radius: float | None):
     """A cylindrical face developed onto Plane.XY: the face, its
     ``(source edge, developed curve)`` pairs and the outer loop's extent"""
@@ -555,7 +569,9 @@ def _developed_cylinder(view: Any, radius: float | None):
             developed, angle, flat = _developed_curve(curve, cylinder, angle)
             curves.append(developed)
             points.extend(flat)
-            expected.append((edge, developed))
+            # the pairs follow the edge's own direction, not the loop's
+            along_edge = _runs_along(curve, edge)
+            expected.append((edge, developed if along_edge else developed.reversed()))
         if number == 0:
             xs = [p[0] for p in points]
             ys = [p[1] for p in points]

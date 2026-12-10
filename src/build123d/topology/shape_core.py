@@ -2377,18 +2377,28 @@ class Shape(NodeMixin, Generic[TOPODS]):
         # the record of what the split did to this shape's faces and edges
         steps: dict = {}
 
-        def side(tool: Body) -> list[Body]:
+        def side(tool: Body, other: Body) -> list[Body]:
             found = []
             for value in values:
-                pieces, record = _kernel_call(
-                    recorded_operation, "intersect", value, [tool], True
-                )
+                try:
+                    pieces, record = _kernel_call(
+                        recorded_operation, "intersect", value, [tool], True
+                    )
+                except kernel.KernelGapError:
+                    if self._dim != 2:
+                        raise
+                    # a sheet with edges lying in the plane meets the half
+                    # space in those edges too, which the kernel can't give;
+                    # removing the other half space leaves the same faces
+                    pieces, record = _kernel_call(
+                        recorded_operation, "subtract", value, [other], True
+                    )
                 found.extend(pieces)
                 steps.update(record._flattened())
             return found
 
-        tops = side(top_tool) if keep != Keep.BOTTOM else []
-        bottoms = side(bottom_tool) if keep != Keep.TOP else []
+        tops = side(top_tool, bottom_tool) if keep != Keep.BOTTOM else []
+        bottoms = side(bottom_tool, top_tool) if keep != Keep.TOP else []
         history = ShapeHistory([steps], before=[self.wrapped])
         split_side = getattr(self, "_split_side", None)
         if split_side is not None:  # a shell's pieces are sewn back into shells

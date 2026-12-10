@@ -1,5 +1,7 @@
 import unittest
 
+import pytest
+
 from build123d.build_enums import SheetSurface
 from math import pi
 from unittest.mock import patch
@@ -96,6 +98,7 @@ class TestSheetUtils(unittest.TestCase):
         self.assertAlmostEqual(bend_allowance(2, 90, parameters), 2.99 * pi / 2, 9)
         self.assertAlmostEqual(bend_allowance(2, -90, parameters), 2.99 * pi / 2, 9)
 
+    @pytest.mark.occt_only(reason="reverses a TopoDS edge")
     def test_raw_uv_edge_preserves_orientation(self):
         face = Face.make_rect(2, 1)
         source = face.edges()[0]
@@ -108,6 +111,15 @@ class TestSheetUtils(unittest.TestCase):
         self.assertLess((forward @ 0 - backward @ 1).length, 1e-6)
         self.assertLess((forward @ 1 - backward @ 0).length, 1e-6)
 
+    def test_uv_edge_preserves_orientation(self):
+        face = Face.make_rect(2, 1)
+        source = face.edges()[0]
+        forward = Edge(_uv_topods_edge(face.wrapped, source.wrapped))
+        backward = Edge(_uv_topods_edge(face.wrapped, source.reversed().wrapped))
+        self.assertLess((forward @ 0 - backward @ 1).length, 1e-6)
+        self.assertLess((forward @ 1 - backward @ 0).length, 1e-6)
+
+    @pytest.mark.occt_only(reason="walks the developed face with TopExp_Explorer")
     def test_raw_uv_face_edge_provenance(self):
         face = Solid.make_cylinder(2, 3).faces().filter_by(GeomType.CYLINDER)[0]
         developed, edge_map = _uv_topods_face_with_map(face.wrapped)
@@ -129,6 +141,7 @@ class TestSheetUtils(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assembled UV edge"):
                 _uv_topods_face_with_map(Face.make_rect(2, 1).wrapped)
 
+    @pytest.mark.occt_only(reason="reverses a TopoDS edge")
     def test_ordered_edge_points(self):
         reference = Edge.make_line((0, 0), (1, 0))
         developed = Edge.make_line((10, 0), (11, 0))
@@ -176,6 +189,7 @@ class TestSheetUtils(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one face"):
             _make_topods_shell([])
 
+    @pytest.mark.occt_only(reason="builds shells with BRep_Builder")
     def test_raw_unfold_validation(self):
         with self.assertRaisesRegex(ValueError, "non-empty Shell"):
             _unfold_shell(TopoDS_Shell(), None)
@@ -216,6 +230,9 @@ class TestSheetUtils(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not an edge of the face"):
             _topods_material_side(face.wrapped, Edge.make_line((0, 0), (1, 0)).wrapped)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a cylindrical face"
+    )
     def test_faces_sharing_a_curved_edge_are_placed(self):
         """Which side of a shared edge a face lies on is read from the face's
         own traversal of it, so the edge need not be straight: a flat split
@@ -254,10 +271,17 @@ class TestSheetUtils(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "joins two flats at 90° with no bend"):
             _unfold_shell(Box(1, 1, 1).shell().wrapped, None)
 
+    @pytest.mark.occt_only(reason="patches OpenCASCADE's shape checker")
     def test_invalid_unfold_result_is_rejected(self):
         shell = Shell(Face.make_rect(2, 1)).wrapped
         with patch("build123d.sheet_utils.BRepCheck_Analyzer") as analyzer:
             analyzer.return_value.IsValid.return_value = False
+            with self.assertRaisesRegex(ValueError, "invalid flat Shell"):
+                _unfold_shell(shell, None)
+
+    def test_an_invalid_flat_is_rejected(self):
+        shell = Shell(Face.make_rect(2, 1)).wrapped
+        with patch("build123d.sheet_utils._is_valid", return_value=False):
             with self.assertRaisesRegex(ValueError, "invalid flat Shell"):
                 _unfold_shell(shell, None)
 

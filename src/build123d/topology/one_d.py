@@ -709,8 +709,9 @@ def _merge_collinear(wire: Any, tolerance: float = TOLERANCE) -> Any:
     """A binding wire with each run of consecutive lines along one line made
     one line, as an offset with extended corners comes back in pieces"""
     curves = list(wire.curves)
+    exact = [_exact_arc(curve) for curve in curves]
     merged: list[kernel.Curve] = []
-    for curve in curves:
+    for curve in exact:
         if merged and _collinear(merged[-1], curve, tolerance):
             merged[-1] = kernel.Curve.line(merged[-1].start_point, curve.end_point)
         else:
@@ -722,9 +723,28 @@ def _merge_collinear(wire: Any, tolerance: float = TOLERANCE) -> Any:
     ):
         merged[0] = kernel.Curve.line(merged[-1].start_point, merged[0].end_point)
         merged.pop()
-    if len(merged) == len(curves):
+    if len(merged) == len(curves) and all(a is b for a, b in zip(exact, curves)):
         return wire
     return kernel.sc.Wire(merged)
+
+
+def _exact_arc(curve: kernel.Curve) -> kernel.Curve:
+    """An open curve the kernel approximates a circular arc with, as that
+    exact arc: the offset of an arc is an arc, but a trimmed one can come
+    back as a spline that only fits it"""
+    found = kernel.curve_type(curve)
+    if found.kind != "circle" or not isinstance(found, kernel.FittedCurveType):
+        return curve
+    start, end = np.asarray(curve.start_point), np.asarray(curve.end_point)
+    if np.linalg.norm(end - start) <= TOLERANCE:
+        return curve
+    low, high = curve.interval
+    try:
+        return kernel.Curve.arc_through(
+            curve.start_point, curve.point_at((low + high) / 2), curve.end_point
+        )
+    except kernel.KernelError:  # pragma: no cover
+        return curve
 
 
 def _collinear(first: kernel.Curve, second: kernel.Curve, tolerance: float) -> bool:

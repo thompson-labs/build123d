@@ -2376,6 +2376,9 @@ class TestFoldExtent(unittest.TestCase):
                 flat = unfold(bs.sheet, bs.sheet_parameters).flat
                 self.assertAlmostEqual(precise_area(flat), blank_area, 6)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a planar face that ends inside it"
+    )
     def test_material_hinged_behind_the_line_stays_and_is_kept(self):
         """Held by the tab, a body still joined beside the line folds across,
         and what lies behind the line stays flat rather than being lost."""
@@ -2393,6 +2396,9 @@ class TestFoldExtent(unittest.TestCase):
         flat = unfold(bs.sheet, bs.sheet_parameters).flat
         self.assertAlmostEqual(precise_area(flat), blank_area, 6)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a planar face that ends inside it"
+    )
     def test_a_fold_that_would_tear_the_sheet_is_refused(self):
         """The same, with a wall along the bottom joining what must stay flat
         to what swings."""
@@ -2721,6 +2727,11 @@ class TestUnfold(unittest.TestCase):
                 ),
             )
 
+    @pytest.mark.differs_valid(
+        reason="the flat pattern lies in the root face's surface frame, and the "
+        "kernel parameterises an extruded side face along the extrusion; the "
+        "pattern's length is measured along its longer side"
+    )
     def test_a_tangent_wall_still_unfolds(self):
         """The same L with the wall leaving at the tangent is a plain bend"""
         with BuildPart() as part:
@@ -2740,9 +2751,8 @@ class TestUnfold(unittest.TestCase):
             ),
         )
         self.assertEqual(sum(face_map[f].is_bend for f in flat.faces()), 1)
-        self.assertAlmostEqual(
-            flat.bounding_box().size.X, 30 + 25 + radians(90) * 2.6, 4
-        )
+        size = flat.bounding_box().size
+        self.assertAlmostEqual(max(size.X, size.Y), 30 + 25 + radians(90) * 2.6, 4)
 
     def test_neutral_axis_development(self):
         """All reference surfaces produce the same neutral development, and so
