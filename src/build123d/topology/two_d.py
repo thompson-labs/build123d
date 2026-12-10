@@ -1515,7 +1515,16 @@ class Face(Mixin2D[Any]):
         Returns:
             Face: a potentially non-planar face defined by points
         """
-        raise gap("surface-from-points", "a surface fitted to a grid of points")
+        # The surface is interpolated through the points, which meets any
+        # tolerance; variational smoothing is not available.
+        del tol
+        if smoothing is not None:
+            raise gap("surface-from-points", "a surface smoothed through points")
+        # pylint: disable-next=import-outside-toplevel
+        from ._surface_fit import interpolated_surface
+
+        points = [[tuple(Vector(p)) for p in row] for row in points]
+        return cls(interpolated_surface(points, min_deg, max_deg))
 
     @overload
     @classmethod
