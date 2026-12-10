@@ -2943,7 +2943,10 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     if len(sections) != 2:
         _refuse_unmatched_sections(sections)
     divided = _compatible_sections(sections)
-    loops = [list(loop) for loop in divided]
+    # a piece of a circle keeps the circle's knots, and the kernel splits a
+    # wall at each of them: make each piece an arc of its own
+    loops = [[_own_arc(curve) for curve in loop] for loop in divided]
+    divided = [list(loop) for loop in loops]
     for i, (first, second) in enumerate(zip(*divided)):
         kinds = [c.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind for c in (first, second)]
         if kinds == ["circle", "line"]:
@@ -2962,6 +2965,18 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     if unsewn or (filled and body.kind != "solid"):
         raise ValueError("loft failed: the walls of the loft did not join up")
     return body
+
+
+def _own_arc(curve: kernel.Curve) -> kernel.Curve:
+    """A circular piece of a curve as an arc through the same three points,
+    with no knots of the whole circle in it; any other curve as it is"""
+    if curve.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind != "circle":
+        return curve
+    if curve.is_closed():
+        return curve
+    low, high = curve.interval
+    middle = curve.point_at((low + high) / 2)
+    return sc.Curve.arc_through(curve.start_point, middle, curve.end_point)
 
 
 def _arc_turning(arc: kernel.Curve, count: int) -> tuple[np.ndarray, np.ndarray]:
