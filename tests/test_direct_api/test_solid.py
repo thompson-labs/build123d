@@ -604,5 +604,29 @@ class TestSolidFilletAlongTightArc(unittest.TestCase):
             Solid.make_box(2, 2, 2).fillet(1.5, Solid.make_box(2, 2, 2).edges())
 
 
+class TestSolidChamferAroundDHole(unittest.TestCase):
+    """A chamfer round the rim of a hole of lines and arcs meeting at angles"""
+
+    @staticmethod
+    def rim() -> tuple[Solid, list]:
+        block = Solid.make_box(20, 20, 10).moved(Location((-10, -10, -5)))
+        d_shape = Face.make_rect(4, 5).intersect(Face(Wire.make_circle(2.5)))
+        hole = Solid.extrude(d_shape.faces()[0].moved(Location((0, 0, -6))), (0, 0, 12))
+        block = block - hole
+        top = block.faces().sort_by(Axis.Z)[-1]
+        return block, top.inner_wires()[0].edges()
+
+    def test_chamfer_round_the_rim(self):
+        block, rim = self.rim()
+        try:
+            chamfered = block.chamfer(0.5, None, rim)
+        except Exception as err:  # pylint: disable=broad-except
+            # where the kernel can't join the corners, its limit is named
+            self.assertEqual(type(err).__name__, "KernelGapError")
+            self.assertIn("blend-corner", str(err))
+        else:
+            self.assertLess(chamfered.volume, block.volume)
+
+
 if __name__ == "__main__":
     unittest.main()

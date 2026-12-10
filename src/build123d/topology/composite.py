@@ -78,6 +78,7 @@ from build123d.geometry import (
 from build123d.text import FontFace, FontManager, SystemFont
 
 from .one_d import Edge, Wire, Mixin1D, DrawingViewOutput
+from . import _contacts
 from . import _glyphs
 from . import _kernel as kernel
 from ._kernel import Group, gap
@@ -850,8 +851,9 @@ class Compound(Mixin3D[Group]):
             include_touched: if True, include boundary contacts
                 (only relevant when Solids are involved)
         """
-        # Convert geometry objects
-        other = Shape.as_shape(other)
+        # Convert geometry objects, an Axis or a Plane reaching past the
+        # whole of this shape
+        other = _contacts.bounded(other, self)
 
         self_elements = self._global_elements()
         if not self_elements:

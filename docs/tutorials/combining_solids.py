@@ -33,8 +33,6 @@ license:
 
 from pathlib import Path
 
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-
 from build123d.topology import Shape
 
 # [setup]
@@ -64,7 +62,7 @@ def smooth(edges: list[Edge]) -> list[Edge]:
         if edge.geom_type != GeomType.BSPLINE:
             result.append(edge)
             continue
-        curve = BRepAdaptor_Curve(edge.wrapped).BSpline()
+        curve = edge.geom_adaptor().BSpline()
         points = [Vector(curve.Pole(i)) for i in range(1, curve.NbPoles() + 1)]
         if curve.Degree() != 1 or len(points) < 4:
             result.append(edge)

@@ -46,6 +46,7 @@ from build123d.geometry import Axis, Color, Plane, Location, Pos, Rot, Vector
 from build123d.objects_curve import CenterArc, EllipticalCenterArc, Line, Spline
 from build123d.objects_sketch import Circle, Rectangle, RegularPolygon
 from build123d.build_common import HexLocations
+from build123d.exporters import ExportDXF
 from build123d.objects_part import Box, Cylinder
 from build123d.operations_generic import sweep
 from build123d.operations_generic import fillet
@@ -1426,12 +1427,43 @@ class TestEdgeEllipseType(unittest.TestCase):
         self.assertEqual(edge.geom_type, GeomType.ELLIPSE)
         self.assertAlmostEqual(edge.arc_center.X, 0, 5)
 
+    def test_major_radius_first(self):
+        """Whichever sign the fitted conic comes out with, the major radius
+        is the larger: DXF refuses an ellipse whose axis ratio is over 1"""
+        for angle in range(0, 180, 15):
+            for place in (Pos(0, 0), Pos(11, 4.47), Pos(-3, 8)):
+                face = Face(Wire.make_ellipse(2.236, 2)).rotate(Axis.Z, angle)
+                (edge,) = (place * face).mirror(Plane.YZ).edges()
+                ExportDXF().add_shape(edge)
+
     def test_bezier_is_not_an_ellipse(self):
         """A cubic close to an elliptical arc is still read as a spline"""
         edge = Edge.make_bezier((0, 0), (1, 2), (3, 2), (4, 0))
         self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
         edge = Edge.make_bezier((0, 0), (1, 2), (3, 2), (4, 0)).mirror(Plane.XZ)
         self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
+
+
+class TestFuseOfEdgesJoins(unittest.TestCase):
+    """A fuse of edges joins two that run on from one another, and only those"""
+
+    def test_running_on_lines_join(self):
+        first = Edge.make_line((0, 0, 0), (1, 0, 0))
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((1, 0, 0), (2, 0, 0))).edges()), 1
+        )
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((-1, 0, 0), (0, 0, 0))).edges()), 1
+        )
+
+    def test_lines_from_one_point_stay_apart(self):
+        first = Edge.make_line((0, 0, 0), (1, 0, 0))
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((0, 0, 0), (-1, 0, 0))).edges()), 2
+        )
+        self.assertEqual(
+            len(first.fuse(Edge.make_line((2, 0, 0), (1, 0, 0))).edges()), 2
+        )
 
 
 if __name__ == "__main__":

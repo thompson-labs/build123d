@@ -2390,7 +2390,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
                     pieces, record = _kernel_call(
                         recorded_operation, "intersect", value, [tool], True
                     )
-                except kernel.KernelGapError:
+                except KernelGapError:
                     if self._dim != 2:
                         raise
                     # a sheet with edges lying in the plane meets the half
@@ -2399,6 +2399,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
                     pieces, record = _kernel_call(
                         recorded_operation, "subtract", value, [other], True
                     )
+                except kernel.KernelError as err:
+                    # the same error, for callers that catch it, in words
+                    err.args = (_kernel_failure(err),)
+                    raise
                 found.extend(pieces)
                 steps.update(record._flattened())
             return found
@@ -4598,6 +4602,52 @@ def _is_planar_face(value: Any) -> bool:
     return kernel.surface_type(value).kind == "plane"
 
 
+def _solid_face_x_dir(view: Any, normal: Vector) -> Vector:
+    """The x direction of ``Plane(face)`` for a planar face of a solid
+
+    The kernel chooses the frames of the planes of a solid's faces for
+    itself, so they are no guide to the direction a sketch on the face
+    should run. OpenCASCADE's frames come from how the face was made: a
+    cap of an extrusion has the x direction of the sketch, a side the
+    direction of the line of the sketch that made it. Each straight edge
+    of the face's outer loop runs along one of those, so x is the one of
+    them that runs most along the body's own X axis (then Y, then Z),
+    pointing along the axis it runs most along; a face with no straight edge takes the first of
+    those axes that lies along the face, laid flat onto it. The sides of a
+    box differ: OpenCASCADE runs them along Z.
+    """
+    placement = (
+        np.eye(3)
+        if view.body.placement is None
+        else np.array(view.body.placement, dtype=float)[:3, :3]
+    )
+    axes = [Vector(*placement[:, column]).normalized() for column in range(3)]
+
+    def leaning(direction: Vector) -> tuple[float, ...]:
+        return tuple(round(abs(direction.dot(axis)), 9) for axis in axes)
+
+    best: Vector | None = None
+    loops = view.loops()
+    for edge in loops[0] if loops else ():
+        if kernel.curve_type(edge).kind != "line":
+            continue
+        low, high = edge.interval
+        direction = Vector(*edge.point_at(high)) - Vector(*edge.point_at(low))
+        if direction.length <= 1e-9:
+            continue
+        direction = direction.normalized()
+        if best is None or leaning(direction) > leaning(best):
+            best = direction
+    if best is not None:
+        along = max((best.dot(axis) for axis in axes), key=abs)
+        return best if along > 0 else -best
+    for axis in axes:
+        flat = axis - normal * axis.dot(normal)
+        if flat.length > 1e-6:
+            return flat.normalized()
+    raise ValueError("the face has no normal")
+
+
 def _planar_face_normal(value: Any) -> Vector:
     """The outward normal of a planar face"""
     view = kernel.face_view(value)
@@ -4772,7 +4822,45 @@ def _boolean(
     except KernelGapError:
         raise
     except kernel.KernelError as err:
-        raise ValueError(f"The {operation} of these shapes failed: {err}") from err
+        raise ValueError(
+            f"The {operation} of these shapes failed: {_kernel_failure(err)}"
+        ) from err
+
+
+_REMEDIES = {
+    "resize": "change the size",
+    "change_input": "change the input",
+    "unsupported": "not supported by the kernel",
+    "more_fuel": "the kernel ran out of steps",
+    "report": "a kernel defect, worth reporting with the input",
+}
+
+
+def _kernel_failure(err: Exception) -> str:
+    """A kernel error in words: its message, the kernel's name for the
+    failure, the kernel routine that failed and what to do about it"""
+    kind = getattr(err, "kind", None)
+    if kind is None:
+        return str(err)
+    where = [f"failure {kind}"]
+    routine = getattr(err, "routine", None)
+    if routine:
+        code = getattr(err, "code", None)
+        where.append(f"in {routine}" + ("" if code is None else f" (code {code})"))
+    remedy = getattr(err, "remedy", None)
+    if remedy is None:
+        where.append("no remedy named")
+    else:
+        advice = _REMEDIES.get(remedy, remedy)
+        change = getattr(err, "change", None)
+        fit = getattr(err, "fit", None)
+        if change:
+            advice += f" ({change})"
+        if fit:
+            bound = str(fit.get("bound", "")).replace("_", " ")
+            advice += f" ({fit.get('measure')} {bound} {fit.get('size'):g})"
+        where.append(f"remedy: {advice}")
+    return f"{err} [{'; '.join(where)}]"
 
 
 def _cleaned(value: Any, records: list) -> Any:
@@ -4796,11 +4884,18 @@ def _cleaned(value: Any, records: list) -> Any:
 
 
 def _tidied_sheets(values: list[Any], history: ShapeHistory) -> list[Any]:
-    """Boolean results with each planar face's edges on one line or circle
-    made one, as OCCT's UnifySameDomain leaves a boolean; what the tidying did
-    is added to ``history``"""
+    """Boolean results as OCCT's UnifySameDomain leaves a boolean: the faces
+    on one surface merged (the kernel merges those the boolean made, not
+    those its operands brought in unmerged) and each planar face's edges on
+    one line or circle made one; what the tidying did is added to
+    ``history``"""
     tidied = []
     for value in values:
+        if isinstance(value, Body):
+            found = merged_faces(value)
+            if found is not None:
+                history.merge(found[1])
+                value = found[0]
         if isinstance(value, Body) and value.kind == "sheet":
             now = _sheets.tidied_sheet(value)
             if now is not value:
@@ -5219,7 +5314,9 @@ class _TopologyHooks(TopologyHooks):
         view = kernel.face_view(face.wrapped)
         found = kernel.surface_type(face.wrapped)
         normal = _planar_face_normal(face.wrapped)
-        if found.x_axis is not None:
+        if view.body.kind == "solid":
+            x_dir = _solid_face_x_dir(view, normal)
+        elif found.x_axis is not None:
             x_dir = Vector(*found.x_axis)
         else:
             (u_min, u_max), (v_min, v_max) = view.uv_bounds()

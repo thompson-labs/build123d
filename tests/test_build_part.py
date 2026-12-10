@@ -922,11 +922,6 @@ class TestHole(unittest.TestCase):
 
 
 class TestLoft(unittest.TestCase):
-    @pytest.mark.kernel_gap(
-        "loft",
-        reason="the kernel's loft between sections of different edge counts splits "
-        "the sides at every section vertex",
-    )
     def test_return_is_cleaned_inside_a_builder(self):
         # Issue #451: a section edge drawn as two collinear lines lofts into
         # two coplanar faces that clean merges, in a builder or not
@@ -939,6 +934,14 @@ class TestLoft(unittest.TestCase):
         self.assertEqual(len(inside.faces()), 6)
         self.assertEqual(len(loft(sections).faces()), 6)
         self.assertEqual(len(loft(sections, clean=False).faces()), 7)
+
+    def test_circle_to_square(self):
+        # the circle is divided at the angles of the square's corners and the
+        # square at the angle of the circle's start: five walls
+        funnel = loft([Circle(20), Plane.XY.offset(30) * Rectangle(20, 20)])
+        self.assertEqual(len(funnel.faces()), 7)
+        self.assertEqual(len(funnel.edges()), 15)
+        self.assertAlmostEqual(funnel.volume, 23768.901141, 3)
 
     def test_simple_loft(self):
         with BuildPart() as test:

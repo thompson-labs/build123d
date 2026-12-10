@@ -588,11 +588,16 @@ def revolved(value: Any, angle: float, axis: Any) -> Body:
 
 
 def swept(profile: Any, path: Any, transition: Any = None) -> Body:
-    """A profile edge or wire value swept along a path value: a sheet"""
+    """A profile edge or wire value swept along a path value: a sheet, through
+    the whole path wherever along it the profile sits"""
+    # pylint: disable=import-outside-toplevel
+    from .three_d import _open_section_at_path_start
+
     try:
-        return sc.sweep(
-            curves_of(profile), binding_wire(path).curves, frame="follow", cap=False
+        section, curves = _open_section_at_path_start(
+            curves_of(profile), list(binding_wire(path).curves)
         )
+        return sc.sweep(section, curves, frame="follow", cap=False)
     except KernelGapError:
         raise
     except KernelError as err:
@@ -1211,6 +1216,50 @@ def _joined_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
             return None
         return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
     return None
+
+
+def straight_chamfer(
+    wire: sc.Wire, distance: float, corners: Sequence[int], tolerance: float = 1e-7
+) -> sc.Wire | None:
+    """A closed loop of lines with its corners ``corners`` cut back by
+    ``distance`` along both lines, where two cuts may take the whole of a
+    line between them; None for any other loop, or a cut longer than its
+    line leaves room for
+
+    Corner ``i`` is where line ``i - 1`` meets line ``i``. A line taken whole
+    is left as a zero-length piece for :func:`tidied_loop` to remove.
+    """
+    curves = list(wire.curves)
+    if not wire.is_closed or not curves:
+        return None
+    if any(kernel.curve_type(c).kind != "line" for c in curves):
+        return None
+    starts = [np.asarray(c.start_point, dtype=float) for c in curves]
+    count = len(starts)
+    lengths = [
+        float(np.linalg.norm(starts[(i + 1) % count] - starts[i])) for i in range(count)
+    ]
+    # the length each line loses at its start and at its end
+    taken = [0.0] * count
+    for corner in corners:
+        taken[corner] += distance
+        taken[corner - 1] += distance
+    if any(t > length + tolerance for t, length in zip(taken, lengths)):
+        return None
+    points = []
+    for index, vertex in enumerate(starts):
+        if index in corners:
+            before, after = starts[index - 1], starts[(index + 1) % count]
+            points.append(vertex + (before - vertex) * distance / lengths[index - 1])
+            points.append(vertex + (after - vertex) * distance / lengths[index])
+        else:
+            points.append(vertex)
+    lines = [
+        sc.Curve.line(tuple(points[i]), tuple(points[(i + 1) % len(points)]))
+        for i in range(len(points))
+        if float(np.linalg.norm(points[(i + 1) % len(points)] - points[i])) > tolerance
+    ]
+    return sc.Wire(lines, sequence=True)
 
 
 def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:

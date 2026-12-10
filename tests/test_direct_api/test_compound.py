@@ -468,5 +468,21 @@ class TestCompoundTreeLocation(unittest.TestCase):
         self.assert_in_place(target, target_marker)
 
 
+class TestMovedCompoundSharing(unittest.TestCase):
+    """Moving a compound keeps the edges it shares with a part shared"""
+
+    def test_part_and_its_edges(self):
+        box = Box(1, 1, 1)
+        compound = Compound([box] + box.edges()[:3])
+        self.assertEqual(len(compound.edges()), 12)
+        for moved in (
+            compound.moved(Location((-20, -20))),
+            Pos(1, 2) * compound,
+            Compound([box] + box.edges()[:3]).move(Location((5, 0, 0))),
+        ):
+            self.assertEqual(len(moved.edges()), 12)
+            self.assertEqual(len(moved.vertices()), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

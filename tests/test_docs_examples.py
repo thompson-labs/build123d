@@ -17,6 +17,8 @@ import sys
 import tempfile
 import unittest
 
+import pytest
+
 _docs_dir = Path(os.path.abspath(os.path.dirname(__file__))).parent / "docs"
 
 _MOCK_OCP_VSCODE_CONTENTS = """
@@ -47,6 +49,87 @@ IGNORE_FILES = {
 
 # skip "ttt" as that is covered by test_examples.py
 IGNORE_DIRS = {"ttt", "_build", ".venv", "_static"}
+
+
+# Examples that a kernel other than OpenCASCADE cannot run yet, each with the
+# capability it lacks (see tests/port_triage.py; on OpenCASCADE these are
+# ordinary tests). Keyed by the path in docs, without the suffix.
+PORT_TRIAGE = {
+    "explanation/algebra_mode": pytest.mark.kernel_gap(
+        "boolean",
+        reason="the kernel can't fuse a sheet that shares an edge with another shell",
+    ),
+    "explanation/algebra_definition": pytest.mark.kernel_gap(
+        "boolean",
+        reason="the kernel can't fuse a sheet that shares an edge with another shell",
+    ),
+    "explanation/constraints_checks": pytest.mark.occt_only(
+        reason="reads a curve's degree with OCP's BRep_Tool"
+    ),
+    "explanation/geometry_and_topology": pytest.mark.kernel_gap(
+        "uv-face", reason="the parameter range of a cylinder's face as a uv face"
+    ),
+    "explanation/key_concepts": pytest.mark.occt_only(
+        reason="tests TopoDS_Shape.IsPartner on .wrapped"
+    ),
+    "explanation/surface_modeling_checks": pytest.mark.kernel_gap(
+        "surface-constraints", reason="a surface through given points"
+    ),
+    "how_to/assemblies": pytest.mark.occt_only(
+        reason="tests TopoDS_Shape.IsPartner on .wrapped"
+    ),
+    "how_to/import_export": pytest.mark.kernel_gap(
+        "step-units", reason="a STEP file in inches"
+    ),
+    "how_to/offsetting_faces": pytest.mark.kernel_gap(
+        "uv-write", reason="writes shapes into a face's parameter space"
+    ),
+    "how_to/projection/projection_examples": pytest.mark.kernel_gap(
+        "projection", reason="the shadow of a curved face"
+    ),
+    "how_to/slide_latch": pytest.mark.kernel_gap(
+        "history", reason="what an operation did to a vertex"
+    ),
+    "how_to/topology_selection/filter_nested": pytest.mark.kernel_gap(
+        "blend-corner",
+        reason="a chamfer round a hole whose lines and arcs meet at an angle",
+    ),
+    "how_to/topology_selection/selectors_operators": pytest.mark.kernel_gap(
+        "history", reason="what an operation did to a vertex"
+    ),
+    "reference/objects/text": pytest.mark.kernel_gap(
+        "stroke-fuse", reason="the stroke outlines of a single line 'w' meet at a round end"
+    ),
+    "reference/objects_1d_airfoil": pytest.mark.kernel_gap(
+        "spline-interpolation", reason="a periodic interpolated spline"
+    ),
+    "tutorials/beyond_extrude": pytest.mark.kernel_gap(
+        "occt-adaptor",
+        reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
+    ),
+    "tutorials/bicycle_tire": pytest.mark.kernel_gap(
+        "uv-write", reason="writes the tread into a face's parameter space"
+    ),
+    "tutorials/combining_solids": pytest.mark.kernel_gap(
+        "occt-adaptor",
+        reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
+    ),
+    "tutorials/projection_chalice": pytest.mark.kernel_gap(
+        "spline-interpolation", reason="a spline through points with sized tangents"
+    ),
+    "tutorials/spiral_ramp": pytest.mark.kernel_gap(
+        "projection", reason="the shadow of a curved face"
+    ),
+    "tutorials/stl_reconstruction": pytest.mark.kernel_gap(
+        "brep", reason="reads a BREP file"
+    ),
+    "tutorials/surface_heart_token": pytest.mark.kernel_gap(
+        "surface-constraints", reason="a surface through given points"
+    ),
+    "tutorials/surface_spitfire_wing": pytest.mark.kernel_gap(
+        "spline-interpolation", reason="a periodic interpolated spline"
+    ),
+}
 
 
 def generate_docs_example_test(path: Path):
@@ -128,10 +211,14 @@ for example in _docs_dir.rglob("*.py"):
         f"test_{str(rel_path.with_suffix('')).replace(os.sep, '_').replace('.', '_')}"
     )
 
+    example_test = generate_docs_example_test(example)
+    triage = PORT_TRIAGE.get(rel_path.with_suffix("").as_posix())
+    if triage is not None:
+        example_test = triage(example_test)
     setattr(
         TestDocsExamples,
         test_name,
-        generate_docs_example_test(example),
+        example_test,
     )
 
 if __name__ == "__main__":

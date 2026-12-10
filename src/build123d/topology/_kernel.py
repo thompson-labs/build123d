@@ -286,7 +286,7 @@ class Group:
             if self.placement is None:
                 self._placed = self.items
             else:
-                self._placed = tuple(moved(i, self.placement) for i in self.items)
+                self._placed = _moved_items(self.items, self.placement)
         return self._placed
 
     def moved(self, matrix: Matrix4) -> Group:
@@ -302,6 +302,46 @@ class Group:
 
     def __repr__(self) -> str:
         return f"<Group of {len(self.items)}>"
+
+
+def _moved_items(items: tuple, matrix: Matrix4) -> tuple:
+    """Items placed by ``matrix``, a view of a body that is also among the
+    items, or in a compound among them, staying a view of that body as
+    placed, so the two still share it"""
+    placed: list[Any] = [
+        None if isinstance(i, VIEWS) else moved(i, matrix) for i in items
+    ]
+    bodies: dict[int, Any] = {}
+    for item, done in zip(items, placed):
+        if done is not None:
+            _placed_bodies(item, done, bodies)
+    for index, item in enumerate(items):
+        if placed[index] is not None:
+            continue
+        body = bodies.get(id(item.body))
+        if body is None:
+            placed[index] = moved(item, matrix)
+        else:
+            placed[index] = getattr(body, _VIEW_LISTS[type(item)])()[item.index]
+    return tuple(placed)
+
+
+_VIEW_LISTS = {
+    sc.Face: "faces",
+    sc.Edge: "edges",
+    sc.Vertex: "vertices",
+    sc.Shell: "shells",
+}
+
+
+def _placed_bodies(old: Any, new: Any, found: dict[int, Any]) -> None:
+    """Pair each body of ``old`` with the same body in ``new``, ``old``
+    moved, by the identity of the old one"""
+    if isinstance(old, Body):
+        found[id(old)] = new
+    elif isinstance(old, Group) and isinstance(new, Group):
+        for item, done in zip(old.placed_items(), new.placed_items()):
+            _placed_bodies(item, done, found)
 
 
 EMPTY = Group()
@@ -630,6 +670,36 @@ def _unique(values: Iterable[Any]) -> list:
     return found
 
 
+def _free_curves_only(group: Group) -> bool:
+    """Does a compound hold only free edges and wires (and compounds of them)"""
+    return all(
+        (
+            _free_curves_only(item)
+            if isinstance(item, Group)
+            else isinstance(item, (Curve, sc.Wire))
+        )
+        for item in group.items
+    )
+
+
+def joined_ends(points: list) -> list:
+    """The ends of free curves with those at one place taken once
+
+    Free curves share no vertex values, but curves joined end to end, as a
+    line drawn in a BuildLine or curves added together, share their vertices
+    on OpenCASCADE: each place where curves meet is one vertex.
+    """
+    found: list = []
+    seen: set = set()
+    for point in points:
+        key = tuple(round(c / 1e-7) for c in point.xyz)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(point)
+    return found
+
+
 def _face_wires(face: sc.Face) -> list[Chain]:
     return [Chain(loop) for loop in face.loops()]
 
@@ -654,9 +724,12 @@ def entities(value: Any, kind: str) -> list:
                 if isinstance(item, Group):
                     found.extend(entities(item, kind))
             return found + [value]
-        return _unique(
+        found = _unique(
             sub for item in value.placed_items() for sub in entities(item, kind)
         )
+        if kind == "Vertex" and _free_curves_only(value):
+            found = joined_ends(found)
+        return found
     if kind == "Compound":
         return []
     if isinstance(value, Body):
@@ -1191,14 +1264,12 @@ def _fitted_ellipse(value: Any) -> FittedCurveType | None:
     if constant == 0 or np.any(-constant / values <= 0):
         return None
     radii = np.sqrt(-constant / values) * scale
-    # the major radius first, whichever sign the fitted conic came out with
-    order = np.argsort(radii)[::-1]
-    radii, vectors = radii[order], vectors[:, order]
-    major, minor = float(radii[0]), float(radii[1])
+    first = int(np.argmax(radii))  # the major axis (the conic's sign varies)
+    major, minor = float(radii[first]), float(radii[1 - first])
     if major > 1e6 or abs(major - minor) <= GEOM_TYPE_TOLERANCE:
         return None  # a line or a circle, read as such elsewhere
     centre = middle + scale * (x0 * frame[0] + y0 * frame[1])
-    x_dir = vectors[0, 0] * frame[0] + vectors[1, 0] * frame[1]
+    x_dir = vectors[0, first] * frame[0] + vectors[1, first] * frame[1]
     y_dir = np.cross(normal, x_dir)
     # the distance of each sample from the ellipse, to first order
     local = np.column_stack([(points - centre) @ x_dir, (points - centre) @ y_dir])

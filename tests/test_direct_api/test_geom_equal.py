@@ -98,7 +98,6 @@ class TestEdgeGeomEqualCircle:
 class TestEdgeGeomEqualEllipse:
     """Tests for Edge.geom_equal with ELLIPSE type."""
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_same_ellipse(self):
         el1 = Ellipse(10, 5)
         el2 = Ellipse(10, 5)
