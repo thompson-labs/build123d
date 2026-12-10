@@ -110,7 +110,6 @@ class TestEdge(unittest.TestCase):
         with self.assertRaises(ValueError):
             Edge.make_line((0, 0, 0), (0, 0, 1)).arc_center
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="interpolation at given parameters")
     def test_spline_with_parameters(self):
         spline = Edge.make_spline(
             points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], parameters=[0.0, 0.4, 1.0]
@@ -124,6 +123,57 @@ class TestEdge(unittest.TestCase):
             Edge.make_spline(
                 points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], tangents=[(1, 1, 0)]
             )
+
+    def test_spline_as_opencascade_interpolates(self):
+        """The interpolated curve is OpenCASCADE's: chord length parameters,
+        a knot at every point and its own scaling of the tangents"""
+        cases = [
+            (
+                dict(
+                    points=[(0, 0, 0), (30, 10, 20), (60, 0, 25), (70, 5, 0)],
+                    tangents=[(1, 0, 0), (0, 1, 0)],
+                ),
+                [(21.15454, 4.02675, 6.12643), (44.38686, 8.58049, 28.53712)],
+            ),
+            (
+                dict(
+                    points=[(0, 0, 0), (30, 10, 20), (60, 0, 25)],
+                    tangents=[(1, 0, 0), (1, 0, 0)],
+                    scale=False,
+                ),
+                [(12.52548, 3.50028, 4.86596), (27.59006, 9.98705, 18.35928)],
+            ),
+            (
+                dict(
+                    points=[(0, 0, 0), (10, 5, 0), (20, 0, 0), (30, 8, 0), (45, -2, 0)]
+                ),
+                [(9.41738, 5.21901, 0), (24.95956, 2.77702, 0)],
+            ),
+            (
+                dict(
+                    points=[(0, 0, 0), (10, 5, 0), (20, 0, 0), (30, 8, 0)],
+                    tangents=[(1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1)],
+                ),
+                [(7.24531, 2.15394, 0), (16.30460, 1.32249, 0)],
+            ),
+        ]
+        for arguments, expected in cases:
+            spline = Edge.make_spline(**arguments)
+            for u, point in zip((0.2, 0.5), expected):
+                found = spline.position_at(u, position_mode=PositionMode.PARAMETER)
+                self.assertAlmostEqual(found, point, 3)
+
+    def test_spline_with_tangents_inside_only(self):
+        """Ends given no tangent take that of the curve through the points
+        nearest them; a tangent given inside is kept"""
+        points = [(0, 0, 0), (3, 1, 0), (5, 4, 0)]
+        spline = Edge.make_spline(points, tangents=[None, (1, 1, 0), None])
+        for point in points:
+            self.assertAlmostEqual(spline.distance_to(Vector(point)), 0, 6)
+        direction = spline.tangent_at(Vector(3, 1, 0))
+        self.assertAlmostEqual(direction, Vector(1, 1, 0).normalized(), 5)
+        with self.assertRaises(ValueError):
+            Edge.make_spline([(0, 0), (1, 1)], tangents=[None, (1, 0)])
 
     @pytest.mark.kernel_gap("spline-approximation", reason="smoothing weights")
     def test_spline_approx(self):

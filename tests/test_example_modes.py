@@ -66,9 +66,6 @@ PORT_TRIAGE = {
     "bracelet": pytest.mark.kernel_gap(
         "gordon-point", reason="the band is a Gordon surface through a point"
     ),
-    "canadian_flag": pytest.mark.kernel_gap(
-        "surface-from-points", reason="the flag is a surface fitted to a grid of points"
-    ),
     "cast_bearing_unit": pytest.mark.kernel_gap(
         "draft", reason="the kernel cannot offset a face of the drafted housing"
     ),
@@ -80,13 +77,11 @@ PORT_TRIAGE = {
     # 1309.998 for this kernel's, which this kernel gives) is larger
     "loft": pytest.mark.occt_only(reason="asserts OpenCASCADE's offset volume"),
     "maker_coin": pytest.mark.kernel_gap(
-        "fillet", reason="the kernel refuses the radius 2 fillet along the detents' edges"
-    ),
-    "roller_coaster": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
+        "fillet-size",
+        reason="the kernel builds the detents' fillet only below radius 0.5",
     ),
     "tea_cup": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
+        "offset-arc", reason="the cup's wall is offset with rounded corners"
     ),
     "toy_truck": pytest.mark.kernel_gap(
         "fillet-tight-arc", reason="a fillet of radius 1 along a corner arc of 0.3"
