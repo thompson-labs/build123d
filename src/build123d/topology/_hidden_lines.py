@@ -200,13 +200,8 @@ def _line_pieces(pieces: list) -> list[_Piece]:
 
 
 def _beyond_visible(edge: Any, visible: list, tolerance: float) -> Any:
-    """``edge``, a hidden line, without a stretch at either end that a
-    visible line draws
-
-    Where two unfused bodies share an edge, each body's copy carries its own
-    estimate of where the edge passes out of sight; a hidden piece can then
-    start a little before the visible piece of the other copy ends.
-    """
+    """``edge``, a hidden line, without a stretch at either end that one of
+    the ``visible`` lines draws"""
     box = edge.bounding_box(optimal=False)
     for line in visible:
         if not box.intersects(line.bounding_box(optimal=False), tolerance):
@@ -478,10 +473,19 @@ def drawing_view(
     lines = view_lines(shape, eye - centre, up, centre, focus)
 
     tolerance = one_d.TOLERANCE
-    visible = [e.to_analytic() for e in lines.visible + lines.covered_visible]
+    settled_visible = [e.to_analytic() for e in lines.visible]
+    covered_visible = [e.to_analytic() for e in lines.covered_visible]
+    visible = settled_visible + covered_visible
+    # Where two unfused bodies share an edge, each body's copy carries its own
+    # estimate of where the edge passes out of sight: a hidden piece of one
+    # copy stops where a visible piece of the other ends. (A hidden line that
+    # merely falls in part on another visible line is drawn whole.)
     hidden = [
-        e.to_analytic()
-        for e in lines.hidden + lines.hidden_smooth + lines.covered_hidden
+        _beyond_visible(e.to_analytic(), covered_visible, tolerance)
+        for e in lines.hidden + lines.hidden_smooth
+    ] + [
+        _beyond_visible(e.to_analytic(), visible, tolerance)
+        for e in lines.covered_hidden
     ]
     # The same line can be drawn more than once: in the pieces of an edge, as
     # the join of unfused parts, or hidden under a visible line. Keep each
@@ -491,5 +495,4 @@ def drawing_view(
     )
     hidden = one_d._drop_subset_edges(hidden, visible, tolerance)
     hidden = one_d._merge_edges(hidden, tolerance)
-    hidden = [_beyond_visible(edge, visible, tolerance) for edge in hidden]
     return one_d.DrawingViewOutput(ShapeList(visible), ShapeList(hidden))
