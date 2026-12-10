@@ -1961,7 +1961,11 @@ def _bend_pairs(faces: ShapeList[Face]) -> list[tuple[Face, Face, float]]:
         # every cylinder has an axis and a radius; the None is for the others
         axis, other = first.axis_of_rotation, second.axis_of_rotation
         assert axis is not None and other is not None
-        if not axis.is_coaxial(other):
+        # the two surfaces of a bend may have their axes either way round
+        if not (
+            axis.is_coaxial(other)
+            or axis.is_coaxial(Axis(other.position, -other.direction))
+        ):
             continue
         spans = [
             [(Vector(v) - axis.position).dot(axis.direction) for v in face.vertices()]

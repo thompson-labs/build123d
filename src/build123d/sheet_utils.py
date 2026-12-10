@@ -798,6 +798,17 @@ def _unfolded_face(
     )
 
 
+def _normal_at(face: Any, point: Vector) -> Vector:
+    """The normal of a planar or cylindrical face at a point of its surface,
+    from the recognised surface rather than a search for the point"""
+    if kernel.surface_type(face).kind != "cylinder":
+        return _topods_face_normal(face)
+    cylinder = _CylinderMap.of(face)
+    offset = _vector_of(point) - cylinder.origin
+    radial = offset - np.dot(offset, cylinder.axis) * cylinder.axis
+    return Vector(*(radial * cylinder.sign)).normalized()
+
+
 def _require_tangent(edge: Any, first: Any, second: Any):
     """Refuse a fold with no bend in it.
 
@@ -815,10 +826,7 @@ def _require_tangent(edge: Any, first: Any, second: Any):
     low, high = edge.interval
     middle = Vector(*edge.point_at((low + high) / 2))
     kinds = [kernel.surface_type(face).kind for face in (first, second)]
-    normals = [
-        Vector(*_ev.face_normal_at_point(face, tuple(middle))).normalized()
-        for face in (first, second)
-    ]
+    normals = [_normal_at(face, middle) for face in (first, second)]
     if normals[0].cross(normals[1]).length < TANGENT_TOLERANCE:
         return
     angle = degrees(acos(min(1.0, abs(normals[0].dot(normals[1])))))

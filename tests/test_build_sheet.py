@@ -6,6 +6,8 @@ import unittest
 from math import asin, copysign, cos, degrees, pi, radians, sin, sqrt, tan
 from unittest.mock import PropertyMock, patch
 
+import pytest
+
 from build123d import *
 from build123d.geometry import TOLERANCE
 from build123d.operations_sheet import (
@@ -545,6 +547,21 @@ class TestSolidCutters(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be coplanar"):
             self.flanged(lambda bs: insert(orphan, mode=Mode.SUBTRACT))
 
+    @staticmethod
+    def hole_length(sheet) -> float:
+        """The length of the holes' rims, however they are joined to the
+        outline: each of these holes just touches the sheet's edge"""
+        return sum(
+            edge.length
+            for edge in sheet.edges().filter_by(GeomType.CIRCLE)
+            if abs(edge.radius - 5) < 1e-6
+        )
+
+    @pytest.mark.differs_valid(
+        reason="each hole touches the outline at a point, and the kernel joins "
+        "it to the outer loop there rather than keeping it an inner wire; the "
+        "holes' rims are counted by length instead"
+    )
     def test_part_objects_cut_as_solids(self):
         """Hole and friends work in BuildSheet now that Solids can cut"""
         with BuildSheet(thickness=1, bend_radius=2) as bs:
@@ -555,9 +572,14 @@ class TestSolidCutters(unittest.TestCase):
 
         sheet = bs.sheet
         self.assertSheetGeometry(sheet)
-        self.assertEqual(sum(len(f.inner_wires()) for f in sheet.faces()), 4)
+        self.assertAlmostEqual(self.hole_length(sheet), 4 * 2 * pi * 5, 5)
         self.assertAlmostEqual(sheet.area, 100 * 60 - 4 * pi * 25, 5)
 
+    @pytest.mark.differs_valid(
+        reason="each hole touches the outline at a point, and the kernel joins "
+        "it to the outer loop there rather than keeping it an inner wire; the "
+        "holes' rims are counted by length instead"
+    )
     def test_hole_through_a_flanged_sheet(self):
         with BuildSheet(thickness=1, bend_radius=2) as bs:
             with BuildSketch():
@@ -570,7 +592,7 @@ class TestSolidCutters(unittest.TestCase):
                 Hole(5)
 
         self.assertSheetGeometry(bs.sheet)
-        self.assertEqual(sum(len(f.inner_wires()) for f in bs.sheet.faces()), 4)
+        self.assertAlmostEqual(self.hole_length(bs.sheet), 4 * 2 * pi * 5, 5)
 
     def test_part_object_needs_subtract_mode(self):
         with self.assertRaisesRegex(ValueError, "only as cutters"):
@@ -584,6 +606,11 @@ class TestSolidCutters(unittest.TestCase):
             with BuildSheet(thickness=1):
                 Hole(5)
 
+    @pytest.mark.kernel_gap(
+        "thicken",
+        reason="the holes touch the outline, and the kernel cannot thicken a "
+        "face whose outer loop touches itself (the offset's walls meet)",
+    )
     def test_holes_survive_thickening(self):
         with BuildPart() as bp:
             with BuildSheet(thickness=1, bend_radius=2) as bs:
