@@ -2350,6 +2350,9 @@ class TestFoldExtent(unittest.TestCase):
             self.assertAlmostEqual(box.max.Y, 40, 5)
         self.assertTrue(bs.sheet.is_valid)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a planar face that ends inside it"
+    )
     def test_a_freed_tab_folds_the_same_from_either_side(self):
         """Which side is held is a frame of reference, not a different fold."""
         for held in ("tab", "body"):

@@ -317,7 +317,7 @@ def bend_allowance(
 # developed through samples of it.
 
 # samples of a curve on a cylinder that is neither a ruling nor a parallel
-_CURVE_SAMPLES = 65
+_CURVE_SAMPLES = 129
 
 
 def _vector_of(point: Any) -> np.ndarray:

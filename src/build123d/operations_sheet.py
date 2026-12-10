@@ -2218,15 +2218,21 @@ def _cut_corner_relief(
     if relief_type is ReliefType.CONSTANT_WIDTH:
         cutter = _constant_width_cutter(shell, at, depth)
         cut = shell.cut(cutter)
-        if isinstance(cut, Shell):
-            result = cut
+        # the faces left, sewn into the pieces they make
+        pieces = (
+            [cut]
+            if isinstance(cut, Shell)
+            else [Shell._make_sheet(group) for group in Face.sew_faces(cut.faces())]
+        )
+        if len(pieces) == 1:
+            result = pieces[0]
         else:
             # Flanges closed over the corner with a negative gap cross the
             # line of the relief, and the slot cuts free what lies beyond it.
             # That falls out of the blank as it is cut, so only the piece
             # the base is part of is kept
             far = max(base.vertices(), key=lambda v: (Vector(v) - corner).length)
-            result = min(cut.shells(), key=lambda piece: piece.distance_to(far))
+            result = min(pieces, key=lambda piece: piece.distance_to(far))
     elif profile is not None:
         if offset:
             # the corner's flat axes are the miter line turned 45 degrees each

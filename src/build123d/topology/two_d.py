@@ -362,13 +362,18 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         # 2D + 2D: Common (coplanar overlap) AND Section (crossing curves)
         if isinstance(other, (Face, Shell)):
-            if not _coplanar_shapes(self, other):
+            if self.distance_to(other) > tolerance:
+                pass  # faces clear of each other share nothing
+            elif not _coplanar_shapes(self, other):
                 raise gap("section", "the curves where two faces cross")
-            # Coplanar faces only overlap: their common area is the answer
-            common_faces = self._bool_op_list((self,), (other,), "intersect").expand()
-            results.extend(common_faces)
-            if not common_faces and self.distance_to(other) <= tolerance:
-                raise gap("section", "the edges where two coplanar faces meet")
+            else:
+                # Coplanar faces only overlap: their common area is the answer
+                common_faces = self._bool_op_list(
+                    (self,), (other,), "intersect"
+                ).expand()
+                results.extend(common_faces)
+                if not common_faces:
+                    raise gap("section", "the edges where two coplanar faces meet")
 
         # 2D + Edge: Section for intersection
         elif isinstance(other, (Edge, Wire)):
