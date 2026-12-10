@@ -67,3 +67,39 @@ class TestRoundsTurningRoundAnEdge:
         # OCCT's volume for the same round
         assert rounded.volume == pytest.approx(52.9556075, rel=1e-6)
         assert rounded.volume < disc.volume
+
+
+def _helical_groove_path(radius=7.0, pitch=0.8, pieces=12):
+    """One turn of a helix as cubic Bezier pieces"""
+    step = 2 * math.pi / pieces
+    reach = 4 / 3 * math.tan(step / 4) * radius
+    edges = []
+    for i in range(pieces):
+        a0, a1 = i * step, (i + 1) * step
+        z0, z1 = pitch * a0 / (2 * math.pi), pitch * a1 / (2 * math.pi)
+        p0 = Vector(radius * math.cos(a0), radius * math.sin(a0), z0)
+        p3 = Vector(radius * math.cos(a1), radius * math.sin(a1), z1)
+        t0 = Vector(-math.sin(a0), math.cos(a0), (z1 - z0) / (3 * reach))
+        t1 = Vector(-math.sin(a1), math.cos(a1), (z1 - z0) / (3 * reach))
+        edges.append(Edge.make_bezier(p0, p0 + t0 * reach, p3 - t1 * reach, p3))
+    return Wire(edges)
+
+
+class TestSmoothEdgeTest:
+    def test_creases_of_a_helical_groove(self):
+        """Telling a crease from a smooth edge, which a fillet does for the
+        edges running on from those it rounds, looks for the point of each
+        face nearest the edge. Where that search fails on a face cut by a
+        helical groove, the edge is judged by the face's normal at the
+        point instead of failing the fillet."""
+        from build123d.topology.three_d import _is_smooth
+
+        path = _helical_groove_path()
+        start = path.edges()[0]
+        section = Plane(origin=start.position_at(0), z_dir=start.tangent_at(0)) * Circle(0.35)
+        groove = sweep(section, path=path, is_frenet=False)
+        drum = Pos(0, 0, -1) * Cylinder(7.2, 3.8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        body = drum - groove
+        judged = [_is_smooth(edge.wrapped) for edge in body.edges()]
+        # the groove's lips are creases; the joins of its pieces are smooth
+        assert not all(judged) and any(judged)

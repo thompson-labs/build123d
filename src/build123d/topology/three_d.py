@@ -137,12 +137,33 @@ def _is_smooth(edge: Any) -> bool:
         point = edge.point_at(start + (end - start) * fraction)
         normals = []
         for face in faces:
-            _, (u, v), _ = face.closest_point(point)
-            normals.append(face.normal_at(u, v))
+            normal = _face_normal_near(face, point)
+            if normal is None:
+                return False  # unknown: take it as a crease, for the blend to judge
+            normals.append(normal)
         cosine = sum(a * b for a, b in zip(*normals))
         if cosine < math.cos(math.radians(0.5)):
             return False
     return True
+
+
+def _face_normal_near(face: Any, point: Any) -> Any:
+    """The outward normal of ``face`` at the point of it nearest ``point``, a
+    point on one of its edges; None where the kernel finds no such point"""
+    try:
+        _, (u, v), _ = face.closest_point(point)
+        return face.normal_at(u, v)
+    except KernelGapError:
+        raise
+    except KernelError:
+        # the search for the nearest point over the whole surface can fail
+        # where a point of the face itself is still found
+        try:
+            return face.normal_at_point(point)
+        except KernelGapError:
+            raise
+        except KernelError:
+            return None
 
 
 def _tangent_chains(edges: list) -> list:
