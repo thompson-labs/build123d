@@ -1067,12 +1067,23 @@ def surface_type(value: Any) -> Any:
     side of an arc mirrored in a sketch and extruded). A sphere it finds
     only within the tolerance is tested against the cone through the
     samples, which is taken where it fits far closer; a blend it does not
-    recognise is tested against that cone too.
+    recognise is tested against that cone too. A cone whose half angle is
+    rounding noise is read as the cylinder it is.
     """
     view = face_view(value)
     found = view.surface_type(GEOM_TYPE_TOLERANCE)
     if found.kind in ("bspline", "sweep"):
         cylinder = _fitted_cylinder(view, found.stored)
+        if cylinder is not None:
+            return cylinder
+    if (
+        found.kind == "cone"
+        and found.half_angle is not None
+        and abs(found.half_angle) < _FLAT_CONE_ANGLE
+    ):
+        # a round the kernel stores as a cone whose angle is rounding noise
+        # (a fillet at a corner that turns a degree or two) is a cylinder
+        cylinder = _cylinder_of_flat_cone(view, found)
         if cylinder is not None:
             return cylinder
     if found.kind == "sphere" and not found.exact:
@@ -1158,6 +1169,31 @@ def _fitted_cylinder(view: Any, stored: str) -> FittedSurfaceType | None:
         radius,
         stored,
     )
+
+
+# A cone's half angle below which it is a cylinder: the radius changes by
+# less than 1e-9 per unit along the axis
+_FLAT_CONE_ANGLE = 1e-9
+
+
+def _cylinder_of_flat_cone(view: Any, cone: Any) -> FittedSurfaceType | None:
+    """The cylinder a cone with a vanishing angle is: on the axis and radius
+    its label gives, where it gives them, otherwise fitted to the face"""
+    if (
+        cone.source == "label"
+        and cone.origin is not None
+        and cone.axis is not None
+        and cone.radius is not None
+        and cone.radius > 0
+    ):
+        return FittedSurfaceType(
+            "cylinder",
+            tuple(float(v) for v in cone.origin),
+            tuple(float(v) for v in cone.axis),
+            float(cone.radius),
+            cone.stored,
+        )
+    return _fitted_cylinder(view, cone.stored)
 
 
 def _fitted_cone(

@@ -55,3 +55,20 @@ class TestNarrowChamferCone:
             assert abs(cone.semi_angle) == pytest.approx(45, abs=1e-4)
         # the two chamfer faces upstream makes, 58.351 each
         assert sum(f.area for f in cones) == pytest.approx(2 * 58.351, rel=1e-4)
+
+
+class TestShallowCornerFillet:
+    def test_fillet_at_a_shallow_corner_is_a_cylinder(self):
+        """A round of an edge where a profile turns a couple of degrees is a
+        cylinder, though the kernel can store it as a cone whose angle is
+        rounding noise"""
+        outline = [(0, 0), (11, 5), (20.5, 9), (20.5, -10), (0, -10)]
+        face = make_face(Polyline(*[(x, 0, z) for x, z in outline], close=True))
+        solid = extrude(face, amount=19, dir=(0, 1, 0))
+        corner = [e for e in solid.edges().filter_by(Axis.Y) if e.center().X == pytest.approx(11)]
+        rounded = fillet(corner, 2.2)
+        assert not rounded.faces().filter_by(GeomType.CONE)
+        rounds = rounded.faces().filter_by(GeomType.CYLINDER)
+        assert len(rounds) == 1
+        assert rounds[0].radius == pytest.approx(2.2)
+        assert rounds[0].semi_angle is None
