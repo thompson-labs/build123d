@@ -388,7 +388,14 @@ def _traced(path: Wire, width: float) -> Face | None:
             inner = wire.offset_2d(half, "inside", "intersection", normal=normal)
             if len(outer) != 1:
                 return None
-            ring = Face(_sheets.planar_face(outer[0], inner[:1]))
+            # the kernel's offset may extend a side into a corner as pieces of
+            # its line: made one, as OCCT's offset has them
+            ring = Face(
+                _sheets.planar_face(
+                    _sheets.tidied_loop(outer[0]),
+                    [_sheets.tidied_loop(w) for w in inner[:1]],
+                )
+            )
             return -ring if ring.normal_at().dot(up) < 0 else ring
         left = wire.offset_2d(half, "left", "intersection", normal=normal)
         right = wire.offset_2d(half, "right", "intersection", normal=normal)
