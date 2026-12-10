@@ -239,7 +239,6 @@ class TestCylinderFrame(unittest.TestCase):
             written.normal_at(centre).dot(self.surface.normal_at(centre)), 0.999
         )
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_faces_are_oriented_correctly(self):
         for planar in Text("ab", 4).faces():
             (written,) = self.frame.write_face(planar)
@@ -616,7 +615,6 @@ class TestCylinderFrame(unittest.TestCase):
         self.assertTrue(written.is_valid)
         self.assertAlmostEqual(written.area, planar.area, 5)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_written_faces_work_in_booleans(self):
         cylinder = Cylinder(5, 10)
         letters = [self.frame.write_face(f)[0] for f in Text("Hi", 4).faces()]

@@ -42,7 +42,6 @@ from build123d.topology.silhouette import _edge_on
 
 
 class TestProjection(unittest.TestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_flat_projection(self):
         sphere = Solid.make_sphere(50)
         projection_direction = Vector(0, -1, 0)
@@ -68,7 +67,6 @@ class TestProjection(unittest.TestCase):
         self.assertAlmostEqual(bbox.min, (-3, -3, -2), 2)
         self.assertAlmostEqual(bbox.max, (3, 3, -2), 2)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_projection(self):
         sphere = Solid.make_sphere(50)
         arch_path = (
@@ -89,7 +87,6 @@ class TestProjection(unittest.TestCase):
         self.assertEqual(len(projected_text.solids()), 0)
         self.assertEqual(len(projected_text.faces()), 3)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_projection_onto_a_hollow_shape(self):
         """A letter stood exactly on the wall of a hollow shape could come
         back on the inside of the far wall; it is now stood clear of the
@@ -292,7 +289,6 @@ class TestProjectionCore(unittest.TestCase):
         self.assertAlmostEqual(column.bounding_box().min.Z, 0, 5)
         self.assertAlmostEqual(column.volume, 4 * 4 * 5 - pi * 2, 5)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_free_vertices_from_sewing_are_ignored(self):
         """Sewing the target fragments of a glyph on a sphere hands back one
         of the glyph's vertices as a free sub-shape beside the two faces"""
