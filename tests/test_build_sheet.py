@@ -523,6 +523,22 @@ class TestSolidCutters(unittest.TestCase):
         self.assertTrue(bp.part.is_valid)
         self.assertEqual(len(bp.part.solids()), 1)
 
+    def test_thickened_sides_follow_the_sheet_faces(self):
+        # each end of the flat, the bend and the wall has its own side face
+        parameters = SheetMetalParameters(thickness=1, bend_radius=2)
+        sheet = flange(
+            Rectangle(60, 40).edges().sort_by(Axis.X)[-1],
+            length=15,
+            sheet_parameters=parameters,
+        )
+        part = thicken(sheet, sheet_parameters=parameters)
+
+        self.assertTrue(part.is_valid)
+        self.assertEqual((len(part.faces()), len(part.edges())), (14, 28))
+        self.assertAlmostEqual(
+            part.volume, sheet.unfold(parameters).flat.area * 1, places=5
+        )
+
     def test_solid_needs_subtract_mode(self):
         punch = Pos(0, 0, -5) * Cylinder(4, 20)
         for mode in (Mode.ADD, Mode.REPLACE):

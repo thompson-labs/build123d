@@ -458,6 +458,42 @@ upstream:
 - `single_line_width` outlines strokes with `offset_2d`; a stroke too wide for
   the kernel's open-curve offset raises `gap("offset-2d")`.
 
+### Sheet metal
+
+`sheet_utils.py`, `operations_sheet.py` and `build_sheet.py` work on kernel
+values only:
+
+- **Development.** A plane develops by a frame fixed by the plane alone
+  (origin the foot of the perpendicular from the world origin, x
+  `_sheets.default_x_dir(normal)`), a cylinder by its recognised axis made
+  canonical (largest component positive, origin nearest the world origin),
+  with x the arc length at the developed radius and y along the axis. The
+  surface's own parameterisation is not used there: the kernel's may run u
+  along a cylinder's axis, and a face rebuilt by a boolean may come back on
+  another frame. Unfold lays the largest flat by its surface frame, as
+  upstream does, and places the rest by their shared edges; only planes and
+  cylinders unfold, the rest is refused with `gap("unfold")`.
+- **Rolling** a developed face back maps its loops onto the cylinder
+  (circles stay exact arcs, other curves are sampled) and trims the surface
+  with `sc.face_on_surface`. That face carries a loose tolerance and
+  `sc.sew` takes the tolerance of the first body it sews, so the rolled face
+  is given its carrier's tolerance first (`_with_tolerance_of`).
+- **Sewing** keeps no record; `history.sewn_record` reads one from the
+  geometry (faces by centre and area, edges by lying on one another), and
+  `_in_sheet` finds an edge or face of an older sheet in the current one by
+  its geometry, so a selection made before an operation still applies.
+- **Booleans of shells** resew their faces into shells, and a cut also
+  removes the faces lying on a cutter's boundary (`Shell._bool_op`,
+  `Face._bool_op`). A shell's split pieces are shells.
+- **Thickening** tries `sc.thicken` on the whole sheet, else thickens it
+  face by face and fuses the slabs. The kernel merges the coplanar side
+  faces of a flat and the bend beside it; `side_faces_split` imprints them
+  apart again along the lines where the sheet's faces meet its rim.
+- **Gaps met:** `split` (a face split by a surface), `section` (coplanar
+  faces touching along an edge, two cylinders), `thicken` (a sheet whose
+  walls meet once offset), `history` (what an operation did to a vertex)
+  and `unfold`.
+
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
 `topology/history.py` keeps what an operation did to its inputs' sub-shapes
