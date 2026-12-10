@@ -90,7 +90,7 @@ from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
 from .history import ShapeHistory
 from . import _kernel as kernel
-from . import _hidden_lines
+from . import _contacts, _hidden_lines, _sheets
 from ._kernel import (
     Body,
     Group,
@@ -599,8 +599,9 @@ class Mixin3D(Shape[TOPODS]):
             include_touched: if True, include boundary contacts
                 (shapes touching the solid's surface without penetrating)
         """
-        # Convert geometry objects to shapes
-        other = Shape.as_shape(other)
+        # Convert geometry objects to shapes, an Axis or a Plane reaching
+        # past the whole of this shape
+        other = _contacts.bounded(other, self)
 
         def filter_redundant_touches(items: ShapeList) -> ShapeList:
             """Remove vertices/edges that lie on higher-dimensional results."""
@@ -1075,8 +1076,17 @@ class Solid(Mixin3D[Body]):
                         results.append(ov)
                         break
 
-            # Use BRepExtrema to find all tangent contacts (edge tangent to surface)
-            raise gap("touch", "the tangent contacts of an edge with a solid")
+            # Find the contacts of the edge with each face: where it touches
+            # or crosses the surface
+            other_bb = other.bounding_box(optimal=False)
+            curves = _sheets.curves_of(other.wrapped)
+            for sf, sf_bb in self_faces:
+                if not sf_bb.intersects(other_bb, tolerance):
+                    continue
+                for point in _contacts.curves_face_contacts(curves, sf, tolerance)[1]:
+                    new_vertex = Vertex(*point)
+                    if not is_duplicate(new_vertex, results):
+                        results.append(new_vertex)
 
         elif isinstance(other, Vertex):
             # Solid + Vertex: check if vertex is on boundary

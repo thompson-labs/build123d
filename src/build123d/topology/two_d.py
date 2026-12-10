@@ -107,7 +107,7 @@ from .one_d import (
 from . import _evaluate as _ev
 from . import _kernel as kernel
 from ._kernel import Chain, KernelGapError, gap, sc
-from . import _sheets
+from . import _contacts, _sheets
 from .shape_core import (
     TOPODS,
     Shape,
@@ -348,12 +348,32 @@ class Mixin2D(ABC, Shape[TOPODS]):
             include_touched: if True, include boundary contacts
                 (only relevant when Solids are involved)
         """
-        # Convert geometry objects to shapes
-        other = Shape.as_shape(other)
+        # Convert geometry objects to shapes, an Axis or a Plane reaching
+        # past the whole of this shape
+        other = _contacts.bounded(other, self)
+
+        def filter_edges(
+            section_edges: ShapeList[Edge], common_edges: ShapeList[Edge]
+        ) -> ShapeList[Edge]:
+            """Filter section edges, keeping only edges not on common face boundaries."""
+            section_bboxes = [(e, e.bounding_box(optimal=False)) for e in section_edges]
+            common_bboxes = [
+                (ce, ce.bounding_box(optimal=False)) for ce in common_edges
+            ]
+            filtered: ShapeList = ShapeList()
+            for edge, edge_bbox in section_bboxes:
+                is_common = any(
+                    edge_bbox.intersects(ce_bbox, tolerance)
+                    and edge.distance_to(ce) <= tolerance
+                    for ce, ce_bbox in common_bboxes
+                )
+                if not is_common:
+                    filtered.append(edge)
+            return filtered
 
         results: ShapeList = ShapeList()
 
-        # Trim infinite edges before OCCT operations
+        # Trim infinite edges before kernel operations
         if isinstance(other, Edge) and other.is_infinite:
             bbox = self.bounding_box(optimal=False)
             other = other.trim_infinite(
@@ -362,27 +382,51 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         # 2D + 2D: Common (coplanar overlap) AND Section (crossing curves)
         if isinstance(other, (Face, Shell)):
-            if not _coplanar_shapes(self, other):
-                raise gap("section", "the curves where two faces cross")
-            # Coplanar faces only overlap: their common area is the answer
-            common_faces = self._bool_op_list((self,), (other,), "intersect").expand()
+            # Common for coplanar overlap
+            common_faces = ShapeList()
+            if _may_overlap(self, other, tolerance):
+                common_faces = self._bool_op_list(
+                    (self,), (other,), "intersect"
+                ).expand()
             results.extend(common_faces)
-            if not common_faces and self.distance_to(other) <= tolerance:
-                raise gap("section", "the edges where two coplanar faces meet")
+
+            # Section for crossing curves (only edges, not vertices)
+            # Vertices are boundary contacts (touch), not intersections
+            crossings, _touching = _contacts.face_crossings(self, other, tolerance)
+            section_edges = ShapeList(Edge(c) for c in crossings)
+
+            if not common_faces:
+                # No coplanar overlap - all section edges are valid crossings
+                results.extend(section_edges)
+            else:
+                # Filter out edges on common face boundaries
+                # (Section returns boundary of overlap region which are not crossings)
+                common_edges: ShapeList[Edge] = ShapeList()
+                for face in common_faces:
+                    common_edges.extend(face.edges())
+                results.extend(filter_edges(section_edges, common_edges))
 
         # 2D + Edge: Section for intersection
         elif isinstance(other, (Edge, Wire)):
-            faces = self.faces()
-            if not all(f.is_planar for f in faces):
-                raise gap("section", "where an edge meets a curved face")
-            for face in faces:
+            curves = _sheets.curves_of(other.wrapped)
+            curved: ShapeList = ShapeList()
+            for face in self.faces():
+                if not face.is_planar:
+                    curved.append(face)
+                    continue
                 view = kernel.face_view(face.wrapped)
-                for curve in _sheets.curves_of(other.wrapped):
+                for curve in curves:
                     pieces, points = _sheets.curve_on_planar_face(
                         view, curve, max(tolerance, 1e-7)
                     )
                     results.extend(Edge(piece) for piece in pieces)
                     results.extend(Vertex(*point) for point in points)
+            for face in curved:
+                pieces, points = _contacts.curves_face_contacts(
+                    curves, face, max(tolerance, 1e-7)
+                )
+                results.extend(Edge(piece) for piece in pieces)
+                results.extend(Vertex(*point) for point in points)
 
         # 2D + Vertex: point containment on surface
         elif isinstance(other, Vertex):
@@ -429,6 +473,17 @@ class Mixin2D(ABC, Shape[TOPODS]):
             ShapeList of contact shapes (Vertex only for 2D+2D)
         """
 
+        # Helper functions for common geometric checks
+        def vertex_on_edges(v: Vertex, edges: Iterable[Edge]) -> bool:
+            return any(v.distance_to(e) <= tolerance for e in edges)
+
+        def vertex_on_faces(v: Vertex, faces: Iterable[Face]) -> bool:
+            return any(v.distance_to(f) <= tolerance for f in faces)
+
+        def is_duplicate(v: Vertex, vertices: Iterable[Vertex]) -> bool:
+            vec = Vector(v)
+            return any(vec == Vector(ov) for ov in vertices)
+
         results: ShapeList = ShapeList()
 
         if isinstance(other, (Face, Shell)):
@@ -448,9 +503,41 @@ class Mixin2D(ABC, Shape[TOPODS]):
             elif found_edges is None:  # for mypy
                 found_edges = ShapeList()
 
-            # the contact points of two faces need the kernel's touch query
-            if found_faces or found_edges or self.distance_to(other) <= tolerance:
-                raise gap("touch", "the points where two faces touch")
+            # The contact points: corners of one on the other, and the
+            # points where the faces touch without crossing
+            candidates = list(
+                _contacts.face_crossings(self, other, tolerance)[1]
+            )
+            for first, second in ((self, other), (other, self)):
+                candidates.extend(
+                    tuple(v)
+                    for v in first.vertices()
+                    if v.distance_to(second) <= tolerance
+                )
+            found_vertices: ShapeList = ShapeList()
+            for point in candidates:
+                new_vertex = Vertex(*point)
+
+                # Skip duplicates early (cheap check)
+                if is_duplicate(new_vertex, found_vertices):
+                    continue
+
+                # Skip edge-edge intersections, but allow corner touches
+                if (
+                    vertex_on_edges(new_vertex, self.edges())
+                    and vertex_on_edges(new_vertex, other.edges())
+                    and not is_duplicate(new_vertex, self.vertices())
+                    and not is_duplicate(new_vertex, other.vertices())
+                ):
+                    continue
+
+                # Filter: only keep vertices that are not boundaries of
+                # higher-dimensional contacts (faces or edges)
+                if not vertex_on_faces(
+                    new_vertex, found_faces
+                ) and not vertex_on_edges(new_vertex, found_edges):
+                    results.append(new_vertex)
+                    found_vertices.append(new_vertex)
 
         # Face + Edge/Vertex: no touch (intersect already covers dim 0)
         # Delegate to other shapes (Compound iterates, others return empty)
@@ -3368,6 +3455,39 @@ def _coincide(first: Face, second: Face) -> bool:
             for i in range(9):
                 if view.project_point(tuple(edge @ (i / 8)), 1e-5) is None:
                     return False
+    return True
+
+
+def _may_overlap(first: Shape, second: Shape, tolerance: float) -> bool:
+    """Can two 2D shapes share area: do some faces of each lie on one
+    surface (only then is their common part more than curves)"""
+    first_faces = first.faces()
+    second_faces = second.faces()
+    for face in first_faces:
+        plane = face.is_planar
+        for other in second_faces:
+            if plane is not None:
+                if other.is_planar is not None and other.is_coplanar(plane):
+                    return True
+                continue
+            if other.is_planar is None and _same_surface(face, other, tolerance):
+                return True
+    return False
+
+
+def _same_surface(first: Face, second: Face, tolerance: float) -> bool:
+    """Does a sample of points of one curved face lie on the other's surface"""
+    if first.geom_type != second.geom_type:
+        return False
+    view = kernel.face_view(first.wrapped)
+    other = kernel.face_view(second.wrapped)
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    for u in (0.25, 0.5, 0.75):
+        for v in (0.25, 0.5, 0.75):
+            point = view.point_at(u0 + u * (u1 - u0), v0 + v * (v1 - v0))
+            found = other.closest_point(point)
+            if found[2] > max(tolerance, 1e-7) * 10:
+                return False
     return True
 
 
