@@ -20,8 +20,6 @@ from build123d.topology import Compound, Part, Solid
 from build123d.geometry import Axis, Color, Location, Plane, Vector, VectorLike
 from build123d.joints import RigidJoint
 from build123d.mesher import Mesher
-from OCP.BRep import BRep_Tool
-from OCP.TopLoc import TopLoc_Location
 
 
 def temp_3mf_file():
@@ -224,6 +222,7 @@ class TestAddShape(DirectApiTestCase):
 
     def missing_first_triangulation(self):
         """A Triangulation_s that produces nothing for the first face asked"""
+        from OCP.BRep import BRep_Tool
         original = BRep_Tool.Triangulation_s
         seen = []
 
@@ -260,6 +259,8 @@ class TestAddShape(DirectApiTestCase):
         exporter = Mesher()
         exporter.add_shape(Compound(children=boxes))
         self.assertEqual(exporter.mesh_count, 200)
+        from OCP.BRep import BRep_Tool
+        from OCP.TopLoc import TopLoc_Location
         for box in boxes:
             for face in box.faces():
                 self.assertIsNone(

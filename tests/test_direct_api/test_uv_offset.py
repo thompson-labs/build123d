@@ -47,7 +47,6 @@ from build123d.operations_generic import fillet, offset
 from build123d.topology import Edge, Face, Solid, UVFrame, Vertex, Wire, uv_offset
 from build123d.topology.uv_offset import _boundary, _prove
 
-from OCP.BRep import BRep_Tool
 
 
 def flat_area(planar: Face, amount: float, kind: Kind = Kind.ARC) -> float:
@@ -58,6 +57,7 @@ def flat_area(planar: Face, amount: float, kind: Kind = Kind.ARC) -> float:
 
 def seam_edges(face: Face) -> int:
     """How many of a face's edges are seam edges"""
+    from OCP.BRep import BRep_Tool
     return sum(
         BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped) for edge in face.edges()
     )

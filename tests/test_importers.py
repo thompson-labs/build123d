@@ -13,8 +13,6 @@ from typing import Callable
 from unittest.mock import MagicMock, patch
 
 import pytest
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.TopoDS import TopoDS_Edge
 
 from build123d import (
     BuildLine,
@@ -268,6 +266,7 @@ class ImportBREP(unittest.TestCase):
 
     def test_triangulation(self):
         sphere = Solid.make_sphere(1)
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         BRepMesh_IncrementalMesh(sphere.wrapped, 0.01)
         sizes = {}
         for triangulation in (True, False):
@@ -597,6 +596,7 @@ class ImportSVGValidation(unittest.TestCase):
         """The SVG document only ever yields wires and faces; the guard is a
         defensive check on that contract."""
 
+        from OCP.TopoDS import TopoDS_Edge
         class _FakeDocument:
             viewbox = SimpleNamespace(x=0, y=0, width=10, height=10)
 

@@ -45,8 +45,6 @@ from build123d.topology.uv_write import (
     _sphere_map,
 )
 
-from OCP.BRep import BRep_Tool
-from OCP.Geom2d import Geom2d_BSplineCurve, Geom2d_Ellipse, Geom2d_Line
 
 
 def numeric_length(shape, samples: int = 2000) -> float:
@@ -105,6 +103,8 @@ class TestCylinderFrame(unittest.TestCase):
         spline = Edge.make_spline([(0, 0), (1, 1), (2, -1), (3, 0)])
 
         # the written edge's pcurve on the surface is the image
+        from OCP.BRep import BRep_Tool
+        from OCP.Geom2d import Geom2d_BSplineCurve, Geom2d_Ellipse, Geom2d_Line
         def pcurve(edge):
             written = self.frame.write_edge(edge)
             first, last = BRep_Tool.Range_s(written.wrapped)
@@ -326,6 +326,7 @@ class TestCylinderFrame(unittest.TestCase):
         """One valid face over the surface's own range, its two sides one
         seam edge used twice"""
         self.assertTrue(written.is_valid)
+        from OCP.BRep import BRep_Tool
         seams = [
             edge
             for edge in written.edges()
@@ -551,6 +552,7 @@ class TestCylinderFrame(unittest.TestCase):
             (written,) = UVFrame(surface, to_uv).write_face(band.face())
             return written
 
+        from OCP.BRep import BRep_Tool
         for radius, seam_edges in ((5, 1), (100, 0)):
             with self.subTest(radius=radius):
                 written = written_on(radius, short)
@@ -835,6 +837,7 @@ class TestConeFrame(unittest.TestCase):
         """The cone's own face, unrolled into its sector by the inverse map,
         is written back all the way round as one face with a seam edge"""
         cone = Cone(5, 2, 10)
+        from OCP.BRep import BRep_Tool
         for where in (0.5, 0.2):
             with self.subTest(where=where):
                 location = self.surface.location_at(where, 0.5, x_dir=(1, 0, 0))
@@ -1158,6 +1161,7 @@ class TestFrameConstruction(unittest.TestCase):
             (ring, lambda x, y: (x / 13 + 0.7, y / 3 + 2.0), long_way, 0.3),
             (ring, lambda x, y: (x / 13 + 2.0, y / 3 + 0.7), short_way, 0.3),
         ]
+        from OCP.BRep import BRep_Tool
         for index, (solid, mapping, planar, depth) in enumerate(cases):
             with self.subTest(case=index):
                 surface = solid.faces()[0]
