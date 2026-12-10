@@ -286,6 +286,7 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `surface-constraints`, `surface-from-points`, `gordon-point`, `gordon-rational`, `face-on-surface` | surface filling and fitting; Gordon surfaces from points or rational curves; a loop round a periodic surface |
 | `offset-2d`, `offset-profile` | offsets of open wires and curved faces; planar profiles whose offset changes topology |
 | `fillet-whole-curve` | a 2D round that takes a whole curve |
+| `fillet-fading-crease` | a fillet the kernel refuses as too small for an edge whose faces meet almost tangentially somewhere along it, while the crease is clear elsewhere (OCCT rounds it, narrowing out) |
 | `conical-projection`, `silhouette`, `unfold`, `occt-object` | as named |
 | `seam-vertex`, `merge-faces` | a circle's seam vertex kept through a fuse; flat spline faces that `clean()` cannot merge |
 | `extrude-until` | an extrusion stopped by a target it reaches round (walls from the target's outline needed) |

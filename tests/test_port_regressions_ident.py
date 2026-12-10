@@ -15,8 +15,10 @@ import math
 
 import pytest
 
+import solidcore_py
 from build123d import *
 from build123d.topology import _kernel as kernel
+from build123d.topology._kernel import KernelGapError
 from build123d.topology.three_d import _is_smooth
 
 
@@ -329,3 +331,33 @@ class TestFilletNearTangent:
         flat, steep = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
         assert _is_smooth(Edge(Face(flat, False), Face(flat, True)))
         assert not _is_smooth(Edge(Face(flat, False), Face(steep, True)))
+
+    def test_shallow_crease_refused_as_upstream(self):
+        """A crease of one degree all along: upstream fails to round it
+        too, and so does the kernel; a plain error, not a gap"""
+        a = math.radians(1.0)
+        outline = [(-10, 0), (10, 0), (10, 5), (0, 5), (-10, 5 + 10 * math.tan(a))]
+        part = extrude(Polygon(*outline, align=None), 4)
+        crease = part.edges().filter_by(Axis.Z).filter_by(
+            lambda e: abs(e.center().X) < 1e-6 and e.center().Y > 1
+        )[0]
+        with pytest.raises(ValueError, match="Failed creating a fillet"):
+            fillet(crease, 0.05)
+
+    def test_round_too_small_where_crease_fades_is_a_gap(self, monkeypatch):
+        """The kernel refuses a round as too small for the faces somewhere
+        along a crease that is clear elsewhere, as where a crease fades into
+        a tangent join; upstream rounds it, so this is a gap"""
+
+        def refuse(*_args, **_kwargs):
+            err = solidcore_py.KernelRefusalError(
+                "blend: the round of edge 0 is too small to change the part"
+            )
+            err.kind = "RoundTooSmall"
+            err.fit = {"size": 0.0563, "measure": "radius", "bound": "at_least"}
+            raise err
+
+        monkeypatch.setattr(solidcore_py, "blend", refuse)
+        box = Box(10, 10, 10)
+        with pytest.raises(KernelGapError, match="fillet-fading-crease"):
+            box.fillet(0.03, [_top_front(box)])

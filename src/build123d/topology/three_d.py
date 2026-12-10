@@ -155,6 +155,27 @@ def _is_smooth(edge: Any) -> bool:
     return True
 
 
+def _crease_fades(edge: Any) -> bool:
+    """Is the crease at an edge clear somewhere along it: a round the kernel
+    refuses as too small for it then fades out where the faces meet almost
+    tangentially, rather than being too shallow all along"""
+    if not isinstance(edge, kernel.EdgeView):
+        return False
+    faces = list(dict.fromkeys(edge.faces()))
+    if len(faces) != 2:
+        return False
+    start, end = edge.interval
+    turns = []
+    for fraction in (0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0):
+        point = edge.point_at(start + (end - start) * fraction)
+        normals = [face.normal_at_point(point) for face in faces]
+        if any(normal is None for normal in normals):
+            continue
+        cosine = max(-1.0, min(1.0, sum(a * b for a, b in zip(*normals))))
+        turns.append(math.degrees(math.acos(cosine)))
+    return bool(turns) and max(turns) > 5.0
+
+
 def _tangent_chains(edges: list) -> list:
     """The edges with those running on from them tangentially: as upstream's
     blends do, a blend follows an edge on through each vertex where another
@@ -633,6 +654,26 @@ class Mixin3D(Shape[TOPODS]):
                 raise gap(
                     "blend-corner",
                     f"a fillet of radius {radius} whose corner the kernel cannot join",
+                ) from err
+            if getattr(err, "kind", None) == "RoundTooSmall" and any(
+                _crease_fades(edge.wrapped) for edge in edge_list
+            ):
+                # the faces at an edge turn by too little somewhere along it
+                # for a round of this radius, where the crease fades out into
+                # a tangent join; OCCT rounds it, narrowing to nothing. (A
+                # crease too shallow all along it is refused by both.)
+                fit = getattr(err, "fit", None) or {}
+                smallest = fit.get("size")
+                raise gap(
+                    "fillet-fading-crease",
+                    f"a fillet of radius {radius} along an edge whose faces meet"
+                    " almost tangentially somewhere along it"
+                    + (
+                        ""
+                        if smallest is None
+                        else f" (the smallest round the kernel builds there is "
+                        f"{smallest:.6g})"
+                    ),
                 ) from err
             if isinstance(err, kernel.KernelRefusalError) and _round_fits_smooth_loops(
                 self, edge_list, radius
