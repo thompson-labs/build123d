@@ -88,6 +88,7 @@ MEASURED_FIELDS = (
     "counts",
     "face_types",
     "edge_types",
+    "items",
     "valid",
     "empty",
 )
