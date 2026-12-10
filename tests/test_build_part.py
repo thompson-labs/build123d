@@ -922,11 +922,6 @@ class TestHole(unittest.TestCase):
 
 
 class TestLoft(unittest.TestCase):
-    @pytest.mark.kernel_gap(
-        "loft",
-        reason="the kernel's loft between sections of different edge counts splits "
-        "the sides at every section vertex",
-    )
     def test_return_is_cleaned_inside_a_builder(self):
         # Issue #451: a section edge drawn as two collinear lines lofts into
         # two coplanar faces that clean merges, in a builder or not
