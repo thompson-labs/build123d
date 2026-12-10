@@ -26,6 +26,8 @@ license:
 
 """
 
+from __future__ import annotations
+
 import json
 import math
 import os
@@ -41,6 +43,8 @@ from bd_materials import (
     wood,
 )
 from bd_materials.core import Range
+from typing import TYPE_CHECKING
+
 if TYPE_CHECKING:  # pragma: no cover
     from OCP.TDocStd import TDocStd_Document
     from OCP.XCAFDoc import XCAFDoc_VisMaterialPBR

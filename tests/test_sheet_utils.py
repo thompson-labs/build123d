@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import unittest
 
 import pytest
@@ -5,6 +7,8 @@ import pytest
 from build123d.build_enums import SheetSurface
 from math import pi
 from unittest.mock import patch
+
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
     from OCP.TopoDS import TopoDS_Edge

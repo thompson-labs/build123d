@@ -38,19 +38,19 @@ import pytest
 from build123d.build_enums import Align, Extrinsic, GeomType, Intrinsic, Mode
 from build123d.geometry import Axis, Location, Plane, Pos, Rotation, Vector
 
+from build123d.build_common import Locations
+from build123d.build_part import BuildPart
+from build123d.build_sketch import BuildSketch
+from build123d.objects_part import Box, Cylinder
+from build123d.objects_sketch import Circle, Rectangle
+from build123d.operations_generic import fillet, insert
+from build123d.operations_part import extrude
+from build123d.topology import Edge, Face, Solid, Vertex
 try:  # tests that need these are marked kernel_gap or occt_only
     from OCP.gp import gp_Ax2
     from OCP.TopoDS import TopoDS_Builder, TopoDS_CompSolid
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
-    from build123d.build_common import Locations
-    from build123d.build_part import BuildPart
-    from build123d.build_sketch import BuildSketch
-    from build123d.objects_part import Box, Cylinder
-    from build123d.objects_sketch import Circle, Rectangle
-    from build123d.operations_generic import fillet, insert
-    from build123d.operations_part import extrude
-    from build123d.topology import Edge, Face, Solid, Vertex
 except ImportError:
     pass
 

@@ -36,6 +36,8 @@ import pytest
 from build123d.build_enums import Extrinsic, Intrinsic
 from build123d.geometry import Axis, Location, Plane, Pos, Vector
 
+from build123d.build_common import GridLocations
+from build123d.topology import Edge, Solid, Vertex
 try:  # tests that need these are marked occt_only or kernel_gap
     from OCP.gp import (
         gp_Ax1,
@@ -46,8 +48,6 @@ try:  # tests that need these are marked occt_only or kernel_gap
         gp_Trsf,
         gp_Vec,
     )
-    from build123d.build_common import GridLocations
-    from build123d.topology import Edge, Solid, Vertex
 except ImportError:
     pass
 

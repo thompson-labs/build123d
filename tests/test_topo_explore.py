@@ -1,6 +1,10 @@
+from __future__ import annotations
+
 import pytest
 from typing import Optional
 import unittest
+
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
     from OCP.TopoDS import TopoDS_Face

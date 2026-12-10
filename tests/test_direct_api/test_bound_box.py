@@ -31,8 +31,8 @@ import unittest
 import pytest
 from build123d.geometry import BoundBox, Vector
 
+from build123d.topology import Solid, Vertex
 try:  # tests that need these are marked kernel_gap or occt_only
-    from build123d.topology import Solid, Vertex
     from OCP.TopoDS import TopoDS_Shape
 except ImportError:
     pass
