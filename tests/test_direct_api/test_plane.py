@@ -778,7 +778,6 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             pln = Plane(cyl)
 
-    @pytest.mark.kernel_gap("faces", reason="needs an unbounded face on a plane")
     def test_plane_intersect_shape(self):
         section = Plane.XY.intersect(Solid.make_box(1, 2, 3, Plane.XY.offset(-1.5)))
         self.assertEqual(len(section.solids()), 0)
