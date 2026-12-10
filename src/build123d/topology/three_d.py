@@ -2598,8 +2598,19 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
             if len(sections) == 2:
                 return _divided_loft(sections, filled)
             return _skinned_divided_loft(sections, filled, ruled)
+        given = sections
         sections = _compatible_sections(sections)
-        return _build("loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled)
+        body = _build("loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled)
+        count = len(sections[0])
+        if count > 1 and len(body.faces()) != count + (2 if filled else 0):
+            # the kernel's skin paired the sections' corners its own way,
+            # splitting a wall at a corner it moved, which twists the loft:
+            # each wall skinned on its own pairs them as given
+            try:
+                return _skinned_divided_loft(given, filled, ruled)
+            except (KernelGapError, ValueError):
+                return body
+        return body
 
     if not filled:
         raise gap("loft", "an open loft to a vertex")
@@ -2607,14 +2618,13 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
         objs = objs[::-1]
     apex = tuple(Vector(objs[-1]))
     sections = [_free_curves(obj.wrapped) for obj in objs[:-1]]
-    if len({len(s) for s in sections}) > 1:
+    if len({len(s) for s in sections}) > 1 or (ruled and len(sections) > 1):
         return _skinned_divided_loft(sections, filled, ruled, (None, apex))
+    given = sections
     if len(sections) > 1:
         sections = _compatible_sections(sections)
     if len(sections) == 1:
         return _build("loft", ValueError, sc.loft_to_point, sections[0], apex)
-    if ruled:
-        raise gap("loft", "a ruled loft through several sections to a vertex")
     # the rows placed along the loft by the distances between their centres
     centres = [
         np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections
@@ -2627,15 +2637,23 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
             "the sections and the vertex of a loft can't all be at one place"
         )
     params = [sum(steps[:i]) / total for i in range(len(centres))]
-    return _build(
-        "loft",
-        ValueError,
-        sc.loft_to_point,
-        sections[0],
-        apex,
-        stations=sections[1:],
-        params=params,
-    )
+    try:
+        return _build(
+            "loft",
+            ValueError,
+            sc.loft_to_point,
+            sections[0],
+            apex,
+            stations=sections[1:],
+            params=params,
+        )
+    except ValueError as failed:
+        # the kernel's skin to a point can fail to close: each wall skinned
+        # on its own
+        try:
+            return _skinned_divided_loft(given, filled, ruled, (None, apex))
+        except (KernelGapError, ValueError):
+            raise failed
 
 
 def _sweep(
@@ -3155,7 +3173,8 @@ def _skinned_divided_loft(
     if len({len(d) for d in divided}) != 1:
         raise gap(
             "loft-matching",
-            "a loft through sections with different numbers of edges that are not planar",
+            "a loft through sections with different numbers of edges "
+            "that are not planar",
         )
     start, end = (None if a is None else np.asarray(a, dtype=float) for a in apexes)
     size = _sections_size(divided, [a for a in (start, end) if a is not None])
@@ -3173,7 +3192,7 @@ def _skinned_divided_loft(
         for loop in divided
     ]
     # each wall's pieces as the poles of one cubic spline space
-    walls_u: list[tuple[np.ndarray, list[np.ndarray]]] = []
+    walls_u: list[tuple[list[float], list[np.ndarray]]] = []
     for k in range(count):
         pieces = [loop[k] for loop in divided]
         ends = [(row[k], row[(k + 1) % count]) for row in corners]
@@ -3191,7 +3210,9 @@ def _skinned_divided_loft(
     # OpenCASCADE's skin takes them
     steps = np.concatenate(
         [
-            np.linalg.norm(np.diff(np.stack(across(_cubic_poles(u_poles))), axis=0), axis=2)
+            np.linalg.norm(
+                np.diff(np.stack(across(_cubic_poles(u_poles))), axis=0), axis=2
+            )
             for _knots, u_poles in walls_u
         ],
         axis=1,
@@ -3221,13 +3242,16 @@ def _skinned_divided_loft(
             [_bspline_basis(v_knots, degree, float(t)) for t in params]
         )
         for u_knots, u_poles in walls_u:
-            grid = np.stack(across(u_poles), axis=0)  # rows, poles, 3
+            rows_of = np.stack(across(u_poles), axis=0)  # rows, poles, 3
             poles = np.stack(
-                [np.linalg.solve(basis, grid[:, i]) for i in range(grid.shape[1])],
+                [
+                    np.linalg.solve(basis, rows_of[:, i])
+                    for i in range(rows_of.shape[1])
+                ],
                 axis=0,
             )
             faces.append(_wall_face(poles, u_knots, v_knots))
-    pieces = [face for face, _first, _last in faces]
+    sheets = [face for face, _first, _last in faces]
     if filled:
         caps = []
         if start is None:
@@ -3239,8 +3263,8 @@ def _skinned_divided_loft(
                 else [f[2] for f in faces]
             )
         for loop in caps:
-            pieces.append(_build("loft", ValueError, sc.planar_face, loop))
-    body, _closed, unsewn = _build("loft", ValueError, sc.sew, pieces, 1e-6 * size)
+            sheets.append(_build("loft", ValueError, sc.planar_face, loop))
+    body, _closed, unsewn = _build("loft", ValueError, sc.sew, sheets, 1e-6 * size)
     if unsewn or (filled and body.kind != "solid"):
         raise ValueError("loft failed: the walls of the loft did not join up")
     if filled and (body.volume() <= 0 or not body.check("basic").valid):
@@ -3283,7 +3307,8 @@ def _wall_face(
 
     def row(control: np.ndarray) -> kernel.Curve:
         return sc.Curve.bspline(
-            [tuple(float(c) for c in p) for p in control], [float(k) for k in u_knots]
+            [(float(p[0]), float(p[1]), float(p[2])) for p in control],
+            [float(k) for k in u_knots],
         )
 
     def point(control: np.ndarray) -> bool:
@@ -3292,9 +3317,8 @@ def _wall_face(
     if point(poles[:, 0]) and point(poles[:, -1]):
         # between two vertices: the face is made from the rows across the
         # sections, which are curves
-        face = _build(
-            "loft", ValueError, spline_face, np.transpose(poles, (1, 0, 2)), v_knots, u_knots
-        )
+        turned = np.transpose(poles, (1, 0, 2))
+        face = _build("loft", ValueError, spline_face, turned, v_knots, u_knots)
     else:
         face = _build("loft", ValueError, spline_face, poles, u_knots, v_knots)
     return face, row(poles[:, 0]), row(poles[:, -1])
@@ -3389,8 +3413,8 @@ def _common_spline_space(
         return [0.0, 0.0, 1.0, 1.0], [np.vstack([a, b]) for a, b in ends]
     own = [_own_cubic_knots(p) for p in pieces]
     fixed: dict[float, int] = {}
-    for knots, _exact in own:
-        for k, m in knots:
+    for own_knots, _exact in own:
+        for k, m in own_knots:
             close = next((f for f in fixed if abs(f - k) < 1e-9), None)
             if close is None:
                 fixed[k] = m
@@ -3403,7 +3427,7 @@ def _common_spline_space(
             k = j / spans
             if all(abs(f - k) > 1e-9 for f in fixed):
                 inner[k] = 1
-        knots = [0.0] * 4
+        knots: list[float] = [0.0] * 4
         for k in sorted(inner):
             knots += [k] * min(3, inner[k])
         knots += [1.0] * 4

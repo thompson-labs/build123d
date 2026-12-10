@@ -147,6 +147,16 @@ class TestToVertex:
         assert solid.volume == pytest.approx(3653.255, rel=1e-6)
 
 
+    def test_ruled_same_edges_to_vertex(self):
+        """Ruled through squares to a vertex: a frustum and a pyramid"""
+        solid = loft(
+            [Rectangle(4, 4), Plane.XY.offset(5) * Rectangle(2, 2), Vertex(0, 0, 8)],
+            ruled=True,
+        )
+        _assert_valid(solid)
+        assert solid.volume == pytest.approx(5 / 3 * (16 + 4 + 8) + 4, rel=1e-9)
+
+
 class TestBetweenVertices:
     def test_ruled_double_cone(self):
         """Ruled, a circle between two vertices is two cones"""
@@ -161,6 +171,27 @@ class TestBetweenVertices:
         _assert_through(solid, sections)
         bbox = solid.bounding_box()
         assert (bbox.min.Z, bbox.max.Z) == pytest.approx((-10, 20))
+
+
+class TestPairedAsGiven:
+    """Sections with the same number of edges are lofted wall by wall, each
+    edge to its partner, without the skin re-pairing their corners"""
+
+    @pytest.mark.parametrize("ruled", [False, True])
+    def test_arch_duct(self, ruled):
+        bottom = make_face(Spline((-20, 0), (0, 12), (20, 0)) + Line((20, 0), (-20, 0)))
+        top = Pos(0, 0, 25) * make_face(
+            Spline((-12, 0), (0, 18), (12, 0)) + Line((12, 0), (-12, 0))
+        )
+        solid = loft([bottom, top], ruled=ruled)
+        _assert_valid(solid)
+        _assert_through(solid, [bottom, top])
+        # a straight wall between the arches' areas: Simpson's rule is exact
+        assert solid.volume == pytest.approx(25 / 6 * (320 + 4 * 320 + 288), rel=1e-9)
+        assert len(solid.faces()) == 4
+        assert max(f.area for f in solid.faces().filter_by(GeomType.PLANE)) == (
+            pytest.approx(800)
+        )
 
 
 class TestSingleClosedCurves:
