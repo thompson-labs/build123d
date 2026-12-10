@@ -1964,7 +1964,10 @@ class Mixin1D(Shape[TOPODS]):
         def as_spline(curve: kernel.Curve) -> kernel.Curve:
             converted = curve.to_nurbs()
             if nurbs or converted.curve_type(TOLERANCE).stored == "bspline":
-                return converted
+                record = json.loads(converted.to_record_json())["curve"]
+                poles = record.get("points") or record.get("homogeneous") or []
+                if len(record.get("knots", [])) - len(poles) - 1 <= degree:
+                    return converted
             count = min(2000, max(32, int(curve.length() / max(tolerance, 1e-12) ** 0.5)))
             points = [
                 curve.point_at(_param_at_fraction(curve, i / count))
