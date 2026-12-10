@@ -274,6 +274,14 @@ def _checked_boolean(
         return None
     if any(n != 1 for n in from_tool):
         return None
+    # each chamfer face is a whole ring: bounded by its two circles (and a
+    # seam), not trimmed by any other face
+    for face, origins in zip(result.faces(), record.face_origins):
+        if origins[0][0] == 0:
+            continue
+        rims = [edge for edge in face.edges() if len(set(edge.faces())) == 2]
+        if len(rims) != 2 or not all(edge.is_closed for edge in rims):
+            return None
     return result, record, old
 
 
