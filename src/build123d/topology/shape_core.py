@@ -4711,7 +4711,9 @@ def _closest_point(value: Any, point: tuple) -> tuple[tuple, float]:
         found, distance = value.closest_point(point)
         return tuple(found), distance
     if isinstance(value, kernel.FaceView):
-        found, _uv, distance = value.closest_point(point)
+        # The face trimmed to its loops, searched whole: a local search from
+        # the middle of a closed surface can stop at its far side
+        found, distance = sc.face_closest_point(value.body, value.index, point)
         return tuple(found), distance
     if isinstance(value, (kernel.EdgeView, kernel.Curve)):
         found, _t, distance = value.closest_point(point)

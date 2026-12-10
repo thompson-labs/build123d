@@ -855,10 +855,15 @@ def surface_parameters(
         return (u0 + float(du), v0 + float(dv)), float(
             np.linalg.norm(target - on_plane)
         )
-    _found, (u, v), separation = view.closest_point(tuple(target))
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    try:
+        _found, (u, v), separation = view.closest_point(tuple(target))
+    except KernelError:
+        # the search failed to converge (as at a sphere's pole); the grid
+        # below seeds it instead
+        separation, u, v = np.inf, (u0 + u1) / 2, (v0 + v1) / 2
     if separation <= 1e-9:
         return (u, v), separation
-    (u0, u1), (v0, v1) = view.uv_bounds()
     count = 24
     best = (separation, u, v)
     for i in range(count + 1):

@@ -308,7 +308,18 @@ def face_normal(face: Any, u: float, v: float) -> np.ndarray:
 
 def face_normal_at_point(face: Any, point: Any) -> np.ndarray:
     view = kernel.face_view(face)
-    _found, (u, v), _distance = view.closest_point(tuple(point))
+    # The kernel's normal at a point of the face; off the face, the normal
+    # where the surface is nearest (a search that does not stop at the far
+    # side of a closed surface)
+    try:
+        found = view.normal_at_point(tuple(point))
+    except kernel.KernelError:
+        found = None
+    if found is not None:
+        return np.asarray(found, dtype=float)
+    from . import _sheets  # pylint: disable=import-outside-toplevel
+
+    (u, v), _distance = _sheets.surface_parameters(view, tuple(point))
     return np.asarray(view.normal_at(u, v), dtype=float)
 
 
