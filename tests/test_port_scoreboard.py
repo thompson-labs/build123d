@@ -69,8 +69,11 @@ def _write(tmp_path, text: str) -> Path:
 
 def test_outcome_order():
     assert compare.OUTCOMES.index("differs_valid") == 1
+    assert compare.OUTCOMES.index("stock_defect") == 2
     rank = compare._RANK
     assert rank["match"] < rank["differs_valid"] < rank["refused"] < rank["differs"] < rank["error"]
+    # a stock defect ranks with an accepted difference, below a refusal
+    assert rank["differs_valid"] <= rank["stock_defect"] < rank["refused"]
 
 
 def test_without_entry_differs():
@@ -149,7 +152,9 @@ def test_load_accepted(tmp_path):
         '["examples/cyl.py"]\nfields = ["counts", "edge_types"]\nreason = """no seam\n  edge"""\n',
     )
     assert compare.load_accepted(path) == {
-        "examples/cyl.py": {"fields": ["counts", "edge_types"], "reason": "no seam edge"}
+        "examples/cyl.py": [
+            {"kind": "representation", "fields": ["counts", "edge_types"], "reason": "no seam edge"}
+        ]
     }
 
 
@@ -167,6 +172,42 @@ def test_load_accepted(tmp_path):
         ('["examples/cyl"]\nfields = ["counts"]\nreason = "r"\n', "script path"),
         ('"examples/cyl.py" = 1\n', "table"),
         ('["examples/cyl.py"\n', "accepted.toml"),
+        ('["examples/cyl.py"]\nkind = "other"\nfields = ["counts"]\nreason = "r"\n', "'kind'"),
+        (
+            '["examples/cyl.py"]\nfields = ["counts"]\nreason = "r"\nevidence = "e"\n',
+            "unknown key",
+        ),
+        ('["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["area"]\nreason = "r"\n', "evidence"),
+        (
+            '["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["area"]\nreason = "r"\n'
+            'evidence = " "\n',
+            "evidence",
+        ),
+        (
+            '["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["mass"]\nreason = "r"\n'
+            'evidence = "e"\n',
+            "may not be accepted",
+        ),
+        (
+            '["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["area"]\nreason = "r"\n'
+            'evidence = "e"\nexpected = {"global:part" = {volume = 1.0}}\n',
+            "not in 'fields'",
+        ),
+        (
+            '["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["area"]\nreason = "r"\n'
+            'evidence = "e"\nexpected = {"global:part" = {area = "big"}}\n',
+            "a number",
+        ),
+        (
+            '["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["center_of_mass"]\n'
+            'reason = "r"\nevidence = "e"\nexpected = {"global:part" = {center_of_mass = [0, 0]}}\n',
+            "three numbers",
+        ),
+        (
+            '[["examples/cyl.py"]]\nfields = ["counts"]\nreason = "r"\n'
+            '[["examples/cyl.py"]]\nfields = ["edge_types"]\nreason = "r"\n',
+            "more than one entry",
+        ),
     ],
 )
 def test_load_accepted_is_strict(tmp_path, text, message):
@@ -208,3 +249,117 @@ def test_checked_in_file_is_valid():
     """The reviewed file in the checkout must always load."""
     if compare.ACCEPTED.exists():
         compare.load_accepted(compare.ACCEPTED)
+
+
+# -- stock defects --------------------------------------------------------------
+
+#: The stock measurement of the cylinder's area is wrong; the true value is
+#: 12.56637, which the port gives.
+DEFECT = {
+    "kind": "stock-defect",
+    "fields": ["area"],
+    "reason": "stock integrates the area too coarsely",
+    "evidence": "2*pi*r*h + 2*pi*r^2 with r = h = 1",
+    "expected": {"global:part": {"area": 12.56637}},
+}
+
+
+def _defect_run(area: float) -> dict:
+    shape = copy.deepcopy(CYLINDER)
+    shape["area"] = area
+    return _run(shape)
+
+
+def test_stock_defect():
+    report = compare.compare(_defect_run(12.7), _run(copy.deepcopy(CYLINDER)), TOL, set(), {"examples/cyl.py": [DEFECT]})
+    rec = report["scripts"]["examples/cyl.py"]
+    assert rec["outcome"] == "stock_defect"
+    assert [f["kind"] for f in rec["findings"]] == ["stock_defect"]
+    assert "stock integrates" in rec["reason"] and "2*pi*r*h" in rec["reason"]
+    assert rec["stock_defect"]["unused"] == []
+    assert report["summary"]["stock_defect"] == 1
+    assert "| stock_defect | 1 |" in compare.markdown_table(report)
+
+
+def test_stock_defect_port_held_to_true_value():
+    # The port agrees with neither stock nor the true value: wrong.
+    fork = copy.deepcopy(CYLINDER)
+    fork["area"] = 12.4
+    report = compare.compare(_defect_run(12.7), _run(fork), TOL, set(), {"examples/cyl.py": [DEFECT]})
+    rec = report["scripts"]["examples/cyl.py"]
+    assert rec["outcome"] == "differs"
+    assert any(f.get("expected_mismatch") for f in rec["findings"])
+
+
+def test_stock_defect_checks_true_value_even_when_stock_agrees():
+    fork = copy.deepcopy(CYLINDER)
+    fork["area"] = 12.7
+    report = compare.compare(_defect_run(12.7), _run(fork), TOL, set(), {"examples/cyl.py": [DEFECT]})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "differs"
+
+
+def test_stock_defect_true_value_of_missing_shape():
+    entry = dict(DEFECT, expected={"global:other": {"area": 1.0}})
+    report = compare.compare(_defect_run(12.7), _run(copy.deepcopy(CYLINDER)), TOL, set(), {"examples/cyl.py": [entry]})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "differs"
+
+
+def test_stock_defect_without_true_value():
+    entry = {k: v for k, v in DEFECT.items() if k != "expected"}
+    entry["expected"] = {}
+    report = compare.compare(_defect_run(12.7), _run(copy.deepcopy(CYLINDER)), TOL, set(), {"examples/cyl.py": [entry]})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "stock_defect"
+
+
+def test_stock_defect_centre_of_mass():
+    stock = copy.deepcopy(CYLINDER)
+    stock["center_of_mass"] = [0.6, 0.0, 0.5]
+    entry = dict(
+        DEFECT,
+        fields=["center_of_mass"],
+        expected={"global:part": {"center_of_mass": [0.0, 0.0, 0.5]}},
+    )
+    report = compare.compare(_run(stock), _run(copy.deepcopy(CYLINDER)), TOL, set(), {"examples/cyl.py": [entry]})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "stock_defect"
+
+
+def test_stock_defect_field_not_listed_still_differs():
+    fork = _seamless()  # also differs in representation, which DEFECT does not cover
+    report = compare.compare(_defect_run(12.7), _run(fork), TOL, set(), {"examples/cyl.py": [DEFECT]})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "differs"
+
+
+def test_stock_defect_with_representation_entry():
+    report = compare.compare(
+        _defect_run(12.7), _run(_seamless()), TOL, set(), {"examples/cyl.py": [ENTRY, DEFECT]}
+    )
+    rec = report["scripts"]["examples/cyl.py"]
+    assert rec["outcome"] == "stock_defect"
+    assert {f["kind"] for f in rec["findings"]} == {"differs_valid", "stock_defect"}
+    assert "no seam edge" in rec["reason"] and "stock integrates" in rec["reason"]
+
+
+def test_stock_defect_refusal_outranks():
+    fork = copy.deepcopy(CYLINDER)
+    del fork["volume"]
+    fork["errors"] = {
+        "volume": {"type": "KernelGapError", "mro": ["KernelGapError"], "chain": [], "message": "x"}
+    }
+    report = compare.compare(_defect_run(12.7), _run(fork), TOL, set(), {"examples/cyl.py": [DEFECT]})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "refused"
+
+
+def test_load_stock_defect(tmp_path):
+    path = _write(
+        tmp_path,
+        '[["examples/cyl.py"]]\nfields = ["counts"]\nreason = "no seam"\n'
+        '[["examples/cyl.py"]]\nkind = "stock-defect"\nfields = ["area", "volume"]\n'
+        'reason = "coarse"\nevidence = "pi r^2"\n'
+        '["examples/cyl.py".expected]\n"global:part" = {area = 12.56637}\n',
+    )
+    entries = compare.load_accepted(path)["examples/cyl.py"]
+    assert [e["kind"] for e in entries] == ["representation", "stock-defect"]
+    assert entries[1]["expected"] == {"global:part": {"area": 12.56637}}
+    assert entries[1]["evidence"] == "pi r^2"
+    report = compare.compare(_defect_run(12.7), _run(_seamless()), TOL, set(), {"examples/cyl.py": entries})
+    assert report["scripts"]["examples/cyl.py"]["outcome"] == "differs"  # edge length, types

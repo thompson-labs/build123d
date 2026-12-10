@@ -12,6 +12,10 @@ Each script gets one outcome:
 ``differs_valid``
     as ``match``, except for differences that ``accepted.toml`` lists for the
     script as reviewed differences of representation (see ``load_accepted``)
+``stock_defect``
+    as ``match``, except for measurements that ``accepted.toml`` shows,
+    with evidence, to be wrong in the reference: where the entry gives the
+    true value, the port must agree with it
 ``differs``
     the port ran but a shape is missing or extra, or a measurement disagrees
 ``refused``
@@ -28,7 +32,8 @@ Each script gets one outcome:
     stock run
 
 When several apply, the first in the order error, differs, refused,
-differs_valid, match wins: a wrong answer outranks an honest refusal.
+stock_defect, differs_valid, match wins: a wrong answer outranks an honest
+refusal.
 """
 
 from __future__ import annotations
@@ -44,13 +49,26 @@ GAP_ERROR = "KernelGapError"
 OUTCOMES = (
     "match",
     "differs_valid",
+    "stock_defect",
     "differs",
     "refused",
     "error",
     "no_reference",
     "skipped",
 )
-_RANK = {"match": 0, "differs_valid": 1, "refused": 2, "differs": 3, "error": 4}
+# A stock defect ranks with an accepted difference: neither is wrong in the
+# port. It wins the tie, so a script with both reports the defect.
+_RANK = {
+    "match": 0,
+    "differs_valid": 1,
+    "stock_defect": 1.5,
+    "refused": 2,
+    "differs": 3,
+    "error": 4,
+}
+
+#: Kinds of ``accepted.toml`` entry, and the outcome each gives a script.
+KINDS = {"representation": "differs_valid", "stock-defect": "stock_defect"}
 
 #: The reviewed list of accepted differences, read by default.
 ACCEPTED = Path(__file__).resolve().parent / "accepted.toml"
@@ -59,6 +77,28 @@ ACCEPTED = Path(__file__).resolve().parent / "accepted.toml"
 #: box, centre of mass, validity, emptiness, solid and shell counts, missing
 #: shapes, errors) must always agree.
 ACCEPTABLE_FIELDS = ("counts", "face_types", "edge_types", "edge_length")
+
+#: Fields a ``stock-defect`` entry may name: any measurement.
+MEASURED_FIELDS = (
+    "volume",
+    "area",
+    "edge_length",
+    "center_of_mass",
+    "bbox",
+    "counts",
+    "face_types",
+    "edge_types",
+    "valid",
+    "empty",
+)
+
+#: Fields whose true value an entry's ``expected`` may give, and its form.
+EXPECTED_FORMS = {
+    "volume": "number",
+    "area": "number",
+    "edge_length": "number",
+    "center_of_mass": "vector",
+}
 
 #: Counts that must agree even when ``counts`` is accepted.
 STRICT_COUNTS = ("solids", "shells")
@@ -95,7 +135,7 @@ class AcceptedError(ValueError):
     """``accepted.toml`` is malformed."""
 
 
-def load_accepted(path: Path | str) -> dict[str, dict]:
+def load_accepted(path: Path | str) -> dict[str, list[dict]]:
     """Read and validate an accepted-differences file.
 
     The file has one table per script, keyed by the script's path as the
@@ -105,59 +145,147 @@ def load_accepted(path: Path | str) -> dict[str, dict]:
         fields = ["counts", "edge_types"]
         reason = "the kernel stores no seam edge on a periodic face, ..."
 
-    ``fields`` lists the measurements that may differ, for every shape the
-    script makes, and is a non-empty subset of :data:`ACCEPTABLE_FIELDS`;
-    ``reason`` says why the difference is one of representation only, in a
-    form a reviewer can check. No other keys are allowed. Raises
-    :class:`AcceptedError` on any deviation.
+    An entry has a ``kind``, ``"representation"`` (the default) or
+    ``"stock-defect"``:
+
+    - ``representation``: ``fields`` lists the measurements that may differ,
+      for every shape the script makes, and is a non-empty subset of
+      :data:`ACCEPTABLE_FIELDS`; ``reason`` says why the difference is one of
+      representation only, in a form a reviewer can check.
+    - ``stock-defect``: the reference is wrong in ``fields`` (any of
+      :data:`MEASURED_FIELDS`). ``evidence`` gives the true value and how it
+      was found without either kernel, ``reason`` what goes wrong in the
+      reference. ``expected``, a table of shape keys each with a table of
+      field values (numbers; three numbers for ``center_of_mass``), gives
+      the true values the port is checked against.
+
+    A script with differences of both kinds has an array of tables
+    (``[["examples/x.py"]]``), one per entry. No other keys are allowed.
+    Returns each script's list of entries; raises :class:`AcceptedError` on
+    any deviation.
     """
     path = Path(path)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise AcceptedError(f"{path}: {exc}") from exc
-    entries: dict[str, dict] = {}
-    for script, entry in data.items():
+    entries: dict[str, list[dict]] = {}
+    for script, value in data.items():
         where = f"{path}: [{script!r}]"
         if not script.endswith(".py") or script.startswith("/") or "\\" in script:
             raise AcceptedError(f"{where}: not a script path relative to the checkout")
-        if not isinstance(entry, dict):
-            raise AcceptedError(f"{where}: must be a table")
-        unknown = set(entry) - {"fields", "reason"}
-        if unknown:
-            raise AcceptedError(f"{where}: unknown key(s) {sorted(unknown)}")
-        fields = entry.get("fields")
-        if (
-            not isinstance(fields, list)
-            or not fields
-            or not all(isinstance(f, str) for f in fields)
-        ):
-            raise AcceptedError(f"{where}: 'fields' must be a non-empty list of names")
-        bad = [f for f in fields if f not in ACCEPTABLE_FIELDS]
-        if bad:
-            raise AcceptedError(
-                f"{where}: field(s) {bad} may not be accepted; "
-                f"only {', '.join(ACCEPTABLE_FIELDS)}"
-            )
-        if len(set(fields)) != len(fields):
-            raise AcceptedError(f"{where}: 'fields' repeats a name")
-        reason = entry.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise AcceptedError(f"{where}: 'reason' must be a non-empty string")
-        entries[script] = {"fields": list(fields), "reason": " ".join(reason.split())}
+        tables = value if isinstance(value, list) else [value]
+        if not tables or not all(isinstance(t, dict) for t in tables):
+            raise AcceptedError(f"{where}: must be a table or an array of tables")
+        entries[script] = [_load_entry(where, t) for t in tables]
+        kinds = [e["kind"] for e in entries[script]]
+        if len(set(kinds)) != len(kinds):
+            raise AcceptedError(f"{where}: more than one entry of a kind")
     return entries
 
 
-def _acceptable(finding: dict, fields: list[str]) -> bool:
-    """True when ``finding`` is a plain difference in a field listed in ``fields``."""
-    if finding["kind"] != "differs" or finding["field"] not in fields:
+def _load_entry(where: str, entry: dict) -> dict:
+    kind = entry.get("kind", "representation")
+    if kind not in KINDS:
+        raise AcceptedError(f"{where}: 'kind' must be one of {', '.join(KINDS)}")
+    allowed = {"kind", "fields", "reason"}
+    if kind == "stock-defect":
+        allowed |= {"evidence", "expected"}
+    unknown = set(entry) - allowed
+    if unknown:
+        raise AcceptedError(f"{where}: unknown key(s) {sorted(unknown)}")
+    fields = entry.get("fields")
+    if (
+        not isinstance(fields, list)
+        or not fields
+        or not all(isinstance(f, str) for f in fields)
+    ):
+        raise AcceptedError(f"{where}: 'fields' must be a non-empty list of names")
+    allowed_fields = ACCEPTABLE_FIELDS if kind == "representation" else MEASURED_FIELDS
+    bad = [f for f in fields if f not in allowed_fields]
+    if bad:
+        raise AcceptedError(
+            f"{where}: field(s) {bad} may not be accepted as {kind}; "
+            f"only {', '.join(allowed_fields)}"
+        )
+    if len(set(fields)) != len(fields):
+        raise AcceptedError(f"{where}: 'fields' repeats a name")
+    out = {"kind": kind, "fields": list(fields)}
+    for key in ("reason", "evidence") if kind == "stock-defect" else ("reason",):
+        text = entry.get(key)
+        if not isinstance(text, str) or not text.strip():
+            raise AcceptedError(f"{where}: '{key}' must be a non-empty string")
+        out[key] = " ".join(text.split())
+    if kind == "stock-defect":
+        out["expected"] = _load_expected(where, entry.get("expected", {}), fields)
+    return out
+
+
+def _load_expected(where: str, expected, fields: list[str]) -> dict:
+    if not isinstance(expected, dict):
+        raise AcceptedError(f"{where}: 'expected' must be a table of shape keys")
+    out: dict[str, dict] = {}
+    for shape, values in expected.items():
+        if not isinstance(values, dict) or not values:
+            raise AcceptedError(
+                f"{where}: 'expected' for {shape!r} must be a table of field values"
+            )
+        for name, value in values.items():
+            if name not in fields or name not in EXPECTED_FORMS:
+                raise AcceptedError(
+                    f"{where}: 'expected' for {shape!r} names {name!r}, which is not "
+                    f"in 'fields' or has no checkable value "
+                    f"({', '.join(EXPECTED_FORMS)})"
+                )
+            number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+            if EXPECTED_FORMS[name] == "number":
+                ok = number(value)
+            else:
+                ok = isinstance(value, list) and len(value) == 3 and all(map(number, value))
+            if not ok:
+                raise AcceptedError(
+                    f"{where}: 'expected' {name} for {shape!r} must be "
+                    + ("a number" if EXPECTED_FORMS[name] == "number" else "three numbers")
+                )
+        out[shape] = dict(values)
+    return out
+
+
+def _acceptable(finding: dict, entry: dict) -> bool:
+    """True when ``finding`` is a plain difference that ``entry`` accepts."""
+    if finding["kind"] != "differs" or finding["field"] not in entry["fields"]:
         return False
-    if finding["field"] == "counts":
+    if finding["field"] == "counts" and entry.get("kind", "representation") == "representation":
         ref, port = finding["stock"], finding["fork"]
         if not isinstance(ref, dict) or not isinstance(port, dict):
             return False  # one side raised
         return all(ref.get(k, 0) == port.get(k, 0) for k in STRICT_COUNTS)
+    if finding["field"] == "*" or finding.get("expected_mismatch"):
+        return False
     return True
+
+
+def check_expected(entry: dict, port_shapes: dict, tol: "Tolerances") -> list[dict]:
+    """Findings for the port's values that disagree with a stock-defect entry's
+    true values, or a shape the entry names that the port did not make."""
+    findings = []
+    for key, values in entry.get("expected", {}).items():
+        shape = port_shapes.get(key)
+        for name, want in values.items():
+            got = None if shape is None else shape.get(name)
+            if got is not None and compare_field(name, want, got, shape, tol):
+                continue
+            findings.append(
+                {
+                    "shape": key,
+                    "field": name,
+                    "kind": "differs",
+                    "expected_mismatch": True,
+                    "stock": want,
+                    "fork": got,
+                }
+            )
+    return findings
 
 
 def is_gap(exc: dict | None) -> bool:
@@ -260,11 +388,12 @@ def compare_script(
     port: dict | None,
     tol: Tolerances,
     ignored: set,
-    accepted: dict | None = None,
+    accepted: list[dict] | None = None,
 ) -> dict:
     """Return the comparison record for one script.
 
-    ``accepted`` is the script's entry from ``accepted.toml``, if it has one.
+    ``accepted`` is the script's list of entries from ``accepted.toml``, if
+    it has any (see :func:`load_accepted`), or a single entry.
     """
     out: dict = {
         "stock_status": ref.get("status") if ref else None,
@@ -318,28 +447,57 @@ def compare_script(
         )
         out["findings"].extend(findings)
         outcome = max(outcome, shape_outcome, key=_RANK.get)
-    if accepted:
-        used = set()
+    if isinstance(accepted, dict):  # a single entry
+        accepted = [accepted]
+    entries = {e.get("kind", "representation"): e for e in accepted or []}
+    stock_defect = entries.get("stock-defect")
+    if stock_defect:
+        out["findings"].extend(check_expected(stock_defect, port_shapes, tol))
+    if entries:
+        used: dict[str, set] = {kind: set() for kind in entries}
         for f in out["findings"]:
-            if _acceptable(f, accepted["fields"]):
-                f["kind"] = "differs_valid"
-                used.add(f["field"])
+            for kind, entry in entries.items():
+                if _acceptable(f, entry):
+                    f["kind"] = KINDS[kind]
+                    used[kind].add(f["field"])
+                    break
         outcome = max(
             ["match", *(f["kind"] for f in out["findings"])], key=_RANK.get
         )
-        out["accepted"] = {
-            "fields": accepted["fields"],
-            "reason": accepted["reason"],
-            "unused": [f for f in accepted["fields"] if f not in used],
-        }
+        for kind, entry in entries.items():
+            record = {
+                "fields": entry["fields"],
+                "reason": entry["reason"],
+                "unused": [f for f in entry["fields"] if f not in used[kind]],
+            }
+            if kind == "stock-defect":
+                record["evidence"] = entry["evidence"]
+                record["expected"] = entry["expected"]
+                # A checked true value counts as use: the port is held to it
+                # even where it agrees with the reference.
+                checked = {n for v in entry["expected"].values() for n in v}
+                record["unused"] = [f for f in record["unused"] if f not in checked]
+            out["accepted" if kind == "representation" else "stock_defect"] = record
     out["outcome"] = outcome
     out["shapes"] = len(ref_shapes)
-    if outcome == "differs_valid":
-        out["reason"] = (
-            f"accepted ({', '.join(accepted['fields'])}): {accepted['reason']}"
-        )
+    if outcome in ("differs_valid", "stock_defect"):
+        parts = []
+        if outcome == "stock_defect":
+            sd = out["stock_defect"]
+            parts.append(
+                f"stock defect ({', '.join(sd['fields'])}): {sd['reason']} "
+                f"Evidence: {sd['evidence']}"
+            )
+        if "accepted" in out and len(out["accepted"]["unused"]) < len(
+            out["accepted"]["fields"]
+        ):
+            acc = out["accepted"]
+            parts.append(f"accepted ({', '.join(acc['fields'])}): {acc['reason']}")
+        out["reason"] = " ".join(parts)
     elif outcome != "match":
-        first = out["findings"][0]
+        first = next(
+            (f for f in out["findings"] if f["kind"] == outcome), out["findings"][0]
+        )
         out["reason"] = (
             f"{len(out['findings'])} finding(s); first: {first['shape']} "
             f"{first['field']} ({first['kind']})"
@@ -360,11 +518,12 @@ def _why(rec: dict) -> str:
 def table_reason(rec: dict) -> str:
     """A script's reason for a Markdown cell.
 
-    The reason of an accepted difference is shown whole, so the table can be
-    reviewed on its own; others are cut to 160 characters.
+    The reason of an accepted difference or a stock defect is shown whole,
+    so the table can be reviewed on its own; others are cut to 160
+    characters.
     """
     reason = (rec.get("reason") or "").replace("|", "\\|").replace("\n", " ")
-    return reason if rec.get("outcome") == "differs_valid" else reason[:160]
+    return reason if rec.get("outcome") in ("differs_valid", "stock_defect") else reason[:160]
 
 
 def markdown_table(report: dict) -> str:
@@ -391,7 +550,7 @@ def compare(
     fork: dict,
     tol: Tolerances,
     ignored: set,
-    accepted: dict[str, dict] | None = None,
+    accepted: dict[str, list[dict]] | None = None,
 ) -> dict:
     """Compare two runs. ``accepted`` comes from :func:`load_accepted`.
 
@@ -419,11 +578,15 @@ def compare(
     # Entries that accepted nothing in a script that was compared: the
     # difference has gone (or turned into an error), so the entry should be
     # narrowed or removed.
-    unused = {
-        p: r["accepted"]["unused"]
-        for p, r in scripts.items()
-        if r.get("accepted", {}).get("unused")
-    }
+    unused = {}
+    for p, r in scripts.items():
+        fields = [
+            f
+            for key in ("accepted", "stock_defect")
+            for f in r.get(key, {}).get("unused", [])
+        ]
+        if fields:
+            unused[p] = fields
     return {
         "stock": stock["meta"],
         "fork": fork["meta"],

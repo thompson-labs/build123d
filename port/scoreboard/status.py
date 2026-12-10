@@ -279,9 +279,10 @@ def render(fork_tests, stock_tests, scoreboard) -> str:
         s = scoreboard["summary"]
         scored = sum(v for k, v in s.items() if k not in ("skipped", "no_reference"))
         lines.append(
-            f"- Model scripts matching stock: {s.get('match', 0)} of {scored}, "
-            f"and {s.get('differs_valid', 0)} more that differ only in "
-            "accepted ways (`port/scoreboard/accepted.toml`)"
+            f"- Model scripts matching stock: {s.get('match', 0)} of {scored}; "
+            f"{s.get('differs_valid', 0)} more that differ only in "
+            f"accepted ways and {s.get('stock_defect', 0)} where stock is shown "
+            "to be wrong (`port/scoreboard/accepted.toml`)"
         )
     else:
         lines.append("- Model scripts: not run")

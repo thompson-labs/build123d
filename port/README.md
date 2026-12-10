@@ -105,14 +105,15 @@ writes an SVG) is scored on running without error.
 |---|---|
 | `match` | the same shapes, every measurement within tolerance |
 | `differs_valid` | as `match`, except for differences in representation listed for the script in `scoreboard/accepted.toml` |
+| `stock_defect` | as `match`, except where `scoreboard/accepted.toml` shows, with evidence, that stock's measurement is wrong; the port agrees with the true value |
 | `differs` | a shape missing or extra, or a measurement out of tolerance |
 | `refused` | the port raised `KernelGapError` (by class name, anywhere in the exception's ancestry or cause chain) and nothing else went wrong |
 | `error` | any other exception, a crash or a timeout on the port |
 | `no_reference` | stock build123d failed the script itself |
 | `skipped` | listed in `SKIP`, or left out of a partial fork run |
 
-The order is `error`, `differs`, `refused`, `differs_valid`, `match`: when
-several apply the first wins. A wrong answer outranks a refusal: a script with
+The order is `error`, `differs`, `refused`, `stock_defect`, `differs_valid`,
+`match`: when several apply the first wins. A wrong answer outranks a refusal: a script with
 both is `differs`.
 Tolerances: volume, area and edge length relative 1e-4; bounding box corners
 absolute 1e-3; centre of mass absolute 1e-3 plus 1e-6 of the box diagonal.
@@ -142,6 +143,42 @@ reason = "the kernel stores no seam edge on a periodic face, so a cylinder has 2
   a reviewer can check. A types difference is accepted only when the
   geometry is the same and the kernel cannot recognise the type; the reason
   names the gap.
+
+#### Stock defects
+
+Stock build123d is the answer key, but it is not always right: OpenCASCADE
+integrates lengths, areas and volumes to a fixed, fairly coarse precision
+by default (a full ellipse 5 by 2 measures 23.078 where its perimeter is
+23.013), and a few stock functions measure the wrong thing. Where the port
+is right and stock is wrong, the script gets an entry of the second kind:
+
+```toml
+["examples/key_cap.py"]
+kind = "stock-defect"
+fields = ["area"]
+evidence = "the ring's area, integrated in numpy from the drafted walls and their fillet cylinders, is 46.32836; OCCT's own integration with eps 1e-9 gives 46.32836"
+reason = "OCCT's default surface integration measures the section 49.968"
+
+["examples/key_cap.py".expected]
+"global:key_cap_section" = { area = 46.32836 }
+```
+
+- `kind = "stock-defect"` (the default kind is `"representation"`, the
+  entries above).
+- `fields` may name any measurement.
+- `evidence` is required: the true value, how it was computed without
+  either kernel (analytically, or by numerical integration of the exact
+  geometry), and stock's own value when measured tightly.
+- `expected` gives the true values, per shape key (as the scoreboard names
+  shapes), for `volume`, `area`, `edge_length` (numbers) and
+  `center_of_mass` (three numbers). The port must agree with each within
+  the scoreboard's tolerances, whatever stock says; a port that agrees with
+  neither is `differs`.
+
+A script that has both kinds of difference has an array of tables
+(`[["examples/x.py"]]`), one entry of each kind. A script whose only
+differences are covered, at least one by a stock defect, scores
+`stock_defect`, and the Markdown table shows the reason and the evidence.
 
 `compare.py` reads the file strictly: an unknown key, a field not on the list,
 an empty reason or a script neither run knows is an error. A script whose

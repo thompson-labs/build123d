@@ -15,6 +15,13 @@
 # A types difference is accepted only when the geometry is the same and the
 # kernel cannot recognise the type; the reason names the gap. Every reason
 # must be something a reviewer can check. Keep the tables sorted by path.
+#
+# A second kind of entry, `kind = "stock-defect"`, records a measurement in
+# which stock build123d is wrong and the port right. It may name any field,
+# needs `evidence` (the true value, how it was found without either kernel,
+# and stock's value measured with tight tolerances) and gives the true values
+# in `expected`, per shape key, which the port must agree with. A script
+# with entries of both kinds uses an array of tables, `[["path"]]`.
 
 ["docs/assets/readme/readme.py"]
 fields = ["counts", "edge_types"]
