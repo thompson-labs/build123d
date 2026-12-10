@@ -2764,18 +2764,51 @@ def _sweep(
         if frame == "follow" and make_solid:
             body = _sweep_piece_by_piece(loops, curves)
         if body is None:
-            body = _build(
-                "sweep",
-                ValueError,
-                sc.sweep,
-                profile,
-                curves,
-                frame=frame,
-                cap=make_solid,
-            )
+            try:
+                body = sc.sweep(profile, curves, frame=frame, cap=make_solid)
+            except KernelGapError:
+                raise
+            except KernelError as err:
+                folded = _sweep_fold(profile, curves) if make_solid else None
+                if folded is not None and isinstance(err, KernelRefusalError):
+                    # OCCT builds the folded wall without checking it; the
+                    # kernel checks its body and refuses it
+                    reach, bend = folded
+                    raise gap(
+                        "sweep-fold",
+                        "a sweep whose wall folds through itself (its section"
+                        f" reaches {reach:.3g} from the path, beyond the radius"
+                        f" {bend:.3g} of the path's tightest bend; a smaller"
+                        " section or a gentler bend sweeps)",
+                    ) from err
+                raise ValueError(f"sweep failed: {err}") from err
     if make_solid:
         return _as_solid(body, "sweep")
     return Shell(body)
+
+
+def _sweep_fold(
+    profile: list[kernel.Curve], curves: list[kernel.Curve]
+) -> tuple[float, float] | None:
+    """(reach, bend) where a section swept along ``curves`` reaches further
+    from the path than the radius of its tightest bend, so that the swept wall
+    on the inside of the bend runs backwards and folds through itself; None
+    where it does not"""
+    start = np.asarray(curves[0].start_point, dtype=float)
+    reach = max(
+        float(np.linalg.norm(p - start))
+        for c in profile
+        for p in _curve_samples(c, 64) + [np.asarray(c.end_point, dtype=float)]
+    )
+    curvature = 0.0
+    for curve in curves:
+        low, high = curve.interval
+        for i in range(257):
+            k = np.linalg.norm(curve.curvature_at(low + (high - low) * i / 256))
+            curvature = max(curvature, float(k))
+    if curvature <= 0 or reach * curvature <= 1:
+        return None
+    return reach, 1 / curvature
 
 
 def _sweep_piece_by_piece(

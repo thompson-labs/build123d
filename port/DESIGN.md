@@ -287,6 +287,7 @@ scoreboard's `accepted.toml`:
 | `bezier-type` | the kernel keeps no Bezier kind: a Bezier edge reads `BSPLINE` |
 | `intersection-conic` | a plane and cylinder meet in a polynomial spline, read as `BSPLINE` (or as a circle when the arc is short and flat enough) where upstream has an ellipse |
 | `fillet-tight-arc` | a fillet along a corner arc of smaller radius than the fillet, which the kernel's blend refuses |
+| `sweep-fold` | a sweep whose section reaches past the radius of the path's tightest bend: the wall on the inside of the bend runs backwards and folds through itself. OCCT builds it without noticing; the kernel's check of its body refuses it |
 | `draft` | a draft whose faces the kernel cannot offset (its own `KernelGapError`, passed on) |
 
 ### Gaps and workarounds found by the documentation scripts
