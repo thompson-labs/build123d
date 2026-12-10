@@ -887,3 +887,26 @@ def reverse_sheet(body: Body) -> tuple[Body, list[int]]:
     """`body`, a sheet, turned over: each face's normal the other way (its surface's u and v
     swapped), the same edges, the placement kept. Also returns, for each record edge of `body`,
     its index in the turned sheet. A body with a closed shell is refused."""
+
+# ---- Curves on a face's surface ---------------------------------------------------------------
+
+def face_silhouette_curves(
+    body: Body,
+    face: int,
+    view: Vec3,
+    perspective: bool = False,
+    tolerance: float = 1e-6,
+) -> list[Curve]:
+    """The silhouette curves the kernel traces on record face `face` of `body` seen along
+    `view`, or from the eye point `view` when `perspective`, over the face's parameter box (not
+    trimmed to its loops), each within `tolerance` of the surface."""
+
+def split_face_by_curves(
+    body: Body, face: int, curves: Sequence[Curve], tolerance: float = 1e-6
+) -> tuple[Body, list[tuple[int, Point]]]:
+    """A copy of `body` with record face `face` cut along `curves` lying on its surface:
+    `(body, regions)`, each region a record face of the copy and a point inside it."""
+
+def face_closest_point(body: Body, face: int, point: Vec3) -> tuple[Point, float]:
+    """The point of record face `face` of `body`, trimmed to its loops, nearest `point`, and
+    its distance: `(nearest, distance)`."""
