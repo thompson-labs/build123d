@@ -408,6 +408,84 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   circle or ellipse maps to the ellipse of its projected conjugate
   semi-diameters (`_sheets.projected_curve`).
 
+### Silhouettes, nearest points and writing on surfaces
+
+- **Nearest point on a face.** `FaceView.closest_point` is a local Newton
+  search from the middle of the face's parameter box: on a closed surface it
+  can land on the far side (the antipode on a sphere) and it fails at a pole.
+  `Shape.distance_to` and friends on a face use `sc.face_closest_point`
+  (`solidcore_py/src/surface_curves.rs`), the body's trimmed, global nearest
+  point restricted to the one face.
+- **Silhouettes** (`topology/silhouette.py`) come from the kernel's contour
+  tracer, `sc.face_silhouette_curves(body, face, view_dir, perspective)`,
+  which works over the face's parameter box; a surface the binding cannot
+  label goes in as its NURBS form. Curves the tracer returns along the
+  face's own boundary, and pieces shorter than `100 * TOLERANCE`, are
+  dropped. A sphere's contour is built as the exact circle.
+- **Splitting a face by curves on it** is `sc.split_face_by_curves`, which
+  returns the split body and one inside point per region. Faces made this
+  way take part in booleans; faces made by `sc.face_on_surface` and
+  thickened outwards are refused by the boolean's closed-solid check, so
+  everything written onto a surface is cut out of a body this way.
+- **Parameters for writing** (`topology/uv_write.py`). A `UVFrame` maps flat
+  (x, y) into the surface's *analytic* parameters: angle and height on a
+  cylinder, angle and slant distance on a cone, longitude and latitude on a
+  sphere, the two angles on a torus, each angle from the seam at the frame's
+  +x, read from the frame and sizes in the face's record
+  (`uv_write._Surface`). The kernel's own parameters are not angular
+  (a cylinder's u runs over `[0, 2 pi r]`, a sphere's over `[0, 1]`), so
+  `Face._uv_bounds`, `position_at` and the like stay in kernel parameters
+  and the frame does not use them. Any other surface is written in kernel
+  parameters, its derivatives by central differences.
+- **Writing a face** lays the flat shape out on the uv plane and puts each
+  edge on the surface: a span along one parameter is the surface's own
+  line or circle, exactly; on a plane every curve maps exactly (affine);
+  anything else is interpolated in 3D through points of the surface and
+  refined to 1e-7. Interpolation (`uv_write._fitted_image`) is cubic,
+  piece by piece of the source curve (its derivatives jump at its knots, and
+  an interpolant across them converges slowly), at chord-length parameters
+  (a rational circle's own parameter changes speed between its quarters);
+  the pieces are joined with full-multiplicity knots. OCCT approximates to
+  a few high-degree spans instead; the kernel integrates a face's area
+  less accurately (about 1e-6 relative) when its edges are of degree above
+  3, so the port stays cubic at the cost of more poles. The face is cut by
+  `split_face_by_curves` out of a fresh
+  carrier body (`sc.make_cylinder`, `make_cone`, `make_sphere` with a
+  placement that turns the seam, or a revolved circle for a torus) whose
+  seam lies opposite the face, or at the target's seam for a face that goes
+  once round, whose two sides are then not cut along; the regions kept are
+  those whose inside point maps into the flat shape. The kernel takes
+  vertices within about 1e-5 as one, and cannot cut off a strip a few times
+  that thin, so sides of such a face within 5e-5 of the seam (on the
+  surface) are moved onto it, and a face a few microns short of a whole
+  turn comes out closed round the seam where OCCT keeps the slit. The result has the target's normal (`_sheets.reversed_sheet`
+  otherwise). The face's own surface therefore has the carrier's frame, not
+  the target's: tests compare parameter ranges in the target's analytic
+  parameters, read back with `uv_write.surface_parameters`.
+- **A face's outline in those parameters** is `uv_write.developed_outline`:
+  each loop is followed with continuous parameters (seam edges land a period
+  apart; where a loop passes through a pole the outline runs along the
+  pole). `uv_offset` offsets curved faces on it, with `sc.offset_profile`
+  as the planar offset; the geodesic offset integrates the geodesic
+  equation with the analytic derivatives. A blend's torus, which the kernel
+  keeps as a rational spline, is treated as the torus it recognises; a
+  B-spline surface is written onto a face over its whole domain
+  (`_surface_fit.spline_face`), so an offset can grow past the face. Flat
+  edges shorter than 5e-5 are dropped before writing (the kernel cannot cut
+  along them). Left as gaps (`offset-2d`): corners that meet round a cone
+  under `Kind.INTERSECTION` (the kernel's planar offset extends an arc along
+  its tangent to mitre it, OCCT along its circle), surfaces of revolution
+  kept as rational splines (their parameters change speed at the knots, so
+  an image across one does not converge), and geodesic offsets whose many
+  bands and discs the planar boolean cannot join.
+- **Surfaces through points** (`Face.make_surface_from_array_of_points`,
+  `topology/_surface_fit.py`) interpolate the grid: global interpolation
+  along u then v, averaged chord-length parameters and averaged knots, the
+  degree the point count allows up to `max_deg`. OCCT approximates within
+  1e-3 instead, so volumes and areas differ slightly (an interpolating
+  surface stays nearer the sampled function). `surface-from-points` now
+  refuses only `smoothing`.
+
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
 `topology/history.py` keeps what an operation did to its inputs' sub-shapes
