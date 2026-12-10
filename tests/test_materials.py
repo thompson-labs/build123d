@@ -34,6 +34,8 @@ import os
 import tempfile
 import unittest
 
+import pytest
+
 from bd_materials import (
     FinishedMaterial,
     canonical_name,
@@ -335,8 +337,10 @@ def read_gltf(path: str) -> TDocStd_Document:
     """Read a .gltf or .glb back into an XCAF document with OCCT's own reader.
 
     Handles both the JSON and the binary container, so the tests need no glTF
-    library and no hand-rolled .glb parsing.
+    library and no hand-rolled .glb parsing. Skips the test when OCP is not
+    installed.
     """
+    pytest.importorskip("OCP.RWGltf", reason="reads glTF back with OpenCASCADE")
     from OCP.Message import Message_ProgressRange
     from OCP.RWGltf import RWGltf_CafReader
     from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
