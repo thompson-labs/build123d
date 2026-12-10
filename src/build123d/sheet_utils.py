@@ -345,14 +345,16 @@ class _CylinderMap:
         own when None)"""
         view = kernel.face_view(face)
         found = view.surface_type(kernel.GEOM_TYPE_TOLERANCE)
+        # the frame depends only on the cylinder, not on how the face's
+        # surface is parameterised, so that every face on one cylinder - a
+        # bend and the bend recut from it - develops alike
         axis = _vector_of(found.axis)
         axis = axis / np.linalg.norm(axis)
+        if axis[int(np.argmax(np.abs(axis)))] < 0:
+            axis = -axis
         origin = _vector_of(found.origin)
-        x_dir = _vector_of(found.x_axis) if found.x_axis is not None else None
-        if x_dir is None or np.linalg.norm(np.cross(axis, x_dir)) < 1e-9:
-            x_dir = _sheets.default_x_dir(axis)
-        x_dir = x_dir - np.dot(x_dir, axis) * axis
-        x_dir = x_dir / np.linalg.norm(x_dir)
+        origin = origin - np.dot(origin, axis) * axis
+        x_dir = _sheets.default_x_dir(axis)
         y_dir = np.cross(axis, x_dir)
         surface = _vector_of(_topods_face_position(face, 0.5, 0.5))
         radial = surface - origin - np.dot(surface - origin, axis) * axis
@@ -973,10 +975,11 @@ class _Developable:
             self.frame = None
         elif kind == "plane":
             self.cylinder = None
-            origin, x_dir, _ = _sheets.face_frame(view)  # type: ignore[misc]
+            # as for a cylinder, a frame fixed by the plane alone
+            origin, _, _ = _sheets.face_frame(view)  # type: ignore[misc]
             normal = _vector_of(_topods_face_normal(view))
-            x_dir = x_dir - np.dot(x_dir, normal) * normal
-            x_dir = x_dir / np.linalg.norm(x_dir)
+            origin = np.dot(origin, normal) * normal
+            x_dir = _sheets.default_x_dir(normal)
             self.frame = (origin, x_dir, np.cross(normal, x_dir))
         else:
             raise ValueError("only planar and cylindrical faces develop")

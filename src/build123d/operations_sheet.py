@@ -1338,12 +1338,12 @@ def _bend_beyond(
             f"its base, and {len(bends)} were found"
         )
     cylinder = bends[0]
-    if cylinder.radius is None or cylinder.width is None:
+    if cylinder.radius is None:
         raise ValueError("miter through_bend expects a cylindrical bend")
     neutral = neutral_radius(
         cylinder.radius, parameters, is_positive_bend(cylinder.wrapped)
     )
-    return cylinder, cylinder.width * neutral / cylinder.radius
+    return cylinder, _bend_angle(cylinder) * neutral
 
 
 class _SheetFrame:
