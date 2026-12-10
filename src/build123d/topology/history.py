@@ -684,3 +684,47 @@ def merged_faces(
             how = KEPT if same else MODIFIED
             step[_key(new)] = [(old, how) for old in sources]
     return result, ShapeHistory([step])
+
+
+def sewn_record(
+    inputs: Sequence[Any], sewn: Body, tolerance: float = 1e-6
+) -> ShapeHistory:
+    """The record of a sewing, read from the geometry: the kernel's sewing
+    keeps none. Sewing leaves the faces as they are, so each face of ``sewn``
+    comes from the input face with its centre and area; it joins edges that
+    lie on one another, so each edge comes from the input edges lying along
+    it. Both are recorded as modified, as the sewn faces and edges are new
+    ones."""
+    step: Step = {}
+    faces = [face for value in inputs for face in kernel.entities(value, "Face")]
+    signatures = []
+    for face in faces:
+        view = kernel.face_view(face)
+        signatures.append((face, view, np.asarray(view.center()), view.area()))
+    for new in sewn.faces():
+        centre, area = np.asarray(new.center()), new.area()
+        found = []
+        for face, view, other_centre, other_area in signatures:
+            if np.linalg.norm(other_centre - centre) <= tolerance * max(
+                1.0, area
+            ) and abs(other_area - area) <= tolerance * max(1.0, area):
+                # a one-face sheet is tracked as itself, and records of the
+                # booleans that made it speak of its face
+                found.append((face, MODIFIED))
+                if view is not face:
+                    found.append((view, MODIFIED))
+        step[_key(new)] = found
+    edges = [
+        (edge, _probe(edge), edge.length())
+        for value in inputs
+        for edge in kernel.entities(value, "Edge")
+    ]
+    for new in sewn.edges():
+        length = new.length()
+        step[_key(new)] = [
+            (edge, MODIFIED)
+            for edge, points, other_length in edges
+            if abs(other_length - length) <= tolerance * max(1.0, length)
+            and _lies_on(points, new, tolerance)
+        ]
+    return ShapeHistory([step])

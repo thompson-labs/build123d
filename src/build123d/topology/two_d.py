@@ -96,7 +96,7 @@ from build123d.sheet_utils import (
     _unfold_shell,
 )
 
-from .history import ShapeHistory
+from .history import ShapeHistory, sewn_record
 from .one_d import (
     Edge,
     Mixin1D,
@@ -2952,10 +2952,16 @@ class Shell(Mixin2D[Any]):
         shell = cls(sewn)
         if not shell.is_valid:
             raise ValueError("Sheet faces produced an invalid shell")
-        if any(len(edge.faces()) > 2 for edge in sewn.edges()):
+        if any(
+            len(topo_explore_connected_faces(edge, shell)) > 2 for edge in shell.edges()
+        ):
             raise ValueError("Sheet faces produced non-manifold topology")
-        # the kernel's sewing reports no history yet
-        return shell._made_by(None)
+
+        record = ShapeHistory()
+        for earlier in records:
+            record.merge(earlier)
+        record.merge(sewn_record([face.wrapped for face in faces], sewn))
+        return shell._made_by(record)
 
     def flats(self) -> ShapeList[Face]:
         """The planar faces of this Shell.

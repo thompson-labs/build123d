@@ -547,11 +547,11 @@ def _developed_cylinder(view: Any, radius: float | None):
     expected: list[tuple[Any, Any]] = []
     wires = []
     extent = None
-    for number, (loop, wire) in enumerate(zip(view.loops(), _sheets.face_loops(view))):
+    for number, loop in enumerate(_sheets.oriented_loops(view)):
         curves = []
         angle = None
         points = []
-        for edge, curve in zip(loop, wire.curves):
+        for edge, curve in loop:
             developed, angle, flat = _developed_curve(curve, cylinder, angle)
             curves.append(developed)
             points.extend(flat)

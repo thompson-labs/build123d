@@ -403,11 +403,36 @@ def loop_wire(loop: Sequence[Any]) -> sc.Wire:
     return binding_wire(Chain(loop))
 
 
+def oriented_loops(face: Any) -> list[list[tuple[sc.Edge, Curve]]]:
+    """A face's loops, the outer one first: each edge in the order the loop
+    runs, with its curve running the way the loop uses it, so that the face's
+    material is on the left of the walk seen down its normal"""
+    view = face if isinstance(face, sc.Face) else kernel.face_view(face)
+    record = json.loads(view.body.to_record_json())
+    edges = view.body.edges()
+    loops = []
+    for loop in record["faces"][view.index]["loops"]:
+        found = []
+        for use in loop.get("edges", []):
+            curve = edges[use["edge"]].to_curve()
+            if not use.get("forward", True):
+                curve = curve.reversed()
+            found.append((edges[use["edge"]], curve))
+        loops.append(found)
+    return loops
+
+
 def face_loops(face: Any) -> list[sc.Wire]:
     """A face's loops as binding Wires, the outer one first, each running
     with the face's material on its left"""
-    view = face if isinstance(face, sc.Face) else kernel.face_view(face)
-    return [loop_wire(loop) for loop in view.loops()]
+    wires = []
+    for loop in oriented_loops(face):
+        curves = [curve for _edge, curve in loop]
+        try:
+            wires.append(sc.Wire(curves, sequence=True))
+        except KernelError:
+            wires.append(binding_wire(curves))
+    return wires
 
 
 def turns_left(wire: sc.Wire, normal: Sequence[float]) -> bool:

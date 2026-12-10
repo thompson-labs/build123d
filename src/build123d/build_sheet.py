@@ -360,6 +360,7 @@ class BuildSheet(Builder[Shell]):
         record = (
             new_shell._history if new_shell._history is not None else ShapeHistory()
         )
+        record = _linked_to_sheet(record, existing_faces)
         if mode == Mode.REPLACE:
             carried = [e.wrapped for e in existing_faces]
             carried += [m for e in existing_faces for m in record.modified(e.wrapped)]
@@ -373,3 +374,77 @@ class BuildSheet(Builder[Shell]):
         else:
             brought = [f.wrapped for f in incoming_faces]
         new_shell._made_by(record.with_inputs(before, brought))
+
+
+
+def _linked_to_sheet(record: ShapeHistory, existing: list[Face]) -> ShapeHistory:
+    """The record with what it traces back to tied to the faces and edges of
+    the sheet that was there.
+
+    An operation works on faces taken out of the sheet, and the kernel's
+    records name what it was given: copies, with the geometry of the sheet's
+    faces and edges but not their identity. Each such source is tied to the
+    face or edge of the sheet it is a copy of, so the record reaches the
+    faces that were there."""
+    if not record.steps or not existing:
+        return record
+    faces = [kernel.face_view(face.wrapped) for face in existing]
+    edges = list(dict.fromkeys(edge for face in faces for edge in face.edges()))
+    known = {kernel.same_key(value) for value in faces + edges}
+    sources = {
+        source
+        for result in record.steps[-1]
+        for source, _how in record._resolve(result)  # pylint: disable=W0212
+    }
+    alias: dict = {}
+    for source in sources:
+        if source in known:
+            continue
+        if isinstance(source, kernel.FaceView):
+            match = next((f for f in faces if _same_face_copy(source, f)), None)
+        elif isinstance(source, kernel.EdgeView):
+            match = next((e for e in edges if _same_edge_copy(source, e)), None)
+        else:
+            match = None
+        if match is not None:
+            alias[source] = [(match, "kept")]
+    if alias:
+        record.steps.insert(0, alias)
+        record._forget()  # pylint: disable=protected-access
+    return record
+
+
+def _close(first, second, tolerance: float) -> bool:
+    return sum((a - b) ** 2 for a, b in zip(first, second)) ** 0.5 <= tolerance
+
+
+def _same_face_copy(first, second) -> bool:
+    """Is one face view a copy of the other: the same face of a moved body, or
+    one with the same area and centre"""
+    if first.index == second.index and first.body.shares_kernel_body(second.body):
+        return True
+    area = second.area()
+    tolerance = 1e-6 * max(1.0, area)
+    return abs(first.area() - area) <= tolerance and _close(
+        first.center(), second.center(), tolerance
+    )
+
+
+def _same_edge_copy(first, second) -> bool:
+    """Is one edge view a copy of the other: the same ends, middle and length"""
+    length = second.length()
+    tolerance = 1e-6 * max(1.0, length)
+    if abs(first.length() - length) > tolerance:
+        return False
+    a_low, a_high = first.interval
+    b_low, b_high = second.interval
+    a_ends = [first.point_at(a_low), first.point_at(a_high)]
+    b_ends = [second.point_at(b_low), second.point_at(b_high)]
+    if not (
+        _close(a_ends[0], b_ends[0], tolerance) and _close(a_ends[1], b_ends[1], tolerance)
+    ) and not (
+        _close(a_ends[0], b_ends[1], tolerance) and _close(a_ends[1], b_ends[0], tolerance)
+    ):
+        return False
+    middle = first.point_at((a_low + a_high) / 2)
+    return second.closest_point(middle)[2] <= tolerance

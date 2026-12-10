@@ -135,6 +135,19 @@ def _make_topods_shell(faces: Iterable[Any], tolerance: float = TOLERANCE) -> An
     return sewn
 
 
+def _same_edge_anywhere(first: Any, second: Any) -> bool:
+    """Are two edge values the same edge of one kernel body, wherever each
+    copy of the body has been moved to"""
+    if first == second:
+        return True
+    return (
+        isinstance(first, kernel.EdgeView)
+        and isinstance(second, kernel.EdgeView)
+        and first.index == second.index
+        and first.body.shares_kernel_body(second.body)
+    )
+
+
 def _topods_material_side(face: Any, edge: Any) -> Vector:
     """The direction into a face's material across one of its edges.
 
@@ -151,13 +164,15 @@ def _topods_material_side(face: Any, edge: Any) -> Vector:
     given = kernel.to_free(edge) if not isinstance(edge, kernel.Curve) else edge
     start, end = given.interval
     given_middle = np.asarray(given.point_at((start + end) / 2))
-    for loop in view.loops():
-        wire = _sheets.loop_wire(loop)
-        for occurrence, curve in zip(loop, wire.curves):
+    for loop in _sheets.oriented_loops(view):
+        for occurrence, curve in loop:
             low, high = curve.interval
             middle = (low + high) / 2
             point = np.asarray(curve.point_at(middle))
-            if occurrence != edge and np.linalg.norm(point - given_middle) > TOLERANCE:
+            if (
+                not _same_edge_anywhere(occurrence, edge)
+                and np.linalg.norm(point - given_middle) > TOLERANCE
+            ):
                 continue
             tangent = Vector(*curve.derivative_at(middle)).normalized()
             normal = view.normal_at_point(tuple(point))

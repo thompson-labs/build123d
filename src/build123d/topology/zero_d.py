@@ -238,8 +238,9 @@ class Vertex(Shape):
         directions = []
         sources = []
         seams = 0
-        for loop, wire in zip(view.loops(), _sheets.face_loops(view)):
-            for edge, curve in zip(loop, wire.curves):
+        for oriented in _sheets.oriented_loops(view):
+            loop = [edge for edge, _curve in oriented]
+            for edge, curve in oriented:
                 low, high = curve.interval
                 ends = [
                     (parameter, sign)
