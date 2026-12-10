@@ -659,7 +659,6 @@ class TestJointPropagation(DirectApiTestCase):
                 )
                 self.assertIs(fused.joints["top"].parent, fused)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_builder_mode(self):
         with BuildPart() as base_builder:
             Box(6, 6, 6)
@@ -1070,7 +1069,6 @@ class TestJointsInLocations(DirectApiTestCase):
 class TestJointsInBuildSheet(DirectApiTestCase):
     """Joints made in a BuildSheet nested in a BuildPart become the part's"""
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sheet_joints_become_the_parts(self):
         sheet_plane = Plane.XZ.offset(3)
         with BuildPart() as part:
@@ -1105,7 +1103,6 @@ class TestJointsInBuildSheet(DirectApiTestCase):
             screws[1], (sheet_plane.location * Location((7, 2, 0))).position, 5
         )
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_a_sheet_placed_several_times_places_its_joints(self):
         with BuildPart() as part:
             with BuildSheet(Plane.XY, Plane.XY.offset(10), thickness=1):
@@ -1127,7 +1124,6 @@ class TestJointsInBuildSheet(DirectApiTestCase):
                         Rectangle(20, 20)
                     RigidJoint("tab")
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_the_part_places_the_sheets_joints_with_itself(self):
         with BuildPart(Plane.YZ) as part:
             with BuildSheet(thickness=1):
@@ -1144,7 +1140,6 @@ class TestJointsInBuildSheet(DirectApiTestCase):
             with self.assertRaisesRegex(ValueError, "enclosing BuildPart"):
                 RigidJoint("j")
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_sketch_and_line_builders_take_no_joints(self):
         with BuildSketch():
             Rectangle(1, 1)

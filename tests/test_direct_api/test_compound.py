@@ -127,7 +127,6 @@ class TestCompound(unittest.TestCase):
         self.assertLess(bbox.size.Z, 12.5)
         self.assertEqual(triad.volume, 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_volume(self):
         e = Edge.make_line((0, 0), (1, 1))
         self.assertAlmostEqual(e.volume, 0, 5)
@@ -149,7 +148,6 @@ class TestCompound(unittest.TestCase):
         with self.assertRaises(TypeError):
             Compound(foo="bar")
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_len(self):
         self.assertEqual(len(Compound()), 0)
         skt = Sketch() + GridLocations(10, 10, 2, 2) * Circle(1)
@@ -161,7 +159,6 @@ class TestCompound(unittest.TestCase):
         for c1, c2 in itertools.combinations(skt, 2):
             self.assertGreaterEqual((c1.position - c2.position).length, 10)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_unwrap(self):
         skt = Sketch() + GridLocations(10, 10, 2, 2) * Circle(1)
         skt2 = Compound(children=[skt])

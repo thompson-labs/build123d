@@ -125,7 +125,6 @@ class TestOrientedBoundBox(unittest.TestCase):
         self.assertAlmostEqual(center1.Y, center2.Y, places=6)
         self.assertAlmostEqual(center1.Z, center2.Z, places=6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_plane(self):
         # Note: Orientation of plan may not be consistent across platforms
         rect = Rot(Z=10) * Face.make_rect(1, 2)
@@ -199,7 +198,6 @@ class TestOrientedBoundBox(unittest.TestCase):
             distance = (corner - center).length
             self.assertAlmostEqual(distance, expected_distance, places=6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_planar_face_corners(self):
         """
         Test that a planar face returns four unique corner points.

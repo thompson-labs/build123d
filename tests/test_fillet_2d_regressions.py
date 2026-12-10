@@ -180,7 +180,6 @@ def test_fillet_spline_full_edge_consumed():
     _assert_valid_fillet(sk)
 
 
-@pytest.mark.kernel_gap("faces", reason="needs a face from wires")
 def test_fillet_ellipse_cutout():
     """Fillet on a sketch with an ellipse cutout — previously produced
     open wire due to small length dangling edge. To solve this example with

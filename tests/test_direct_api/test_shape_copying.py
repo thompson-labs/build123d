@@ -220,7 +220,6 @@ class TestDeepCopiesAndPickles(unittest.TestCase):
 class TestCopiesAroundNewGeometry(unittest.TestCase):
     """The copies that an operation on a face or edge returns"""
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face reversed")
     def test_face_copies_keep_attributes(self):
         face = (Box(2, 2, 2) - Cylinder(0.5, 3)).faces().sort_by(Axis.Z)[-1]
         face.label = "top"
@@ -248,7 +247,6 @@ class TestCopiesAroundNewGeometry(unittest.TestCase):
                 self.assertEqual(reversed_edge.position_at(0), Vector(1, 0, 0))
         self.assertEqual(edge.position_at(0), Vector(0, 0, 0))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_fix_keeps_attributes_and_children(self):
         # a valid shape is returned as is; an invalid one is copied and fixed
         box = Box(1, 1, 1)

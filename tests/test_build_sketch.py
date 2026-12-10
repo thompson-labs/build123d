@@ -123,7 +123,6 @@ class TestBuildSketch(unittest.TestCase):
             Rectangle(5, 20, align=(Align.CENTER, Align.MIN))
             self.assertEqual(len(test.vertices(Select.LAST)), 4)
 
-    @pytest.mark.kernel_gap("history", reason="needs Select.LAST")
     def test_select_edges(self):
         """Test edges()"""
         with BuildSketch() as test:
@@ -134,7 +133,6 @@ class TestBuildSketch(unittest.TestCase):
             # pieces of the old rectangle's split edge were only rebuilt
             self.assertEqual(len(test.edges(Select.LAST)), 3)
 
-    @pytest.mark.kernel_gap("history", reason="needs Select.LAST")
     def test_select_faces(self):
         """Test faces()"""
         with BuildSketch() as test:
@@ -412,9 +410,6 @@ class TestBuildSketchObjects(unittest.TestCase):
             with BuildSketch():
                 RegularPolygon(1, 2)
 
-    @pytest.mark.kernel_gap(
-        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
-    )
     def test_slot_curve(self):
         with BuildSketch() as test:
             with BuildLine(mode=Mode.PRIVATE) as l:
@@ -449,9 +444,6 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(s.slot_height, 1)
         self.assertAlmostEqual(s.area, 6.186450426893698, 5)
 
-    @pytest.mark.kernel_gap(
-        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
-    )
     def test_slot_center_point(self):
         with BuildSketch() as test:
             s = SlotCenterPoint((0, 0), (2, 0), 2)
@@ -463,9 +455,6 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertAlmostEqual(test.sketch.area, pi + 4 * 2, 5)
         self.assertEqual(s.faces()[0].normal_at(), Vector(0, 0, 1))
 
-    @pytest.mark.kernel_gap(
-        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
-    )
     def test_slot_center_to_center(self):
         height = 2
         with BuildSketch() as test:
@@ -483,9 +472,6 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(s1.edge().geom_type, GeomType.CIRCLE)
         self.assertAlmostEqual(s1.edge().radius, height / 2)
 
-    @pytest.mark.kernel_gap(
-        "curves", reason="Wire.offset_2d gives a clockwise outline, so the slot faces -Z"
-    )
     def test_slot_overall(self):
         height = 2
         with BuildSketch() as test:
@@ -777,9 +763,6 @@ class TestBuildSketchObjects(unittest.TestCase):
         test = trace(line, 4)
         self.assertEqual(len(test.faces()), 1)
 
-    @pytest.mark.kernel_gap(
-        "curves", reason="Edge.split by a plane gives a list, not the edge kept"
-    )
     def test_full_round(self):
         with BuildSketch() as test:
             trap = Trapezoid(0.5, 1, 90 - 8)

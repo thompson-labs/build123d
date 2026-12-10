@@ -214,7 +214,6 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertSharesGeometry(moved, original)
                 self.assertEqual(placement(original), before)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_relocated_copies_keep_their_provenance(self):
         """Sharing the geometry keeps a relocated copy's place in its topology"""
         cross = (Rectangle(8, 2) + Rectangle(2, 8)).face()

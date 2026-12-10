@@ -355,7 +355,6 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaises(KeyError):
             result.group("C")
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_group_by_str_repr(self):
         nonagon = RegularPolygon(5, 9)
 
@@ -429,7 +428,6 @@ class TestShapeList(unittest.TestCase):
         self.assertIn(top_face, face_groups[0])
         self.assertIn(bottom_face, face_groups[2])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_edges(self):
         wire = Face.make_rect(2, 1).outer_wire()
         edges = wire.edges()
@@ -454,7 +452,6 @@ class TestShapeList(unittest.TestCase):
         self.assertIn(reference_vertex, vertex_groups[0])
         self.assertIn(opposite_vertex, vertex_groups[3])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_wires(self):
         face = Face.make_rect(1, 1) - Circle(0.2)
         wires = face.wires()
@@ -507,14 +504,12 @@ class TestShapeList(unittest.TestCase):
 
         self.assertEqual([len(group) for group in edge_groups], [1, 4, 6, 1])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_requires_topo_parent(self):
         faces = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
 
         with self.assertRaises(ValueError):
             topo_distance_to(faces[0])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_rejects_mixed_parent_and_orphan_sources(self):
         box = Solid.make_box(1, 1, 1)
         orphan = Face.make_rect(1, 1)
@@ -545,7 +540,6 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shared topo_parent"):
             topo_distance_to([box1.faces()[0], box2.faces()[0]])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_topological_distance_key_error_checking(self):
         box1 = Solid.make_box(1, 1, 1)
         box2 = Solid.make_box(1, 1, 1, Plane((2, 0, 0)))
@@ -563,12 +557,10 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shared topo_parent"):
             key(box2.faces()[0])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_vertices(self):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.vertices()), 8)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_vertex(self):
         sl = ShapeList([Edge.make_circle(1)])
         self.assertAlmostEqual(tuple(sl.vertex()), (1, 0, 0), 5)
@@ -577,13 +569,11 @@ class TestShapeList(unittest.TestCase):
             sl.vertex()
         self.assertEqual(len(Edge().vertices()), 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_edges(self):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.edges()), 8)
         self.assertEqual(len(Edge().edges()), 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_edge(self):
         sl = ShapeList([Edge.make_circle(1)])
         self.assertAlmostEqual(sl.edge().length, 2 * 1 * math.pi, 5)
@@ -591,13 +581,11 @@ class TestShapeList(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected exactly one edge"):
             sl.edge()
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_wires(self):
         sl = ShapeList([Face.make_rect(1, 1), Face.make_rect(1, 1, Plane((4, 4)))])
         self.assertEqual(len(sl.wires()), 2)
         self.assertEqual(len(Wire().wires()), 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_wire(self):
         sl = ShapeList([Wire.make_circle(1)])
         self.assertAlmostEqual(sl.wire().length, 2 * 1 * math.pi, 5)
@@ -610,7 +598,6 @@ class TestShapeList(unittest.TestCase):
         self.assertEqual(len(sl.faces()), 9)
         self.assertEqual(len(Face().faces()), 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face(self):
         sl = ShapeList(
             [Vertex(1, 1, 1), Edge.make_line((0, 0), (1, 1)), Face.make_rect(2, 1)]

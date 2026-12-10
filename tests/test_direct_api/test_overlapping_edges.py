@@ -110,7 +110,6 @@ class TestDrawingViewOverlaps(unittest.TestCase):
         (visible, _), _ = self.views["unfused compound, top"]
         self.assertGreater(count_duplicates(visible), 0)
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_no_duplicates(self):
         """No edge lies on another in any view"""
         for name, (_, (visible, hidden)) in self.views.items():
@@ -119,7 +118,6 @@ class TestDrawingViewOverlaps(unittest.TestCase):
                 self.assertEqual(count_duplicates(hidden), 0)
                 self.assertEqual(count_duplicates(hidden, visible), 0)
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_drawn_geometry_unchanged(self):
         """The lines drawn are the same before and after"""
         for name, ((raw_vis, raw_hid), (visible, hidden)) in self.views.items():
@@ -129,7 +127,6 @@ class TestDrawingViewOverlaps(unittest.TestCase):
                 self.assertTrue(covered(raw_hid, list(hidden) + list(visible)))
                 self.assertTrue(covered(hidden, raw_hid))
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_counts(self):
         """Edge counts of each view"""
         expected = {
@@ -144,7 +141,6 @@ class TestDrawingViewOverlaps(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual((len(visible), len(hidden)), expected[name])
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_join_between_unfused_parts_drawn_once(self):
         """Where unfused parts meet, one edge"""
         _, (visible, _) = self.views["unfused compound, front"]
@@ -173,7 +169,6 @@ class TestDrawingViewOverlaps(unittest.TestCase):
         self.assertTrue(covered(raw_visible, visible))
         self.assertTrue(covered(raw_hidden, hidden))
 
-    @pytest.mark.kernel_gap("hlr", reason="needs a hidden-line drawing")
     def test_every_drawing_view(self):
         """Every drawing_view implementation removes overlaps"""
         box = Solid.make_box(10, 10, 10)

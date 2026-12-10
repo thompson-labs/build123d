@@ -343,7 +343,6 @@ class TestEdge(unittest.TestCase):
         self.assertAlmostEqual(trimmed @ 0, arc.position_at(0.25), 5)
         self.assertAlmostEqual(trimmed % 0, arc.tangent_at(0.25), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_trim_to_other(self):
         """Test trimming open and closed edges to all other objects"""
 
@@ -547,7 +546,6 @@ class TestEdge(unittest.TestCase):
         self.assertEqual(len(inside_edges), 5)
         self.assertTrue(all(e.geom_type == GeomType.ELLIPSE for e in inside_edges))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_convexity_of_creases(self):
         box = Box(10, 10, 10)
         self.assertTrue(all(e.convexity == Convexity.CONVEX for e in box.edges()))
@@ -562,7 +560,6 @@ class TestEdge(unittest.TestCase):
             all(abs(e.center().X) == 1 and abs(e.center().Y) == 1 for e in concave)
         )
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_convexity_moved(self):
         # A moved copy of an extracted solid still names the unmoved container as
         # its topo_parent; the faces have to be found by TShape, not Location
@@ -612,7 +609,6 @@ class TestEdge(unittest.TestCase):
         self.assertEqual(len(shared), 1)
         self.assertEqual(shared[0].convexity, Convexity.SADDLE)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_convexity_errors(self):
         with self.assertRaisesRegex(ValueError, "no valid parent"):
             Edge.make_line((0, 0), (1, 0)).convexity

@@ -115,7 +115,6 @@ class TestWire(unittest.TestCase):
         with self.assertRaises(ValueError):
             rect.fillet_2d(0.2, Vertex(0, 0, 0))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_fillet_non_plane_xy(self):
         wire_loc: Wire = (Plane.XZ * Pos(1, 2) * Rectangle(2, 2)).wire()
         f_wire_loc = wire_loc.fillet_2d(0.2, wire_loc.vertices())
@@ -153,7 +152,6 @@ class TestWire(unittest.TestCase):
         )
         self.assertAlmostEqual(square.edges().sort_by(Axis.Y)[0].length, 0.9)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_make_convex_hull(self):
         # overlapping_edges = [
         #     Edge.make_circle(10, end_angle=60),

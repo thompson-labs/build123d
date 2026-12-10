@@ -465,7 +465,6 @@ class TestMixin1D(unittest.TestCase):
         self.assertEqual(len(projections), 2)
         self.assertGreater(projections[0].center().X, projections[1].center().X)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_project_is_deprecated(self):
         target = Face.make_rect(10, 10, Plane.XY.rotated((0, 45, 0)))
         circle = Edge.make_circle(1).locate(Location((0, 0, 10)))
@@ -670,7 +669,6 @@ class TestMixin1D(unittest.TestCase):
         self.assertTrue(isinstance(top_x, Edge))
         self.assertAlmostEqual(top_x.center(), (1, 0.5, 1), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_edges_topo_parent(self):
         phone_case_plan = Face.make_rect(80, 150) - Face.make_rect(
             25, 25, Plane((-20, 55))
@@ -725,7 +723,6 @@ class TestMixin1D(unittest.TestCase):
         self.assertEqual(edge.topo_path, ())
         self.assertIsNone(edge.topo_owner)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_is_closed(self):
         self.assertTrue(Edge.make_circle(1).is_closed)
         self.assertTrue(Face.make_rect(1, 1).outer_wire().is_closed)
@@ -745,7 +742,6 @@ class TestMixin1D(unittest.TestCase):
             Edge.make_line((0, 0), (1, 0)).derivative_at((0, 0), 2), (0, 0, 0), 5
         )
 
-    @pytest.mark.kernel_gap("hlr", reason="a hidden-line drawing")
     def test_view(self):
         line = Edge.make_line((0, 0), (1, 0))
         line.wrapped = None

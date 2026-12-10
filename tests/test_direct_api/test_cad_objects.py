@@ -152,7 +152,6 @@ class TestCadObjects(unittest.TestCase):
         self.assertAlmostEqual(arcEllipseEdge.start_point(), start, 3)
         self.assertAlmostEqual(arcEllipseEdge.end_point(), end, 3)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face_wrapper_make_rect(self):
         mplane = Face.make_rect(10, 10)
 

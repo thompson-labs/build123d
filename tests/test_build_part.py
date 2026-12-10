@@ -1116,10 +1116,6 @@ class TestProjectToShape(unittest.TestCase):
             projection = project_to_shape()
         self.assertEqual(len(projection.faces()), 2)
 
-    @pytest.mark.kernel_gap(
-        "projection",
-        reason="the kernel's projection of an edge onto these faces is empty",
-    )
     def test_pending_edges_onto_the_part(self):
         with BuildPart() as part:
             Cylinder(5, 10)

@@ -201,7 +201,6 @@ class TestShape(unittest.TestCase):
         self.assertLess(s2.volume, s.volume)
         self.assertGreater(s2.volume, 0.0)
 
-    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_split_curved_faces_by_plane(self):
         # Issue #1035: a small piece of a curved face lies on one side of the
         # plane while the middle of its surface lies on the other
@@ -251,11 +250,6 @@ class TestShape(unittest.TestCase):
         self.assertFalse(bottom is None)
         self.assertGreater(top.volume, bottom.volume)
 
-    @pytest.mark.kernel_gap(
-        "faces",
-        reason="needs Shell.extrude to orient its faces as OpenCASCADE does; "
-        "they face the other way, which swaps the sides of the split",
-    )
     def test_split_by_shell(self):
         box = Solid.make_box(5, 5, 1)
         tool = Wire.make_rect(4, 4)
@@ -694,7 +688,6 @@ class TestShape(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected exactly one compound"):
             Compound(children=[c, c2]).compound()
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_face(self):
         f = Face.make_rect(1, 1)
         self.assertTrue(isinstance(f, Face))

@@ -273,7 +273,6 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
     def size(shape):
         return (shape.volume, shape.area, sum(e.length for e in shape.edges()))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_identity_for_addition(self):
         for cls, other in self.others():
             if cls is Vertex:
@@ -289,7 +288,6 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
                 self.assertEqual(self.size(total), self.size(other))
                 self.assertTrue((cls() + cls()).is_empty)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_absorption(self):
         for cls, other in self.others():
             if cls is Vertex:
@@ -299,7 +297,6 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
                     self.assertTrue(result.is_empty)
                     self.assertIsInstance(result, cls)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_an_untyped_empty_compound_is_the_identity_for_anything(self):
         box = Box(1, 1, 1)
         self.assertEqual(self.size(Compound() + box), self.size(box))
@@ -474,7 +471,6 @@ class TestEmptyShapeOperations(unittest.TestCase):
                 self.assertIsInstance(result, cls)
                 self.assertTrue(result.is_empty)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_operations_that_need_something(self):
         with self.assertRaisesRegex(ValueError, "Nothing to fillet"):
             fillet(ShapeList(), 1)
@@ -485,7 +481,6 @@ class TestEmptyShapeOperations(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty tool"):
             Solid.make_box(1, 1, 1).split(Face())
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_an_empty_section_is_no_section(self):
         # a loft through one real section and one empty one has one section
         with self.assertRaisesRegex(ValueError, "More than one"):

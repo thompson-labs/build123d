@@ -467,7 +467,6 @@ def test_tan_rad_center_on_2():
     assert all(has_curve(e) for e in tan_rad_on)
 
 
-@pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
 def test_tan_rad_center_on_3():
     """tangent, radius, center on"""
     c1 = PolarLine((0, 0), 4, -20, length_mode=LengthMode.HORIZONTAL)

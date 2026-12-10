@@ -34,7 +34,6 @@ class TestEdgeGeomEqualLine:
 class TestEdgeGeomEqualCircle:
     """Tests for Edge.geom_equal with CIRCLE type."""
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_same_circle(self):
         c1 = Circle(10)
         c2 = Circle(10)
@@ -43,7 +42,6 @@ class TestEdgeGeomEqualCircle:
         assert e1.geom_type == GeomType.CIRCLE
         assert e1.geom_equal(e2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_radius(self):
         c1 = Circle(10)
         c2 = Circle(11)
@@ -61,7 +59,6 @@ class TestEdgeGeomEqualCircle:
         e2 = Edge.make_circle(10, start_angle=0, end_angle=180)
         assert not e1.geom_equal(e2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_circle_from_revolve(self):
         """Two circles with same radius/endpoints but different center/axis."""
         from build123d import Axis, Line, RadiusArc, make_face, revolve
@@ -110,7 +107,6 @@ class TestEdgeGeomEqualEllipse:
         assert e1.geom_type == GeomType.ELLIPSE
         assert e1.geom_equal(e2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_major_radius(self):
         el1 = Ellipse(10, 5)
         el2 = Ellipse(11, 5)
@@ -118,7 +114,6 @@ class TestEdgeGeomEqualEllipse:
         e2 = el2.edge()
         assert not e1.geom_equal(e2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_minor_radius(self):
         el1 = Ellipse(10, 5)
         el2 = Ellipse(10, 6)
@@ -740,13 +735,11 @@ class TestEdgeGeomEqualUnknownType:
 class TestWireGeomEqual:
     """Tests for Wire.geom_equal method."""
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_same_rectangle_wire(self):
         r1 = Rectangle(10, 5)
         r2 = Rectangle(10, 5)
         assert r1.wire().geom_equal(r2.wire())
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_different_rectangle_wire(self):
         r1 = Rectangle(10, 5)
         r2 = Rectangle(10, 6)
@@ -760,7 +753,6 @@ class TestWireGeomEqual:
         w2 = Wire([s2.edge()])
         assert w1.geom_equal(w2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_different_edge_count(self):
         r1 = Rectangle(10, 5)
         e = Edge.make_line((0, 0), (10, 0))
@@ -956,7 +948,6 @@ class TestGeomEqualTypeMismatch:
         # Wire.geom_equal should return False for non-Wire
         assert not w.geom_equal(e)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_different_geom_types(self):
         line = Edge.make_line((0, 0, 0), (1, 1, 1))
         circle = Circle(10).edge()

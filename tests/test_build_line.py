@@ -627,7 +627,6 @@ class BuildLineTests(unittest.TestCase):
         self.assertAlmostEqual(old @ 0, new @ 0, 5)
         self.assertAlmostEqual(old @ 1, new @ 1, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_jern_arc(self):
         with BuildLine() as jern:
             j1 = JernArc((1, 0), (0, 1), 1, 90)
@@ -824,7 +823,6 @@ class BuildLineTests(unittest.TestCase):
         self.assertAlmostEqual(test.edges()[0] @ 1, (2, 0, 0), 5)
         self.assertTrue(isinstance(s1, Edge))
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_radius_arc(self):
         """Test center arc as arc and circle"""
         with BuildSketch() as s:
@@ -859,7 +857,6 @@ class BuildLineTests(unittest.TestCase):
         self.assertAlmostEqual((l1 @ 0.5).Y, 0.1, 5)
         self.assertTrue(isinstance(l1, Edge))
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_center_arc(self):
         """Test center arc as arc and circle"""
         with BuildLine() as arc:
@@ -921,7 +918,6 @@ class BuildLineTests(unittest.TestCase):
         l = Line([(0, 0), (10, 0)])
         self.assertAlmostEqual(l.length, 10, 5)
 
-    @pytest.mark.kernel_gap("history", reason="Select.LAST needs the operation's history")
     def test_wires_select_last(self):
         with BuildLine() as test:
             Line((0, 0), (0, 1))

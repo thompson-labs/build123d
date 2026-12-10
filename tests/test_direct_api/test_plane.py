@@ -250,7 +250,6 @@ class TestPlane(unittest.TestCase):
         self.assertAlmostEqual(p.x_dir, (math.sqrt(2) / 2, 0.5, 0.5), 6)
         self.assertAlmostEqual(p.z_dir, (0, -math.sqrt(2) / 2, math.sqrt(2) / 2), 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_plane_from_face_with_origin_warns(self):
         face = Face.make_rect(1, 1)
         for args, kwargs in [
@@ -539,7 +538,6 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-1, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, 1**3 - math.pi * (0.5**2) * 1, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_shift_origin_vector(self):
         with BuildPart() as p:
             Box(4, 4, 2)
@@ -771,7 +769,6 @@ class TestPlane(unittest.TestCase):
         with self.assertRaises(ValueError):
             Plane.XY.intersect(pln=Plane.XZ)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_from_non_planar_face(self):
         flat = Face.make_rect(1, 1)
         pln = Plane(flat)
