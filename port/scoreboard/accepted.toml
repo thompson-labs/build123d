@@ -66,7 +66,7 @@ reason = "the funnel's five rulings where its walls meet are straight: stock kee
 
 ["docs/how_to/topology_selection/group_properties_with_keys.py"]
 fields = ["counts", "edge_types", "face_types", "edge_length"]
-reason = "seam edges (periodic-seam): the counterbore of two holes cuts a sliver of a cylinder (area 3.5) that crosses its surface's seam at angle 0, at (-17.5, -8) and (-17.5, 8); the kernel splits a face at its seam, so each is two faces with a 0.8775 long seam line between them and the circles and splines across the seam split; that is 2 faces, 10 edges, 8 vertices and 1.755 of edge length more, volume and area unchanged"
+reason = "seam-vertex: the counterbore of two holes cuts a sliver of a cylinder (area 3.5) that crosses its surface's seam at angle 0, at (-17.5, -8) and (-17.5, 8); the kernel splits a face at its seam, so each is two faces with a 0.8775 long seam line between them and the circles and splines across the seam split; that is 2 faces, 10 edges, 8 vertices and 1.755 of edge length more, volume and area unchanged"
 
 ["docs/tutorials/key_cap.py"]
 fields = ["edge_types"]
