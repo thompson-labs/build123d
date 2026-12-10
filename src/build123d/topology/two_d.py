@@ -1725,6 +1725,35 @@ class Face(Mixin2D[Any]):
 
     # ---- Instance Methods ----
 
+    def _bool_op(
+        self,
+        args: Iterable[Shape],
+        tools: Iterable[Shape],
+        operation: str,
+    ) -> Self | Compound:
+        """A boolean of faces; a cut also takes away what lies on the
+        boundary of a solid cutting it, as upstream's does"""
+        from .composite import Compound  # pylint: disable=import-outside-toplevel
+
+        tools = list(tools)
+        result = super()._bool_op(args, tools, operation)
+        if operation != "cut" or type(self) is not Face:
+            return result
+        faces = _boolean_faces(result)
+        if faces is None:
+            return result
+        record = result._history if result._history is not None else ShapeHistory()
+        trimmed = _off_cutting_solids(faces, tools, record)
+        if trimmed is faces:
+            return result
+        if not trimmed:
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
+        if len(trimmed) == 1:
+            return trimmed[0]._made_by(record)
+        for face in trimmed:
+            face._made_by(record)
+        return Compound(trimmed)._made_by(record)
+
     def center(self, center_of: CenterOf = CenterOf.GEOMETRY) -> Vector:
         """Center of Face
 
@@ -2775,6 +2804,56 @@ class Shell(Mixin2D[Any]):
 
     # ---- Instance Methods ----
 
+    def _bool_op(
+        self,
+        args: Iterable[Shape],
+        tools: Iterable[Shape],
+        operation: str,
+    ) -> Self | Compound:
+        """A boolean of shells, its faces sewn back into the shells they make
+
+        The kernel gives the faces of a sheet's boolean one by one; joined
+        where they meet they are a Shell, or a Compound of Shells for pieces
+        apart from each other, as for any other shape. A cut also takes away
+        what lies on the boundary of a solid cutting it, as upstream's does.
+        """
+        from .composite import Compound  # pylint: disable=import-outside-toplevel
+
+        tools = list(tools)
+        result = super()._bool_op(args, tools, operation)
+        faces = _boolean_faces(result)
+        if faces is None:
+            return result
+        record = result._history if result._history is not None else ShapeHistory()
+        trimmed = _off_cutting_solids(faces, tools, record) if operation == "cut" else faces
+        if trimmed is faces and (isinstance(result, Shell) or len(faces) < 2):
+            return result
+        if not trimmed:
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
+        values = [face.wrapped for face in trimmed]
+        sewn = _sheets.sew(values)
+        if sewn.kind != "sheet":
+            return result
+        record.merge(sewn_record(values, sewn))
+        groups = _edge_connected(list(sewn.faces()))
+        if len(groups) == 1 and len(sewn.shells()) == 1:
+            shells = [Shell(sewn)]
+        else:
+            # each connected group sewn again on its own, a shell standing
+            # alone rather than one of several of one body
+            shells = []
+            for group in groups:
+                apart = [kernel.to_free(face) for face in group]
+                alone = _sheets.sew(apart)
+                record.merge(sewn_record(apart, alone))
+                shells.append(Shell(alone))
+        if len(shells) == 1:
+            return shells[0]._made_by(record)
+        compound = Compound(shells)
+        for shell in shells:
+            shell._made_by(record)
+        return compound._made_by(record)
+
     def _split_parts(self, split_result: Any) -> list[Any]:
         """A split shell is one connected shell, its halves sharing the section
         edges, so the pieces to classify by side are its faces"""
@@ -3158,9 +3237,21 @@ class Shell(Mixin2D[Any]):
         return UnfoldOutput(Shell(flat), face_map)
 
     def center(self) -> Vector:
-        """Center of mass of the shell"""
+        """Center of mass of the shell
+
+        As upstream measures it: the centre of the shell's edges, weighted by
+        their length, each edge counted once for every face it bounds.
+        """
         self._needs_geometry("center")
-        return Vector(*_mass_properties(self.wrapped)["center"])
+        total, moment = 0.0, Vector()
+        for face in self.faces():
+            for edge in face.edges():
+                length = edge.length
+                total += length
+                moment += edge.center(CenterOf.MASS) * length
+        if total == 0:
+            return Vector(*_mass_properties(self.wrapped)["center"])
+        return moment / total
 
     def location_at(
         self,
@@ -3326,6 +3417,80 @@ def _shell_of_faces(faces: list[Any], tolerance: float = TOLERANCE) -> Any:
     ):
         raise ValueError("the faces do not sew into one manifold shell")
     return shells[0] if sewn.kind == "solid" else _shell_value(sewn)
+
+
+def _boolean_faces(result: Any) -> list[Face] | None:
+    """The faces a boolean of faces or shells gave, None for any other
+    result"""
+    from .composite import Compound  # pylint: disable=import-outside-toplevel
+
+    if type(result) is Face or isinstance(result, Shell):
+        return list(result.faces()) if result else []
+    if isinstance(result, Compound):
+        pieces = list(result)
+        if pieces and all(type(p) is Face for p in pieces):
+            return pieces
+    return None
+
+
+def _off_cutting_solids(
+    faces: list[Face], tools: list[Any], record: ShapeHistory
+) -> list[Face]:
+    """Faces with what lies on a planar face of a cutting solid taken away
+
+    The kernel's cut keeps the parts of a face lying on the cutter's
+    boundary; upstream's takes them. Returns ``faces`` itself when nothing
+    lies there, and the record of each cut taken is added to ``record``.
+    """
+    boundary = [
+        tool_face
+        for tool in tools
+        if getattr(tool, "_dim", None) == 3
+        for tool_face in tool.faces()
+        if tool_face.geom_type == GeomType.PLANE
+    ]
+    if not boundary:
+        return faces
+    result: list[Face] = []
+    changed = False
+    for face in faces:
+        pieces = [face]
+        if face.geom_type == GeomType.PLANE:
+            plane = Plane(face)
+            box = face.bounding_box()
+            for tool_face in boundary:
+                normal = tool_face.normal_at(tool_face.center())
+                if abs(abs(normal.dot(plane.z_dir)) - 1) > TOLERANCE:
+                    continue
+                if abs(plane.to_local_coords(tool_face.center()).Z) > TOLERANCE:
+                    continue
+                other = tool_face.bounding_box()
+                if any(
+                    low > high + TOLERANCE
+                    for low, high in (
+                        (box.min.X, other.max.X),
+                        (other.min.X, box.max.X),
+                        (box.min.Y, other.max.Y),
+                        (other.min.Y, box.max.Y),
+                        (box.min.Z, other.max.Z),
+                        (other.min.Z, box.max.Z),
+                    )
+                ):
+                    continue
+                kept: list[Face] = []
+                for piece in pieces:
+                    cut = piece.cut(tool_face)
+                    left = _boolean_faces(cut) or []
+                    if len(left) == 1 and abs(left[0].area - piece.area) <= TOLERANCE:
+                        kept.append(piece)
+                        continue
+                    changed = True
+                    if cut._history is not None:
+                        record.merge(cut._history)
+                    kept.extend(left)
+                pieces = kept
+        result.extend(pieces)
+    return result if changed else faces
 
 
 def _edge_connected(faces: list[Any]) -> list[list[Any]]:

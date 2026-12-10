@@ -860,10 +860,9 @@ def _thickened(sheet: Shell, depth: float) -> Solid:
             raise
         try:
             slabs = [Solid.thicken(face, depth) for face in faces]
-            fused = slabs[0].fuse(*slabs[1:])
+            solids = slabs[0].fuse(*slabs[1:]).solids()
         except RuntimeError:
             raise err from None
-        solids = fused.solids()
         if len(solids) != 1:
             raise err
         return solids[0]
