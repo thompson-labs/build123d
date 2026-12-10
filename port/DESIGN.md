@@ -267,6 +267,27 @@ OCCT defects: `fillet-size` (a fillet the kernel builds only smaller),
 `tangent-chain-fillet` (a fillet that does not run on along tangent edges),
 `offset-curve` (an offset curve kept as such).
 
+### Types read from splines, and gaps found by the examples
+
+The kernel stores some exact curves and surfaces as splines: a moved or
+mirrored circle, ellipse or cylinder becomes a rational spline, and
+intersection curves are polynomial. `kernel.curve_type` and
+`kernel.surface_type` read such a spline as the analytic type when it is
+one within `GEOM_TYPE_TOLERANCE`: a rational spline or an intersection
+curve as an ellipse (a conic fitted in its plane, the larger radius
+first), a spline or swept face as a cylinder (an axis from its normals, a
+circle across it). Polynomial splines are not read as ellipses: a cubic
+Bezier can lie within the tolerance of an elliptical arc and is meant as
+a spline. Where a type still differs from upstream the gap is named in the
+scoreboard's `accepted.toml`:
+
+| id | what |
+|---|---|
+| `bezier-type` | the kernel keeps no Bezier kind: a Bezier edge reads `BSPLINE` |
+| `intersection-conic` | a plane and cylinder meet in a polynomial spline, read as `BSPLINE` (or as a circle when the arc is short and flat enough) where upstream has an ellipse |
+| `fillet-tight-arc` | a fillet along a corner arc of smaller radius than the fillet, which the kernel's blend refuses |
+| `draft` | a draft whose faces the kernel cannot offset (its own `KernelGapError`, passed on) |
+
 ## 8. Test markers
 
 The markers are registered in `pyproject.toml` and handled by
