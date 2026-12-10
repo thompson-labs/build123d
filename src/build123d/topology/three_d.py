@@ -107,6 +107,7 @@ from .shape_core import (
     Shape,
     ShapeList,
     _bounds,
+    _kernel_fault,
     _mass_properties,
     _matrix_of,
 )
@@ -1629,15 +1630,24 @@ class Solid(Mixin3D[Body]):
         pieces: list[Body] = []
         holders: list[Body] = []
         for operation in ("cut", "intersect"):
-            answer = _build(
-                "extrude until",
-                ValueError,
-                sc.boolean,
-                operation,
-                body,
-                [tool],
-                history=True,
-            )
+            try:
+                answer = _build(
+                    "extrude until",
+                    ValueError,
+                    sc.boolean,
+                    operation,
+                    body,
+                    [tool],
+                    history=True,
+                )
+            except ValueError as err:
+                if _kernel_fault(err.__cause__):
+                    raise gap(
+                        "extrude-until",
+                        "an extrusion stopped by a target, where the kernel's "
+                        f"boolean of the two failed: {err.__cause__}",
+                    ) from err.__cause__
+                raise
             if answer is None or answer[0] is None:
                 continue
             result, record = answer

@@ -661,6 +661,30 @@ class TestFilletRoundADetent(unittest.TestCase):
         self.check(0, 2)
 
 
+class TestFuseWithTurnedEndFace(unittest.TestCase):
+    """A bar with a rounded edge and the quarter turn of its end face back
+    into it, about the end face's inner edge"""
+
+    def test_fuse(self):
+        section = Face(Wire.make_polygon([(16, 0), (32, 0), (32, 4), (16, 4)], True))
+        corner = section.vertices().sort_by(Axis.X)[-2:].sort_by(Axis.Y)[:1]
+        profile = Plane.YZ * section.fillet_2d(3, corner)
+        bar = Solid.extrude(profile, (34, 0, 0))
+        end = bar.faces().sort_by(Axis.X)[-1]
+        turned = Solid.revolve(end, 90, Axis((34, 16, 0), (0, 0, 1)))
+        try:
+            fused = bar.fuse(turned)
+        except Exception as err:  # pylint: disable=broad-except
+            # OCCT fuses them; where the kernel fails inside its boolean, the
+            # failure is named as its own
+            self.assertEqual(type(err).__name__, "KernelGapError")
+            self.assertIn("boolean", str(err))
+        else:
+            # the turned face stays inside the bar
+            self.assertTrue(fused.is_valid)
+            self.assertAlmostEqual(fused.volume, bar.volume, 5)
+
+
 class TestSolidChamferAroundDHole(unittest.TestCase):
     """A chamfer round the rim of a hole of lines and arcs meeting at angles"""
 

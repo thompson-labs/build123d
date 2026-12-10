@@ -4836,9 +4836,30 @@ def _boolean(
     except KernelGapError:
         raise
     except kernel.KernelError as err:
+        if _kernel_fault(err):
+            raise gap(
+                "boolean",
+                f"the {operation} of these shapes, which the kernel failed on: "
+                f"{_kernel_failure(err)}",
+            ) from err
         raise ValueError(
             f"The {operation} of these shapes failed: {_kernel_failure(err)}"
         ) from err
+
+
+#: Kernel failures inside its own algorithms, where OCCT gives a result: a
+#: point classification that found no nearest point on a surface, a bare
+#: status code from deep in the boolean
+_FAULT_KINDS = frozenset({"NotOneFoot", "Status"})
+
+
+def _kernel_fault(err: Exception) -> bool:
+    """Did the kernel fail inside its own algorithm, rather than refuse its
+    input: a defect it reports as its own, or a failure of one of its
+    internal steps"""
+    return getattr(err, "error_class", None) == "defect" or (
+        getattr(err, "kind", None) in _FAULT_KINDS
+    )
 
 
 _REMEDIES = {
