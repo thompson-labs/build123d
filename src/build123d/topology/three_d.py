@@ -62,6 +62,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
 
 import numpy as np
 from typing_extensions import Self, deprecated
+from scipy.interpolate import BSpline
+from scipy.sparse.linalg import splu
 
 from bd_materials import FinishedMaterial
 
@@ -2600,7 +2602,16 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
             return _skinned_divided_loft(sections, filled, ruled)
         given = sections
         sections = _compatible_sections(sections)
-        body = _build("loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled)
+        try:
+            body = _build(
+                "loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled
+            )
+        except ValueError as failed:
+            # the kernel's skin gave up: each wall skinned on its own
+            try:
+                return _skinned_divided_loft(given, filled, ruled)
+            except (KernelGapError, ValueError):
+                raise failed
         count = len(sections[0])
         if count > 1 and len(body.faces()) != count + (2 if filled else 0):
             # the kernel's skin paired the sections' corners its own way,
@@ -3139,7 +3150,7 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     ]
     caps = [_build("loft", ValueError, sc.planar_face, loop) for loop in loops]
     pieces = walls + caps if filled else walls
-    body, _closed, unsewn = _build("loft", ValueError, sc.sew, pieces, 1e-6)
+    body, unsewn = _sewn(pieces, 1e-6)
     if unsewn or (filled and body.kind != "solid"):
         raise ValueError("loft failed: the walls of the loft did not join up")
     return body
@@ -3168,8 +3179,9 @@ def _skinned_divided_loft(
     the caps. Smooth walls are cubic across the sections (quadratic through
     three); ruled walls are straight between each section and the next. A
     vertex at the start or the end (``apexes``) is a row of poles all at it.
+    Sections that are each one closed curve are divided in two, facing.
     """
-    divided = _compatible_sections(sections)
+    divided = _compatible_sections(sections, halves=True)
     if len({len(d) for d in divided}) != 1:
         raise gap(
             "loft-matching",
@@ -3264,7 +3276,7 @@ def _skinned_divided_loft(
             )
         for loop in caps:
             sheets.append(_build("loft", ValueError, sc.planar_face, loop))
-    body, _closed, unsewn = _build("loft", ValueError, sc.sew, sheets, 1e-6 * size)
+    body, unsewn = _sewn(sheets, 1e-6 * size)
     if unsewn or (filled and body.kind != "solid"):
         raise ValueError("loft failed: the walls of the loft did not join up")
     if filled and (body.volume() <= 0 or not body.check("basic").valid):
@@ -3277,6 +3289,19 @@ def _skinned_divided_loft(
             "the kernel can't orient or check",
         )
     return body
+
+
+def _sewn(sheets: list[Body], tolerance: float) -> tuple[Body, list[int]]:
+    """Sheets sewn together: ``(body, record indices of open edges)``
+
+    The kernel gives a planar face a fixed tolerance and a ruled one a
+    tolerance by its size; a body sewn from both keeps each face's own,
+    finer than the body's, which its check refuses. Remade from its record,
+    every face takes the body's."""
+    body, _closed, unsewn = _build("loft", ValueError, sc.sew, sheets, tolerance)
+    if len({sheet.tolerance() for sheet in sheets}) > 1:
+        body = _build("loft", ValueError, sc.Body.from_record_json, body.to_record_json())
+    return body, unsewn
 
 
 def _cubic_poles(rows: list[np.ndarray]) -> list[np.ndarray]:
@@ -3392,8 +3417,8 @@ def _own_cubic_knots(curve: kernel.Curve) -> tuple[list[tuple[float, int]], bool
 
 
 # the most knots a wall's pieces are put on together; beyond it they are
-# fitted on even spans
-_MOST_SHARED_KNOTS = 48
+# fitted on knots spread as theirs are
+_MOST_SHARED_KNOTS = 2000
 
 
 def _common_spline_space(
@@ -3419,18 +3444,17 @@ def _common_spline_space(
         return [0.0, 0.0, 1.0, 1.0], [np.vstack([a, b]) for a, b in ends]
     own = [_own_cubic_knots(p) for p in pieces]
     fixed: dict[float, int] = {}
-    for own_knots, _exact in own:
-        for k, m in own_knots:
-            close = next((f for f in fixed if abs(f - k) < 1e-9), None)
-            if close is None:
-                fixed[k] = m
-            else:
-                fixed[close] = max(fixed[close], m)
+    for k, m in sorted(km for own_knots, _ in own for km in own_knots):
+        last = next(reversed(fixed), None) if fixed else None
+        if last is not None and k - last < 1e-6:
+            fixed[last] = max(fixed[last], m)
+        else:
+            fixed[k] = m
     exact = all(is_exact for _knots, is_exact in own)
     if len(fixed) > _MOST_SHARED_KNOTS:
-        # pieces whose knots fall apart (splines through different points):
-        # on knots spread as theirs are, twice as many as the most of one
-        # piece, rather than on every knot of each
+        # pieces whose knots fall apart (splines through different points),
+        # beyond what one wall carries well: on knots spread as theirs are,
+        # twice as many as the most of one piece
         every = sorted(k for own_knots, _ in own for k, _m in own_knots)
         most = max(len(own_knots) for own_knots, _ in own)
         spread = np.quantile(every, (np.arange(2 * most) + 0.5) / (2 * most))
@@ -3451,24 +3475,50 @@ def _common_spline_space(
         knots += [1.0] * 4
         poles_count = len(knots) - 4
         samples = max(8 * poles_count, 64)
-        fractions = np.linspace(0.0, 1.0, samples + 1)
+        # evenly, and at every knot and three times between each two, so
+        # that every span is sampled however short
+        spots = np.unique(knots)
+        fractions = np.unique(
+            np.concatenate(
+                [np.linspace(0.0, 1.0, samples + 1), spots]
+                + [spots[:-1] + q * np.diff(spots) for q in (0.25, 0.5, 0.75)]
+            )
+        )
         checks = (fractions[:-1] + fractions[1:]) / 2
-        basis = np.array([_bspline_basis(knots, 3, float(t)) for t in fractions])
-        check_basis = np.array([_bspline_basis(knots, 3, float(t)) for t in checks])
+        basis = BSpline.design_matrix(fractions, knots, 3).tocsc()
+        check_basis = BSpline.design_matrix(checks, knots, 3).tocsc()
+        # the ends pinned to the shared vertices, the rest by least squares,
+        # every piece on one factored normal matrix (or, where knots come
+        # too close for it, on the samples themselves)
+        middle_basis = basis[:, 1:-1]
+        first = basis[:, [0]].toarray()
+        last = basis[:, [-1]].toarray()
+        points_of = [_piece_points(piece, fractions) for piece in pieces]
+        rhs = np.hstack(
+            [
+                points - first * start - last * end
+                for points, (start, end) in zip(points_of, ends)
+            ]
+        )
+        try:
+            middles = splu((middle_basis.T @ middle_basis).tocsc()).solve(
+                np.asarray(middle_basis.T @ rhs)
+            )
+        except RuntimeError:
+            middles = np.linalg.lstsq(middle_basis.toarray(), rhs, rcond=None)[0]
         fitted = []
         worst = 0.0
-        for piece, (start, end) in zip(pieces, ends):
-            points = _piece_points(piece, fractions)
-            target = _piece_points(piece, checks)
-            # the ends pinned to the shared vertices, the rest by least squares
-            rhs = points - np.outer(basis[:, 0], start) - np.outer(basis[:, -1], end)
-            middle = np.linalg.lstsq(basis[:, 1:-1], rhs, rcond=None)[0]
-            poles = np.vstack([start, middle, end])
+        for i, (piece, (start, end)) in enumerate(zip(pieces, ends)):
+            poles = np.vstack([start, middles[:, 3 * i : 3 * i + 3], end])
             fitted.append(poles)
             worst = max(
                 worst,
-                float(np.linalg.norm(basis @ poles - points, axis=1).max()),
-                float(np.linalg.norm(check_basis @ poles - target, axis=1).max()),
+                float(np.linalg.norm(basis @ poles - points_of[i], axis=1).max()),
+                float(
+                    np.linalg.norm(
+                        check_basis @ poles - _piece_points(piece, checks), axis=1
+                    ).max()
+                ),
             )
         if worst <= tolerance:
             return knots, fitted
@@ -3589,10 +3639,14 @@ def _angular(curve: kernel.Curve) -> kernel.Curve:
 
 
 def _compatible_sections(
-    sections: list[list[kernel.Curve]],
+    sections: list[list[kernel.Curve]], halves: bool = False
 ) -> list[list[kernel.Curve]]:
     """Loft sections made to run the same way round and start together,
-    with the same number of curves where that is possible"""
+    with the same number of curves where that is possible
+
+    With ``halves``, sections that are each one closed curve are divided in
+    two, at the angle of the first one's start and opposite it, rather than
+    at the starts of all of them."""
     frames = [_loop_frame(s) for s in sections]
     if any(f is None for f in frames):
         return sections  # not planar: left as given
@@ -3667,10 +3721,23 @@ def _compatible_sections(
             ):
                 angles.append(angle)
     origin_angle = angles[0]
+    if halves and counts == {1}:
+        angles = [origin_angle, origin_angle + math.pi]
     angles.sort(key=lambda a: (a - origin_angle) % (2 * math.pi))
     divided = []
     for s, c, x, y in zip(sections, centers, x_dirs, y_dirs):
         found = _split_at_angles(s, angles, c, x, y)
+        if found is not None and halves and counts == {1} and len(found) == 3:
+            # cut at its own start as well: the pieces either side joined
+            def off_angles(point: Any) -> bool:
+                theta = _polar_angle(point, c, x, y)
+                return all(
+                    abs(((theta - a + math.pi) % (2 * math.pi)) - math.pi) > 1e-6
+                    for a in angles
+                )
+
+            j = next(i for i in range(2) if off_angles(found[i].end_point))
+            found[j : j + 2] = [found[j].joined(found[j + 1])]
         if found is None and counts == {1}:
             # one closed curve each: the kernel's skin starts each at its
             # point nearest the start of the one before

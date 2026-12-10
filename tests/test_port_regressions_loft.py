@@ -50,6 +50,54 @@ class TestThroughSeveralSections:
         assert tuple(bbox.min) == pytest.approx((-10, -10, 0), abs=1e-4)
         assert tuple(bbox.max) == pytest.approx((10, 10, 20), abs=1e-4)
 
+    def test_large(self):
+        """A hundred times larger: its walls and caps get different
+        tolerances from the kernel, and are sewn at one"""
+        sections = [
+            Circle(1000),
+            Plane.XY.offset(1000) * Rectangle(1500, 1200),
+            Plane.XY.offset(2000) * Circle(800),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections, tolerance=1e-4)
+        assert solid.volume == pytest.approx(4118.81e6, rel=2e-3)
+
+    def test_closed_curves_whose_skin_fails(self):
+        """Many sections, each one closed spline, turning about a bend as
+        they go: the kernel's skin gives up, so each is halved and skinned
+        wall by wall"""
+
+        def slat(half_w, half_h, n=40):
+            points = []
+            for i in range(n):
+                angle = 2 * math.pi * i / n
+                c, s = math.cos(angle), math.sin(angle)
+                points.append(
+                    (
+                        half_w * math.copysign(abs(c) ** 0.625, c),
+                        half_h * math.copysign(abs(s) ** 0.625, s),
+                    )
+                )
+            return make_face(Spline(*points, periodic=True))
+
+        sections = []
+        for i in range(46):
+            a = math.radians(-30 + 60 * i / 45)
+            origin = Vector(600 * math.sin(a), 0, 600 * math.cos(a) - 600)
+            towards = Vector(math.cos(a), 0, -math.sin(a))
+            up = Vector(0, 1, 0)
+            turn = math.radians(40 * i / 45)
+            x_dir = up * math.cos(turn) + towards.cross(up) * math.sin(turn)
+            f = 0.4 + 0.6 * math.sin(math.pi * i / 45)
+            plane = Plane(origin=origin, x_dir=x_dir, z_dir=towards)
+            sections.append(plane * slat(15 * (0.42 + 0.58 * f), 12.5 * f))
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        # OpenCASCADE: 296349.68
+        assert solid.volume == pytest.approx(296349.68, rel=1e-3)
+
     def test_ruled(self):
         """Ruled, each span is straight between its two sections: the same
         solid as OpenCASCADE's"""
