@@ -653,6 +653,20 @@ values only:
   walls meet once offset), `history` (what an operation did to a vertex)
   and `unfold`.
 
+### Smooth splines in a cleaned sketch
+
+`clean()` of a planar face (and the tidying of a sketch boolean) joins the
+splines of a loop that meet end to start with one tangent direction, within
+`Precision::Angular()` (1e-12 rad), into one spline, exactly (the kernel's
+`Curve.joined`), as OCCT's UnifySameDomain does with `ConcatBSplines`: the
+quadratic Béziers of a TrueType glyph between its corners become one
+B-spline each. A loop that is smooth all round becomes one closed spline
+whose vertex is where its first two curves met, as OCCT keeps it. The kernel
+keeps no Bézier kind, so OCCT's test that both edges are of one kind (Bézier
+with Bézier, B-spline with B-spline) is not made. A polynomial quadratic of
+one span (a glyph's Bézier) is an arc of a parabola and is never read as a
+circle by `geom_type`.
+
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
 `topology/history.py` keeps what an operation did to its inputs' sub-shapes
