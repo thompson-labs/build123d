@@ -146,3 +146,57 @@ class TestCoaxialChamfer:
         assert len(new) == 2
         assert all(face.geom_type == GeomType.CONE for face in new)
         assert len(shaft.faces(Select.LAST)) == 2
+
+
+class TestBlendRecord:
+    """The record of a blend attributes each new face to the edge it rounds
+    off by looking at the edges between the faces next to it, not by
+    measuring the face against every blended edge: with many edges that
+    costs the square of their number"""
+
+    def test_each_chamfer_face_measured_against_few_edges(self):
+        from build123d.topology.history import ShapeHistory
+
+        prism = extrude(RegularPolygon(20, 24), 5)
+        rim = prism.edges().group_by(Axis.Z)[-1]
+        body = _kernel.bodies(prism.wrapped, "chamfer")[0]
+        views = [edge.wrapped for edge in rim]
+        result, record = _kernel.sc.blend(
+            body, views, 0.5, kind="chamfer", history=True
+        )
+        measured = [0]
+
+        class Counted:
+            def __init__(self, face):
+                self._face = face
+
+            def closest_point(self, point):
+                measured[0] += 1
+                return self._face.closest_point(point)
+
+            def __getattr__(self, name):
+                return getattr(self._face, name)
+
+        class Result:
+            def faces(self):
+                return [Counted(face) for face in result.faces()]
+
+            def edges(self):
+                return result.edges()
+
+        history = ShapeHistory.from_kernel(
+            record, [body], Result(), blended=views
+        ).steps[0]
+        new = [
+            f for f in record.face_origins if not f
+        ]  # the chamfer faces the kernel attributes to nothing
+        assert len(new) == 24
+        assert measured[0] <= 2 * len(new)
+        # every rim edge generated exactly one face
+        generated = Counter(
+            source.index
+            for origins in history.values()
+            for source, how in origins
+            if how == "generated" and isinstance(source, _kernel.sc.Edge)
+        )
+        assert sorted(generated) == sorted(v.index for v in views)

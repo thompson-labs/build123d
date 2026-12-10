@@ -93,6 +93,45 @@ def tracked_subshapes(values: Iterable[Any]) -> list[Any]:
     return found
 
 
+def _blended_from(
+    face: Any, edges: Sequence[Any], middles: Sequence[Any], face_origins: list
+) -> Any:
+    """The blended edge a new face of a blend was made from: of the edges
+    whose faces the new face's neighbours all come from (or, failing any,
+    some come from; or, failing any, of all the edges), the one whose middle
+    is nearest the face, the first of any as near. None if no distance can be
+    measured.
+
+    A blend's new face lies between what is left of the faces of the edge it
+    rounds off: looking only there, rather than measuring the face against
+    every blended edge, keeps a blend of many edges from costing the square
+    of their number.
+    """
+    around = set()
+    for neighbour in face.adjacent_faces():
+        around.update(
+            index
+            for operand, relation, index in face_origins[neighbour.index]
+            if operand == 0 and relation == "face"
+        )
+    sides = [{f.index for f in edge.faces()} for edge in edges]
+    numbers = [i for i, own in enumerate(sides) if own <= around]
+    if not numbers:
+        numbers = [i for i, own in enumerate(sides) if own & around]
+    if not numbers:
+        numbers = list(range(len(edges)))
+
+    def distance(number: int) -> float:
+        try:
+            return face.closest_point(middles[number])[2]
+        except kernel.KernelError:
+            return float("inf")
+
+    found = [distance(n) for n in numbers]
+    best = min(range(len(numbers)), key=found.__getitem__)
+    return edges[numbers[best]] if found[best] < float("inf") else None
+
+
 class ShapeHistory:
     """The record of what an operation did to its inputs' sub-shapes.
 
@@ -199,24 +238,17 @@ class ShapeHistory:
         edge_origins = list(record.edge_origins)
         if blended:
             result_faces = result.faces()
+            edges = list(blended)
             middles = []
-            for edge in blended:
+            for edge in edges:
                 start, end = edge.interval
-                middles.append((edge, edge.point_at((start + end) / 2)))
+                middles.append(edge.point_at((start + end) / 2))
             for old, origins in enumerate(face_origins):
                 if origins or face_changes[old] == "kept":
                     continue
-                face = result_faces[old]
-
-                def distance(pair, face=face):
-                    try:
-                        return face.closest_point(pair[1])[2]
-                    except kernel.KernelError:
-                        return float("inf")
-
-                nearest = min(middles, key=distance)
-                if distance(nearest) < float("inf"):
-                    face_origins[old] = [(0, "along_edge", nearest[0].index)]
+                nearest = _blended_from(result_faces[old], edges, middles, face_origins)
+                if nearest is not None:
+                    face_origins[old] = [(0, "along_edge", nearest.index)]
         result_edges = result.edges()
         for old, origins in enumerate(edge_origins):
             if origins or edge_changes[old] == "kept":
