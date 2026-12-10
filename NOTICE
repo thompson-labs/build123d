@@ -26,3 +26,14 @@ Exception version 1.0.
 build123d itself does not contain Open CASCADE Technology; it is installed
 as a dependency, in binary form, from the separately published bindings
 package, which carries its own licence notices.
+
+-------------------------------------------------------------------------------
+
+src/build123d/_named_colors.py lists colour names and values in the form of
+the colour table of Open CASCADE Technology (Quantity_ColorTable.pxx,
+Copyright (c) OPEN CASCADE SAS, GNU Lesser General Public License version 2.1
+with the Open CASCADE Exception version 1.0): the same names, order and
+values, so that named colours behave as they did when build123d used that
+kernel. Most names and sRGB values are those of the X Window System's
+rgb.txt; the linear RGB values follow from them by the sRGB transfer
+function. No Open CASCADE code is included.
