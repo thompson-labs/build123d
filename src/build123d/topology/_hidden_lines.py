@@ -46,6 +46,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from .shape_core import Shape
 
 
+# pieces shorter than this are a speck where lines meet, not a line to draw
+_SHORTEST = 1e-5
+
+
 @dataclass
 class ViewLines:
     """The lines of a view, as edges in the view's plane"""
@@ -202,7 +206,7 @@ def screen_edges(
         except kernel.KernelError:
             # a piece too small to make an edge of
             continue
-        if curve is not None:
+        if curve is not None and curve.length() > _SHORTEST:
             edges.append(Edge(curve))
     return edges
 
