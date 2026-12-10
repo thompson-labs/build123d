@@ -64,6 +64,7 @@ from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial
 
+from build123d import strict
 from build123d.build_enums import (
     CenterOf,
     GeomType,
@@ -376,6 +377,7 @@ class Mixin3D(Shape[TOPODS]):
             middle = self.bounding_box().center()
         return middle
 
+    @strict.checked("chamfer")
     def chamfer(
         self,
         length: float,
@@ -490,6 +492,7 @@ class Mixin3D(Shape[TOPODS]):
         self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
         return result
 
+    @strict.checked("fillet")
     def fillet(self, radius: float, edge_list: Iterable[Edge]) -> Solid | Part:
         """Fillet
 
@@ -534,6 +537,7 @@ class Mixin3D(Shape[TOPODS]):
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
         return new_shape._made_by(records[0] if records else None)
 
+    @strict.checked("hollow")
     def hollow(
         self,
         faces: Iterable[Face] | None,
@@ -780,6 +784,7 @@ class Mixin3D(Shape[TOPODS]):
             f"Failed to find the max value within {tolerance} in {max_iterations}"
         )
 
+    @strict.checked("offset_3d")
     def offset_3d(
         self,
         openings: Iterable[Face] | None,
@@ -1175,6 +1180,7 @@ class Solid(Mixin3D[Body]):
         raise gap("sweep", "a sweep guided by an auxiliary curve (binormal mode)")
 
     @classmethod
+    @strict.checked("extrude")
     def extrude(cls, obj: Face, direction: VectorLike) -> Solid:
         """extrude
 
@@ -1208,6 +1214,7 @@ class Solid(Mixin3D[Body]):
         return _as_solid(body, "extrude")
 
     @classmethod
+    @strict.checked("extrude_linear_with_rotation")
     def extrude_linear_with_rotation(
         cls,
         section: Face | Wire,
@@ -1262,6 +1269,7 @@ class Solid(Mixin3D[Body]):
         return _as_solid(body, "extrude_linear_with_rotation")
 
     @classmethod
+    @strict.checked("extrude_taper")
     def extrude_taper(
         cls, profile: Face, direction: VectorLike, taper: float, flip_inner: bool = True
     ) -> Solid:
@@ -1401,6 +1409,7 @@ class Solid(Mixin3D[Body]):
         return _as_solid(body, "extrude_taper")
 
     @classmethod
+    @strict.checked("extrude_until")
     def extrude_until(
         cls,
         profile: Face,
@@ -1706,6 +1715,7 @@ class Solid(Mixin3D[Body]):
         return cls(_placed_part(_sector_of(body, angle, max(radius, height)), plane))
 
     @classmethod
+    @strict.checked("loft")
     def loft(cls, objs: Iterable[Vertex | Wire], ruled: bool = False) -> Solid:
         """loft
 
@@ -1838,6 +1848,7 @@ class Solid(Mixin3D[Body]):
         )
 
     @classmethod
+    @strict.checked("revolve")
     def revolve(
         cls,
         section: Face | Wire,
@@ -1882,6 +1893,7 @@ class Solid(Mixin3D[Body]):
         return _as_solid(body, "revolve")
 
     @classmethod
+    @strict.checked("sweep")
     def sweep(
         cls,
         section: Face | Wire,
@@ -1933,6 +1945,7 @@ class Solid(Mixin3D[Body]):
         return _sweep(loops, path, make_solid, is_frenet, mode, transition)
 
     @classmethod
+    @strict.checked("sweep_multi")
     def sweep_multi(
         cls,
         profiles: Iterable[Wire | Face],
@@ -1986,6 +1999,7 @@ class Solid(Mixin3D[Body]):
         raise gap("sweep", "a sweep through several sections")
 
     @classmethod
+    @strict.checked("thicken")
     def thicken(
         cls,
         surface: Face | Shell,
@@ -2037,6 +2051,7 @@ class Solid(Mixin3D[Body]):
         )
         return _as_solid(body, "thicken")
 
+    @strict.checked("draft")
     def draft(self, faces: Iterable[Face], neutral_plane: Plane, angle: float) -> Solid:
         """Apply a draft angle to the given faces of the solid.
 
