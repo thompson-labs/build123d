@@ -701,7 +701,9 @@ def developed_outline(face: Face) -> Developed:
             step[which] = -floor((middle[which] - outer_low[which]) / period) * period
         if step.any():
             matrix = np.column_stack((np.eye(3), step))
-            inners[n] = [(index, _affine_curve(curve, matrix)) for index, curve in inner]
+            inners[n] = [
+                (index, _affine_curve(curve, matrix)) for index, curve in inner
+            ]
     # whole periods from the start of each periodic range to the outline's
     # lowest point, which is then inside it
     low = np.min([np.asarray(c.bounding_box()[0]) for _, c in outer], axis=0)
@@ -911,7 +913,9 @@ def _affine_curve(curve: sc.Curve, matrix: np.ndarray) -> sc.Curve:
 def _samples(curve: sc.Curve, count: int) -> list[tuple]:
     """Points of a curve at ``count`` equal steps of its parameter"""
     first, last = curve.interval
-    return [curve.point_at(first + (last - first) * i / count) for i in range(count + 1)]
+    return [
+        curve.point_at(first + (last - first) * i / count) for i in range(count + 1)
+    ]
 
 
 def _chord_fractions(points: Sequence[Sequence[float]]) -> list[float]:
@@ -1036,9 +1040,7 @@ def _joined(pieces: list[tuple[sc.Curve, float]]) -> sc.Curve:
     if len(pieces) == 1:
         return pieces[0][0]
     total = sum(length for _, length in pieces)
-    shares = [
-        length / total if total > 0 else 1 / len(pieces) for _, length in pieces
-    ]
+    shares = [length / total if total > 0 else 1 / len(pieces) for _, length in pieces]
     poles: list[list[float]] = []
     knots: list[float] = []
     low = 0.0
@@ -1286,9 +1288,13 @@ class UVFrame:
         ):
             pieces = [lifted]
             for cutter in cutters:
-                pieces = [part for piece in pieces for part in _split_all(piece, cutter)]
+                pieces = [
+                    part for piece in pieces for part in _split_all(piece, cutter)
+                ]
             return ShapeList(
-                face for piece in pieces for face in self._write_piece(self._in_range(piece))
+                face
+                for piece in pieces
+                for face in self._write_piece(self._in_range(piece))
             )
         return ShapeList(self._write_piece(self._in_range(lifted)))
 
@@ -1364,6 +1370,7 @@ class UVFrame:
             matrix = np.array(self.mapping._matrix[:3])
             matrix[2] = 0.0
             return _affine_curve(curve, matrix)
+
         def image(point: np.ndarray) -> np.ndarray:
             uv = self.to_uv(point[0], point[1])
             return np.array([uv.X, uv.Y, 0.0])
@@ -1397,9 +1404,7 @@ class UVFrame:
 
     def _lift_wire(self, wire: Wire) -> Wire:
         """The planar wire's image on the uv plane, traversed the same way"""
-        return Wire(
-            [Edge(self._lift_curve(c)) for c in _oriented_curves(wire.wrapped)]
-        )
+        return Wire([Edge(self._lift_curve(c)) for c in _oriented_curves(wire.wrapped)])
 
     def _lift_face(self, planar: Face) -> Face:
         """The planar face's image on the uv plane, holes included"""
@@ -1713,8 +1718,12 @@ class UVFrame:
             try:
                 body = _sheets.planar_face(loops[0], loops[1:])
             except ValueError as error:
-                raise RuntimeError(f"could not build the written face: {error}") from error
+                raise RuntimeError(
+                    f"could not build the written face: {error}"
+                ) from error
             return [_as_face(self._oriented(body))]
+        if surface.kind == "other":
+            self._refuse_closed_seam(lifted)
         bases = self._bases(lifted, {})
         box = lifted.bounding_box()
         skip = None
@@ -1723,6 +1732,50 @@ class UVFrame:
             if box.max.dot(axis) - box.min.dot(axis) >= period - 1e-9:
                 skip = (axis, (bases[which], bases[which] + period))
         return self._cut_out(lifted, bases, skip)
+
+    def _refuse_closed_seam(self, lifted: Face) -> None:
+        """Refuse a uv-plane face that runs off a surface the kernel keeps
+        no closed form for, across a side where the surface closes on
+        itself, as a revolved spline does
+
+        Raises:
+            KernelGapError: the face crosses the surface's seam
+        """
+        surface = self._surface
+        u_min, u_max, v_min, v_max = surface.bounds()
+        box = lifted.bounding_box()
+        margin = 1e-9 * max(1.0, u_max - u_min, v_max - v_min)
+        shares = (0.0, 0.25, 0.5, 0.75, 1.0)
+        for low, high, lowest, highest, end_point in (
+            (
+                u_min,
+                u_max,
+                box.min.X,
+                box.max.X,
+                lambda u, f: (u, v_min + f * (v_max - v_min)),
+            ),
+            (
+                v_min,
+                v_max,
+                box.min.Y,
+                box.max.Y,
+                lambda v, f: (u_min + f * (u_max - u_min), v),
+            ),
+        ):
+            if lowest >= low - margin and highest <= high + margin:
+                continue
+            closed = all(
+                np.linalg.norm(
+                    surface.point(*end_point(low, f))
+                    - surface.point(*end_point(high, f))
+                )
+                <= TOLERANCE
+                for f in shares
+            )
+            if closed:
+                raise kernel.gap(
+                    "uv-write", "writing across the seam of a closed B-spline surface"
+                )
 
     def _cut_out(
         self,
@@ -1747,7 +1800,9 @@ class UVFrame:
         box = lifted.bounding_box()
         # a closed curve across the target's seam on a cone, in two
         crossing = any(
-            _periods_crossed(box.min.dot(axis) - start, box.max.dot(axis) - start, period)
+            _periods_crossed(
+                box.min.dot(axis) - start, box.max.dot(axis) - start, period
+            )
             for axis, start, period in self._periods
         )
         curves = []
@@ -1835,7 +1890,9 @@ def _along_boundary(curve: sc.Curve, face: Face, samples: int = 8) -> bool:
     first, last = curve.interval
     return all(
         min(
-            edge.distance_to(Vector(*curve.point_at(first + (last - first) * i / samples)))
+            edge.distance_to(
+                Vector(*curve.point_at(first + (last - first) * i / samples))
+            )
             for edge in edges
         )
         <= _SAME_POINT
