@@ -2826,6 +2826,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
             for record in records:
                 history.merge(record)
 
+        if not values and highest_order[1] != 4:
+            # nothing is left: an empty composite of the operands' dimension
+            # (Line - Line is an empty Curve), as an empty result is upstream
+            result = Shape.make_composite(ShapeList(), highest_order[1])
+            base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+            return result._made_by(history)
         if not values:
             return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
         if len(values) > 1 and highest_order[1] != 4:
