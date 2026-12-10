@@ -146,8 +146,8 @@ message ends with the gap's id in brackets, which is also
       - ``Kind.ARC`` offsets with openings; shell or offset of several solids at once
     * - ``shell-extraction``, ``closed-sheet``
       - one shell out of a body with several; a closed shell, or the only face of a closed body (a sphere), as a sheet on its own
-    * - ``sheet-cut-on-boundary``, ``mixed-dimension-boolean``, ``unclean-boolean``
-      - sheet booleans that keep faces on the tool's boundary; booleans mixing solids with faces or edges; booleans that keep split faces (``SkipClean``)
+    * - ``boolean``, ``sheet-cut-on-boundary``, ``mixed-dimension-boolean``, ``unclean-boolean``
+      - booleans the kernel itself fails on (its account of the failure is in the message); sheet booleans that keep faces on the tool's boundary; booleans mixing solids with faces or edges; booleans that keep split faces (``SkipClean``)
     * - ``split``, ``section``
       - a split by anything but a plane, face or shell; some sections (coplanar faces touching along an edge, two cylinders)
     * - ``ray-intersection``, ``touch``, ``projection``, ``project``, ``conical-projection``
@@ -158,16 +158,18 @@ message ends with the gap's id in brackets, which is also
       - distances between some kinds of shape; the inertia of a face or an edge; the oriented box of nothing
     * - ``history``
       - ``Select.LAST`` / ``Select.NEW`` of vertices, and records of OpenCASCADE algorithms
-    * - ``curves``, ``tangent-constructions``, ``spline-interpolation``, ``curve-placement``, ``offset-curve``
-      - curve methods not yet available; tangent constructions on other than lines and circles; periodic interpolated splines; the location of a free edge; an offset curve kept as such
+    * - ``curves``, ``tangent-constructions``, ``curve-placement``, ``offset-curve``
+      - curve methods not yet available; tangent constructions on other than lines and circles; the location of a free edge; an offset curve kept as such
     * - ``faces``, ``surface-kind``, ``unbounded-face``, ``extrusion-direction``
       - face methods not yet available; surfaces without an extrusion or revolution kind; infinite faces
-    * - ``offset-2d``, ``offset-profile``, ``fillet-whole-curve``
-      - offsets of open wires and curved faces; planar offsets that change topology; a 2D round that takes a whole curve
+    * - ``offset-2d``, ``offset-profile``, ``offset-extension``, ``fillet-whole-curve``
+      - offsets of open wires and curved faces; planar offsets that change topology; ``Kind.INTERSECTION`` or ``Kind.TANGENT`` offsets that must extend a curve other than a line to its neighbour; a 2D round that takes a whole curve
     * - ``surface-constraints``, ``surface-from-points``, ``gordon-point``, ``gordon-rational``, ``face-on-surface``
       - surface filling and fitting; Gordon surfaces from points or rational curves; a loop round a periodic surface
     * - ``uv-face``, ``uv-write``, ``uv-tessellation``
       - writing shapes into a face's parameter space, and parameter-space copies the kernel does not provide
+    * - ``loft-matching``
+      - a loft through more than two sections with different numbers of edges
     * - ``extrude-until``, ``draft``, ``thicken``, ``unfold``
       - extrusions stopped by a target they reach round; drafts of faces the kernel cannot offset; sheets whose walls meet once thickened; unfolding anything but planes and cylinders
     * - ``seam-vertex``, ``merge-faces``, ``heal``, ``to-splines``, ``convexity``
