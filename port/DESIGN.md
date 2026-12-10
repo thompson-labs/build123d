@@ -485,6 +485,15 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   1e-3 instead, so volumes and areas differ slightly (an interpolating
   surface stays nearer the sampled function). `surface-from-points` now
   refuses only `smoothing`.
+- **Writing across the seam of a closed B-spline surface** (a spline profile
+  revolved, which the kernel keeps as a rational spline face all the way
+  round) is refused (`uv-write`): the face is cut from the surface as
+  stored, whose seam is fixed, and the kernel's split fails on curves
+  across it. A face that keeps off the seam is written.
+- **A circle's parameter** is not taken as proportional to its length unless
+  its speed is: a circle's label can sit over a rational quadratic spline
+  (a section through a revolved body, a cylinder's rims), whose speed
+  changes along each quarter, so `kernel.has_constant_speed` measures it.
 
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
