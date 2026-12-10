@@ -374,6 +374,11 @@ class Mixin3D(Shape[TOPODS]):
                 edges_here = _tangent_chains(edges_here)
                 function, arguments = sc.blend, (body, edges_here, size)
                 options: dict = {"kind": kind}
+                if kind == "chamfer":
+                    # where every edge at a corner is chamfered, cut the corner
+                    # off with a facet (a triangle at three edges), as OCCT does,
+                    # rather than run the chamfer planes on to a point
+                    options["chamfer_corner"] = "facet"
             else:
                 sides = []
                 for view in edges_here:
@@ -1760,7 +1765,15 @@ class Solid(Mixin3D[Body]):
         Returns:
             Solid: Full or partial cone
         """
-        body = sc.make_cone(base_radius, top_radius, height)
+        if base_radius == 0 and top_radius > 0:
+            # the kernel makes a cone from a positive base radius only: make it
+            # apex up and turn it over about X, so the apex sits on the base
+            body = kernel.moved(
+                sc.make_cone(top_radius, 0.0, height),
+                _matrix_of(Location((0, 0, height), (1, 0, 0), 180)),
+            )
+        else:
+            body = sc.make_cone(base_radius, top_radius, height)
         size = max(base_radius, top_radius, abs(height))
         return cls(_placed_part(_sector_of(body, angle, size), plane))
 
