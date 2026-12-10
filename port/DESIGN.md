@@ -453,7 +453,8 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   network; edges that do not reach the branch are fused as separate edges
   (`one_d._branches`).
 - `clean()` joins neighbouring spline edges that run on without a turn
-  (tangents within 1e-12 rad, OCCT's angular precision) into one spline (`one_d._concatenated_splines`).
+  (tangents within 1e-12 rad, OCCT's angular precision) into one spline
+  (`one_d._smooth_join`, the one rule for every smooth join).
 - A position or tangent asked beyond the ends of a single circular edge
   carries on round its circle (`_evaluate._round_circle`): text laid on an
   arc that is shorter than the text runs past the arc's ends on the circle,
@@ -762,14 +763,14 @@ values only:
 `clean()` of a planar face (and the tidying of a sketch boolean) joins the
 splines of a loop that meet end to start with one tangent direction, within
 `Precision::Angular()` (1e-12 rad), into one spline, exactly (the kernel's
-`Curve.joined`), as OCCT's UnifySameDomain does with `ConcatBSplines`: the
-quadratic Béziers of a TrueType glyph between its corners become one
-B-spline each. A loop that is smooth all round becomes one closed spline
-whose vertex is where its first two curves met, as OCCT keeps it. The kernel
-keeps no Bézier kind, so OCCT's test that both edges are of one kind (Bézier
-with Bézier, B-spline with B-spline) is not made. A polynomial quadratic of
-one span (a glyph's Bézier) is an arc of a parabola and is never read as a
-circle by `geom_type`.
+`Curve.joined`, by `one_d._smooth_join` as for a wire), as OCCT's
+UnifySameDomain does with `ConcatBSplines`: the quadratic Béziers of a
+TrueType glyph between its corners become one B-spline each. A loop that is
+smooth all round becomes one closed spline whose vertex is where its first
+two curves met, as OCCT keeps it. The kernel keeps no Bézier kind, so OCCT's
+test that both edges are of one kind (Bézier with Bézier, B-spline with
+B-spline) is not made. A polynomial quadratic of one span (a glyph's Bézier)
+is an arc of a parabola and is never read as a circle by `geom_type`.
 
 ### Shadows and offsets with corners
 
