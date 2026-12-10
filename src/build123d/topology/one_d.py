@@ -705,21 +705,31 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
     )
 
 
-def _merge_collinear(wire: Any, tolerance: float = TOLERANCE) -> Any:
+def _merge_collinear(
+    wire: Any, tolerance: float = TOLERANCE, kept: list[np.ndarray] | None = None
+) -> Any:
     """A binding wire with each run of consecutive lines along one line made
-    one line, as an offset with extended corners comes back in pieces"""
+    one line, as an offset with extended corners comes back in pieces
+
+    Joints at the points ``kept`` stay: an offset keeps a piece for each
+    piece of the wire it offsets, also where two of them carry on straight.
+    """
+    kept = kept or []
+
+    def joins(first: kernel.Curve, second: kernel.Curve) -> bool:
+        joint = np.asarray(first.end_point)
+        if any(np.linalg.norm(joint - point) <= tolerance for point in kept):
+            return False
+        return _collinear(first, second, tolerance)
+
     curves = list(wire.curves)
     merged: list[kernel.Curve] = []
     for curve in curves:
-        if merged and _collinear(merged[-1], curve, tolerance):
+        if merged and joins(merged[-1], curve):
             merged[-1] = kernel.Curve.line(merged[-1].start_point, curve.end_point)
         else:
             merged.append(curve)
-    if (
-        wire.is_closed
-        and len(merged) > 2
-        and _collinear(merged[-1], merged[0], tolerance)
-    ):
+    if wire.is_closed and len(merged) > 2 and joins(merged[-1], merged[0]):
         merged[0] = kernel.Curve.line(merged[-1].start_point, merged[0].end_point)
         merged.pop()
     if len(merged) == len(curves):
@@ -2107,7 +2117,21 @@ class Mixin1D(Shape[TOPODS]):
                 raise RuntimeError(
                     f"2D offset failed with distance {distance}"
                 ) from exc
-            return [Wire(_merge_collinear(w)) for w in found]
+            # where two lines of the wire carry on straight, their offsets
+            # meet at the offset of the point they share
+            kept = []
+            pieces = list(wire_value.curves)
+            pairs = list(zip(pieces, pieces[1:]))
+            if wire_value.is_closed and len(pieces) > 2:
+                pairs.append((pieces[-1], pieces[0]))
+            for first, second in pairs:
+                if _collinear(first, second, TOLERANCE):
+                    joint = Vector(*first.end_point)
+                    across = normal.cross(Vector(*second.end_point) - joint)
+                    across = across.normalized() * amount
+                    kept += [np.asarray(tuple(joint + across)),
+                             np.asarray(tuple(joint - across))]
+            return [Wire(_merge_collinear(w, kept=kept)) for w in found]
 
         if line.is_closed:
             if side == Side.BOTH:
