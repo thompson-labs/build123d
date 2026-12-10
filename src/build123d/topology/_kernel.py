@@ -1152,7 +1152,7 @@ def curve_type(value: Any) -> Any:
     circular arcs as rational splines.
     """
     found = value.curve_type(GEOM_TYPE_TOLERANCE)
-    if found.kind == "bspline":
+    if found.kind == "bspline" and not _is_parabola(value):
         circle = _fitted_circle(value)
         if circle is not None:
             return circle
@@ -1166,6 +1166,23 @@ def curve_type(value: Any) -> Any:
         if ellipse is not None:
             return ellipse
     return found
+
+
+def _is_parabola(value: Any) -> bool:
+    """Is an edge's curve a polynomial quadratic of one span: an arc of a
+    parabola, never a circle however close to one (a glyph's Bezier), so
+    not fitted as one"""
+    try:
+        if not hasattr(value, "to_record_json"):
+            value = value.to_curve()  # an edge of a body
+        curve = json.loads(value.to_record_json())["curve"]
+    except (AttributeError, KernelError, ValueError, KeyError, TypeError):
+        return False
+    return (
+        curve.get("kind") == "spline"
+        and len(curve.get("points", ())) == 3
+        and len(curve.get("knots", ())) == 6
+    )
 
 
 def has_constant_speed(value: Any) -> bool:
