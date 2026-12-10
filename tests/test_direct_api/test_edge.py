@@ -110,7 +110,7 @@ class TestEdge(unittest.TestCase):
         with self.assertRaises(ValueError):
             Edge.make_line((0, 0, 0), (0, 0, 1)).arc_center
 
-        def test_spline_with_parameters(self):
+    def test_spline_with_parameters(self):
         spline = Edge.make_spline(
             points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], parameters=[0.0, 0.4, 1.0]
         )
@@ -959,7 +959,7 @@ class TestEdgeIsSubsetOf(unittest.TestCase):
         self.assertFalse(line.is_subset_of(wavy))
         self.assertFalse(line.is_subset_of(wavy, deflection=0.01))
 
-        def test_closed_spline(self):
+    def test_closed_spline(self):
         points = [(0, 0), (2, 1), (3, 3), (0, 4), (-2, 2)]
         loop = Edge.make_spline(points, periodic=True)
         self.assertTrue(Edge.make_spline(points, periodic=True).is_subset_of(loop))
