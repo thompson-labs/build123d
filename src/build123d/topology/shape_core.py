@@ -110,7 +110,13 @@ from build123d.pack_utils import _pack2d
 from . import _kernel as kernel
 from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
-from .history import ShapeHistory, merged_faces, recorded_boolean, recorded_operation
+from .history import (
+    ShapeHistory,
+    merged_faces,
+    recorded_boolean,
+    recorded_operation,
+    traced_rebuild,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from build123d.build_part import BuildPart  # pylint: disable=R0801
@@ -2832,6 +2838,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 records.append(ShapeHistory.of_curves(arg + tool, values))
             for record in records:
                 history.merge(record)
+            if SkipClean.clean:
+                values = _tidied_sheets(values, history)
 
         if not values:
             return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
@@ -4858,6 +4866,21 @@ def _cleaned(value: Any, records: list) -> Any:
             return value
         return Group(items)
     return value
+
+
+def _tidied_sheets(values: list[Any], history: ShapeHistory) -> list[Any]:
+    """Boolean results with each planar face's edges on one line or circle
+    made one, as OCCT's UnifySameDomain leaves a boolean; what the tidying did
+    is added to ``history``"""
+    tidied = []
+    for value in values:
+        if isinstance(value, Body) and value.kind == "sheet":
+            now = _sheets.tidied_sheet(value)
+            if now is not value:
+                history.merge(traced_rebuild(value, now))
+                value = now
+        tidied.append(value)
+    return tidied
 
 
 def _held_bodies(value: Any) -> list[Body]:

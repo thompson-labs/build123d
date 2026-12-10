@@ -1121,5 +1121,16 @@ class RightMultipleTests(unittest.TestCase):
             [Vector(1, 2, 3)] * Circle(1)
 
 
+class TestBooleanJoinsCollinearEdges(unittest.TestCase):
+    """A boolean leaves a planar face's edges on one line joined"""
+
+    def test_cut_joins_collinear_edges(self):
+        face = make_face(Polyline((0, 0), (2, 0), (4, 0), (4, 2), (0, 2), close=True))
+        self.assertEqual(len(face.edges()), 5)
+        cut = face - Pos(2, 1) * Circle(0.5)
+        self.assertEqual(len(cut.face().outer_wire().edges()), 4)
+        self.assertAlmostEqual(cut.area, 8 - math.pi * 0.25, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

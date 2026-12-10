@@ -1585,7 +1585,11 @@ class Mixin1D(Shape[TOPODS]):
             middle = Vector(*_mass_properties(self.wrapped)["center"])
         else:  # center_of == CenterOf.BOUNDING_BOX:
             middle = self.bounding_box().center()
-        return middle
+        # The kernel's intersection curves carry a bit or two of noise (a
+        # circle cut by the plane z=147 can be centred at 146.99999999999997);
+        # take it off so centres that are equal compare equal, as sorting
+        # and grouping by position expect.
+        return Vector(*(kernel.snapped(c) for c in middle))
 
     def common_plane(
         self, *lines: Edge | Wire | None, tolerance: float = TOLERANCE

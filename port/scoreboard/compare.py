@@ -9,6 +9,9 @@ Each script gets one outcome:
 ``match``
     every shape the reference made, the port made too, and every measurement
     agrees within tolerance
+``differs_valid``
+    as ``match``, except for differences that ``accepted.toml`` lists for the
+    script as reviewed differences of representation (see ``load_accepted``)
 ``differs``
     the port ran but a shape is missing or extra, or a measurement disagrees
 ``refused``
@@ -24,8 +27,8 @@ Each script gets one outcome:
     run (``run.py -k``), so a partial fork run compares against a full
     stock run
 
-When several apply, the first in the order error, differs, refused, match
-wins: a wrong answer outranks an honest refusal.
+When several apply, the first in the order error, differs, refused,
+differs_valid, match wins: a wrong answer outranks an honest refusal.
 """
 
 from __future__ import annotations
@@ -34,11 +37,31 @@ import argparse
 import json
 import math
 import sys
+import tomllib
 from pathlib import Path
 
 GAP_ERROR = "KernelGapError"
-OUTCOMES = ("match", "differs", "refused", "error", "no_reference", "skipped")
-_RANK = {"match": 0, "refused": 1, "differs": 2, "error": 3}
+OUTCOMES = (
+    "match",
+    "differs_valid",
+    "differs",
+    "refused",
+    "error",
+    "no_reference",
+    "skipped",
+)
+_RANK = {"match": 0, "differs_valid": 1, "refused": 2, "differs": 3, "error": 4}
+
+#: The reviewed list of accepted differences, read by default.
+ACCEPTED = Path(__file__).resolve().parent / "accepted.toml"
+
+#: Fields an ``accepted.toml`` entry may name. Everything else (volume, area,
+#: box, centre of mass, validity, emptiness, solid and shell counts, missing
+#: shapes, errors) must always agree.
+ACCEPTABLE_FIELDS = ("counts", "face_types", "edge_types", "edge_length")
+
+#: Counts that must agree even when ``counts`` is accepted.
+STRICT_COUNTS = ("solids", "shells")
 
 #: Field groups that ``--ignore`` can switch off.
 GROUPS = {
@@ -66,6 +89,75 @@ class Tolerances:
             "box_abs": self.box_abs,
             "com_rel": self.com_rel,
         }
+
+
+class AcceptedError(ValueError):
+    """``accepted.toml`` is malformed."""
+
+
+def load_accepted(path: Path | str) -> dict[str, dict]:
+    """Read and validate an accepted-differences file.
+
+    The file has one table per script, keyed by the script's path as the
+    scoreboard names it::
+
+        ["docs/how_to/faq.py"]
+        fields = ["counts", "edge_types"]
+        reason = "the kernel stores no seam edge on a periodic face, ..."
+
+    ``fields`` lists the measurements that may differ, for every shape the
+    script makes, and is a non-empty subset of :data:`ACCEPTABLE_FIELDS`;
+    ``reason`` says why the difference is one of representation only, in a
+    form a reviewer can check. No other keys are allowed. Raises
+    :class:`AcceptedError` on any deviation.
+    """
+    path = Path(path)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise AcceptedError(f"{path}: {exc}") from exc
+    entries: dict[str, dict] = {}
+    for script, entry in data.items():
+        where = f"{path}: [{script!r}]"
+        if not script.endswith(".py") or script.startswith("/") or "\\" in script:
+            raise AcceptedError(f"{where}: not a script path relative to the checkout")
+        if not isinstance(entry, dict):
+            raise AcceptedError(f"{where}: must be a table")
+        unknown = set(entry) - {"fields", "reason"}
+        if unknown:
+            raise AcceptedError(f"{where}: unknown key(s) {sorted(unknown)}")
+        fields = entry.get("fields")
+        if (
+            not isinstance(fields, list)
+            or not fields
+            or not all(isinstance(f, str) for f in fields)
+        ):
+            raise AcceptedError(f"{where}: 'fields' must be a non-empty list of names")
+        bad = [f for f in fields if f not in ACCEPTABLE_FIELDS]
+        if bad:
+            raise AcceptedError(
+                f"{where}: field(s) {bad} may not be accepted; "
+                f"only {', '.join(ACCEPTABLE_FIELDS)}"
+            )
+        if len(set(fields)) != len(fields):
+            raise AcceptedError(f"{where}: 'fields' repeats a name")
+        reason = entry.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise AcceptedError(f"{where}: 'reason' must be a non-empty string")
+        entries[script] = {"fields": list(fields), "reason": " ".join(reason.split())}
+    return entries
+
+
+def _acceptable(finding: dict, fields: list[str]) -> bool:
+    """True when ``finding`` is a plain difference in a field listed in ``fields``."""
+    if finding["kind"] != "differs" or finding["field"] not in fields:
+        return False
+    if finding["field"] == "counts":
+        ref, port = finding["stock"], finding["fork"]
+        if not isinstance(ref, dict) or not isinstance(port, dict):
+            return False  # one side raised
+        return all(ref.get(k, 0) == port.get(k, 0) for k in STRICT_COUNTS)
+    return True
 
 
 def is_gap(exc: dict | None) -> bool:
@@ -163,8 +255,17 @@ def _brief(exc: dict) -> str:
     return f"{exc['type']}: {exc['message'][:200]}"
 
 
-def compare_script(ref: dict | None, port: dict | None, tol: Tolerances, ignored: set) -> dict:
-    """Return the comparison record for one script."""
+def compare_script(
+    ref: dict | None,
+    port: dict | None,
+    tol: Tolerances,
+    ignored: set,
+    accepted: dict | None = None,
+) -> dict:
+    """Return the comparison record for one script.
+
+    ``accepted`` is the script's entry from ``accepted.toml``, if it has one.
+    """
     out: dict = {
         "stock_status": ref.get("status") if ref else None,
         "fork_status": port.get("status") if port else None,
@@ -217,9 +318,27 @@ def compare_script(ref: dict | None, port: dict | None, tol: Tolerances, ignored
         )
         out["findings"].extend(findings)
         outcome = max(outcome, shape_outcome, key=_RANK.get)
+    if accepted:
+        used = set()
+        for f in out["findings"]:
+            if _acceptable(f, accepted["fields"]):
+                f["kind"] = "differs_valid"
+                used.add(f["field"])
+        outcome = max(
+            ["match", *(f["kind"] for f in out["findings"])], key=_RANK.get
+        )
+        out["accepted"] = {
+            "fields": accepted["fields"],
+            "reason": accepted["reason"],
+            "unused": [f for f in accepted["fields"] if f not in used],
+        }
     out["outcome"] = outcome
     out["shapes"] = len(ref_shapes)
-    if outcome != "match":
+    if outcome == "differs_valid":
+        out["reason"] = (
+            f"accepted ({', '.join(accepted['fields'])}): {accepted['reason']}"
+        )
+    elif outcome != "match":
         first = out["findings"][0]
         out["reason"] = (
             f"{len(out['findings'])} finding(s); first: {first['shape']} "
@@ -238,6 +357,16 @@ def _why(rec: dict) -> str:
     return ""
 
 
+def table_reason(rec: dict) -> str:
+    """A script's reason for a Markdown cell.
+
+    The reason of an accepted difference is shown whole, so the table can be
+    reviewed on its own; others are cut to 160 characters.
+    """
+    reason = (rec.get("reason") or "").replace("|", "\\|").replace("\n", " ")
+    return reason if rec.get("outcome") == "differs_valid" else reason[:160]
+
+
 def markdown_table(report: dict) -> str:
     lines = [
         "| Outcome | Scripts |",
@@ -253,21 +382,48 @@ def markdown_table(report: dict) -> str:
     for path, rec in report["scripts"].items():
         st = "" if rec.get("stock_time") is None else f"{rec['stock_time']:.1f}"
         ft = "" if rec.get("fork_time") is None else f"{rec['fork_time']:.1f}"
-        reason = (rec.get("reason") or "").replace("|", "\\|").replace("\n", " ")
-        lines.append(f"| `{path}` | {rec['outcome']} | {st} | {ft} | {reason[:160]} |")
+        lines.append(f"| `{path}` | {rec['outcome']} | {st} | {ft} | {table_reason(rec)} |")
     return "\n".join(lines) + "\n"
 
 
-def compare(stock: dict, fork: dict, tol: Tolerances, ignored: set) -> dict:
+def compare(
+    stock: dict,
+    fork: dict,
+    tol: Tolerances,
+    ignored: set,
+    accepted: dict[str, dict] | None = None,
+) -> dict:
+    """Compare two runs. ``accepted`` comes from :func:`load_accepted`.
+
+    Raises :class:`AcceptedError` when ``accepted`` names a script neither
+    run knows, so a misspelt or stale entry cannot go unnoticed.
+    """
+    accepted = accepted or {}
+    paths = set(stock["scripts"]) | set(fork["scripts"])
+    unknown = sorted(set(accepted) - paths)
+    if unknown:
+        raise AcceptedError(f"accepted differences for unknown script(s): {unknown}")
     scripts = {}
-    for path in sorted(set(stock["scripts"]) | set(fork["scripts"])):
+    for path in sorted(paths):
         scripts[path] = compare_script(
-            stock["scripts"].get(path), fork["scripts"].get(path), tol, ignored
+            stock["scripts"].get(path),
+            fork["scripts"].get(path),
+            tol,
+            ignored,
+            accepted.get(path),
         )
     summary = {o: 0 for o in OUTCOMES}
     for rec in scripts.values():
         summary[rec["outcome"]] += 1
     slow = sorted(p for p, r in scripts.items() if r.get("slowdown", 0) > 10)
+    # Entries that accepted nothing in a script that was compared: the
+    # difference has gone (or turned into an error), so the entry should be
+    # narrowed or removed.
+    unused = {
+        p: r["accepted"]["unused"]
+        for p, r in scripts.items()
+        if r.get("accepted", {}).get("unused")
+    }
     return {
         "stock": stock["meta"],
         "fork": fork["meta"],
@@ -275,6 +431,7 @@ def compare(stock: dict, fork: dict, tol: Tolerances, ignored: set) -> dict:
         "ignored_fields": sorted(ignored),
         "summary": summary,
         "slow_over_10x": slow,
+        "accepted_unused": unused,
         "scripts": scripts,
     }
 
@@ -295,6 +452,11 @@ def main(argv: list[str] | None = None) -> int:
         help=f"comma-separated field groups to leave out: {', '.join(GROUPS)}",
     )
     parser.add_argument(
+        "--accepted",
+        default=str(ACCEPTED),
+        help="reviewed accepted differences (default: %(default)s); 'none' for none",
+    )
+    parser.add_argument(
         "--fail-on",
         default="",
         help="comma-separated outcomes that make the exit status 1, e.g. differs,error",
@@ -310,7 +472,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stock = json.loads(Path(args.stock).read_text(encoding="utf-8"))
     fork = json.loads(Path(args.fork).read_text(encoding="utf-8"))
-    report = compare(stock, fork, tol, ignored)
+    accepted = {}
+    if args.accepted != "none" and (
+        args.accepted != str(ACCEPTED) or ACCEPTED.exists()
+    ):
+        try:
+            accepted = load_accepted(args.accepted)
+        except (OSError, AcceptedError) as exc:
+            parser.error(str(exc))
+    try:
+        report = compare(stock, fork, tol, ignored, accepted)
+    except AcceptedError as exc:
+        parser.error(str(exc))
 
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=1, sort_keys=True), encoding="utf-8")
@@ -323,6 +496,11 @@ def main(argv: list[str] | None = None) -> int:
         "summary: " + ", ".join(f"{k}={v}" for k, v in report["summary"].items()),
         file=sys.stderr,
     )
+    for path, fields in report["accepted_unused"].items():
+        print(
+            f"note: accepted.toml entry for {path} accepts nothing in {fields}",
+            file=sys.stderr,
+        )
     fail_on = set(filter(None, args.fail_on.split(",")))
     return 1 if any(report["summary"].get(o) for o in fail_on) else 0
 
