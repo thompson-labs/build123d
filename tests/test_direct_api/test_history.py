@@ -47,7 +47,6 @@ from build123d.objects_sketch import Rectangle
 from build123d.operations_generic import fillet, insert
 from build123d.topology import Curve, Edge, Face, Shape, ShapeHistory, Solid, Vertex
 from build123d.topology.history import tracked_subshapes
-from build123d.topology.kernel import list_shapes
 
 
 class TestShapeHistory(unittest.TestCase):
@@ -425,6 +424,9 @@ class TestShapeHistory(unittest.TestCase):
 
     @pytest.mark.occt_only(reason="reads an OCP list of shapes")
     def test_helpers(self):
+        # pylint: disable-next=import-outside-toplevel
+        from build123d.topology.kernel import list_shapes
+
         subs = tracked_subshapes([self.box.wrapped, None])
         self.assertEqual(len(subs), 8 + 12 + 6 + 1)
         kernel_list = List_TopoDS_Shape()
