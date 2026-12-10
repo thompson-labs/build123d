@@ -309,6 +309,22 @@ Where the kernel refuses and the port can do the job itself:
   visible line (marked uncertain) is drawn hidden, joined to the rest of its
   line, as upstream draws it.
 
+### Kernel faults named as gaps
+
+A boolean whose kernel error is the kernel's own fault rather than a
+refusal of its input (`error_class` `defect`, or the failure kinds
+`NotOneFoot` and `Status`; `shape_core._kernel_fault`) raises
+`kernel.gap("boolean", ...)` with the kernel's account of the failure, and
+`extrude(until=...)` raises `gap("extrude-until", ...)` for such a failure
+in its boolean with the target. Other boolean failures stay `ValueError`,
+as above. `Solid.fillet` raises `gap("blend-corner", ...)` when the
+kernel cannot join a corner (`corner_edges_not_computed`), and
+`gap("fillet-size", ...)` when the kernel refuses a round along edges that
+close into smooth loops although the radius fits every face beside them
+(within each face's curvature radius and its width, twice its area over
+its perimeter; `three_d._round_fits_smooth_loops`). A radius too large for
+the faces stays a `ValueError`.
+
 ## 8. Test markers
 
 The markers are registered in `pyproject.toml` and handled by
@@ -432,8 +448,14 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   scaled unless `scale=False` as OCCT scales them. A periodic spline is the
   clamped curve that closes on itself with the same tangent at its start.
 - Lengths and centres of edges are integrated span by span between the
-  curve's knots (`shape_core._curve_breaks`), so a spline joined from
-  pieces is measured as exactly as its pieces.
+  curve's knots, each span cut into equal parts so that there are at least
+  eight in all (`shape_core._integration_pieces`): a spline joined from
+  pieces that run at very different speeds is smooth only within each span,
+  and is measured as exactly as its pieces.
+- `Wire.combine` joins ends that lie within 1e-7 of each other, however
+  small the `tol` it is given: OpenCASCADE's edge connector joins ends
+  within their vertices' tolerance, so pieces built separately (rotated
+  copies of an arc, arcs of a silhouette) close as they do upstream.
 - Smooth spline joins: a face's loop (`_sheets.tidied_loop(...,
   splines=True)`) and a closed wire whose first and last pieces are
   splines meeting smoothly (`one_d._merged_neighbours`) join them into one
@@ -719,6 +741,20 @@ keeps no Bézier kind, so OCCT's test that both edges are of one kind (Bézier
 with Bézier, B-spline with B-spline) is not made. A polynomial quadratic of
 one span (a glyph's Bézier) is an arc of a parabola and is never read as a
 circle by `geom_type`.
+
+### Shadows and offsets with corners
+
+- A shadow loop that is all arcs of one circle (the pieces of a silhouette
+  found one by one, whose radii differ within the tolerance) is cast as the
+  whole circle fitted to points along all of them
+  (`operations_generic._whole_circle`); a shadow loop that does not close
+  is tried again with its pieces of one line or circle joined.
+- `offset` of a planar face with `Kind.INTERSECTION` or `Kind.TANGENT`
+  raises `gap("offset-extension")` where the offset must extend a curve
+  other than a line to meet its neighbour (a convex corner growing, a
+  reflex one shrinking; `_sheets.extends_a_curve`): OpenCASCADE carries an
+  arc on round its circle, the kernel's offset a line tangent to it, which
+  encloses a different area.
 
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 

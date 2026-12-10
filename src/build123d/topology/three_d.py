@@ -107,6 +107,7 @@ from .shape_core import (
     Shape,
     ShapeList,
     _bounds,
+    _kernel_fault,
     _mass_properties,
     _matrix_of,
 )
@@ -192,6 +193,59 @@ def _tighter_arcs(edges: Iterable[Edge], radius: float) -> list[float]:
         except (ValueError, KernelError):
             continue
     return found
+
+
+def _round_fits_smooth_loops(solid: Shape, edges: list[Edge], radius: float) -> bool:
+    """Do ``edges`` form closed loops without corners, along which a round of
+    ``radius`` has room on every face it joins
+
+    Such a round has no end and no corner, so only its size can stop it: it
+    must fit inside the curvature of each face (a cylinder, sphere or torus
+    tighter than the round leaves no room) and each face must be at least as
+    wide as the round. Where all this holds and the
+    kernel still refuses the round as too large, the limit is the kernel's:
+    OCCT builds it.
+    """
+    if not edges:
+        return False
+    try:
+        # each end of a selected edge meets exactly one other end, tangentially
+        ends: list[tuple[Vector, Vector]] = []
+        for edge in edges:
+            ends.append((edge.position_at(0), edge.tangent_at(0)))
+            ends.append((edge.position_at(1), edge.tangent_at(1)))
+        for index, (point, tangent) in enumerate(ends):
+            partners = [
+                other
+                for j, other in enumerate(ends)
+                if j != index and (other[0] - point).length < TOLERANCE
+            ]
+            if len(partners) != 1:
+                return False
+            if abs(abs(tangent.dot(partners[0][1])) - 1) > 1e-6:
+                return False
+        faces = [
+            face
+            for face in solid.faces()
+            if any(any(edge == own for own in face.edges()) for edge in edges)
+        ]
+        for face in faces:
+            found = kernel.surface_type(face.wrapped)
+            limit = {
+                "cylinder": found.radius,
+                "sphere": found.radius,
+                "torus": found.minor_radius,
+            }.get(found.kind)
+            if limit is not None and limit < radius + TOLERANCE:
+                return False
+            # the width of a strip, the radius of a disc: twice its area over
+            # the length of its boundary
+            width = 2 * face.area / sum(edge.length for edge in face.edges())
+            if width < radius + TOLERANCE:
+                return False
+    except (ValueError, KernelError):
+        return False
+    return True
 
 
 class Mixin3D(Shape[TOPODS]):
@@ -525,6 +579,21 @@ class Mixin3D(Shape[TOPODS]):
                     "fillet-tight-arc",
                     f"a fillet of radius {radius} along a corner arc of radius "
                     f"{min(tight):.6g}",
+                ) from err
+            if "corner_edges_not_computed" in str(err):
+                # where the round meets itself or another, the kernel's blend
+                # can't build the corner; OCCT does
+                raise gap(
+                    "blend-corner",
+                    f"a fillet of radius {radius} whose corner the kernel cannot join",
+                ) from err
+            if isinstance(err, kernel.KernelRefusalError) and _round_fits_smooth_loops(
+                self, edge_list, radius
+            ):
+                raise gap(
+                    "fillet-size",
+                    f"a fillet of radius {radius} round closed smooth edges, which"
+                    " fits the faces but the kernel builds only smaller",
                 ) from err
             raise ValueError(
                 f"Failed creating a fillet with radius of {radius}, try a"
@@ -1561,15 +1630,24 @@ class Solid(Mixin3D[Body]):
         pieces: list[Body] = []
         holders: list[Body] = []
         for operation in ("cut", "intersect"):
-            answer = _build(
-                "extrude until",
-                ValueError,
-                sc.boolean,
-                operation,
-                body,
-                [tool],
-                history=True,
-            )
+            try:
+                answer = _build(
+                    "extrude until",
+                    ValueError,
+                    sc.boolean,
+                    operation,
+                    body,
+                    [tool],
+                    history=True,
+                )
+            except ValueError as err:
+                if _kernel_fault(err.__cause__):
+                    raise gap(
+                        "extrude-until",
+                        "an extrusion stopped by a target, where the kernel's "
+                        f"boolean of the two failed: {err.__cause__}",
+                    ) from err.__cause__
+                raise
             if answer is None or answer[0] is None:
                 continue
             result, record = answer

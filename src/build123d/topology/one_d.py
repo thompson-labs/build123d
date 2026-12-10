@@ -4751,7 +4751,9 @@ class Wire(Mixin1D[Any]):
         ]
         if not curves:
             return ShapeList()
-        tolerance = max(tol, 1e-9)
+        # OpenCASCADE joins ends that lie within the tolerance of their
+        # vertices (1e-7), however small ``tol`` is
+        tolerance = max(tol, 1e-7)
         chains = kernel.sc.Wire.chains(curves, tolerance=tolerance)
         return ShapeList(
             Wire(loop) for chain in chains for loop in _closed_loops(chain, tolerance)

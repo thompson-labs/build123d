@@ -603,6 +603,87 @@ class TestSolidFilletAlongTightArc(unittest.TestCase):
         with self.assertRaises(ValueError):
             Solid.make_box(2, 2, 2).fillet(1.5, Solid.make_box(2, 2, 2).edges())
 
+    def test_too_large_round_a_rim_stays_a_value_error(self):
+        # a round wider than the cylinder it runs round fits on no kernel
+        cylinder = Solid.make_cylinder(5, 20)
+        with self.assertRaises(ValueError):
+            cylinder.fillet(10, cylinder.edges().sort_by(Axis.Z)[-1:])
+        disc = Solid.make_cylinder(10, 1)
+        with self.assertRaises(ValueError):
+            disc.fillet(1.5, disc.edges().sort_by(Axis.Z)[-1:])
+
+
+class TestFilletRoundADetent(unittest.TestCase):
+    """A round along the loop where a cylinder cuts the rim of a coin"""
+
+    @staticmethod
+    def detent(angle: float) -> tuple[Solid, list[Edge]]:
+        # half a coin's section: flat below, a rim of radius 5 and a domed top
+        axis_side = Edge.make_line((0, 0, 6), (0, 0, 0))
+        bottom = Edge.make_line((0, 0, 0), (20, 0, 0))
+        rim = Edge.make_tangent_arc((20, 0, 0), (1, 0, 0), (25, 0, 5))
+        rim += Edge.make_tangent_arc((25, 0, 5), (0, 0, 1), (20, 0, 10))
+        top = Edge.make_line((20, 0, 10), (0, 0, 6))
+        section = Face(Wire([axis_side, bottom, *rim.edges(), top]))
+        coin = Solid.revolve(section, 360, Axis.Z)
+        cutter = Solid.make_cylinder(7, 20, Plane.XY.offset(-5)).moved(
+            Location((0, 0, 0), (0, 0, 1), angle) * Location((27.5, 0, 0))
+        )
+        cut = coin - cutter
+        centre = cutter.center()
+
+        def on_cutter(edge: Edge) -> bool:
+            return all(
+                abs((edge @ t - centre).cross(Vector(0, 0, 1)).length - 7) < 1e-4
+                for t in (0.25, 0.5, 0.75)
+            )
+
+        loop = [e for e in cut.edges() if on_cutter(e)]
+        return cut, loop
+
+    def check(self, angle: float, edge_count: int):
+        coin, loop = self.detent(angle)
+        self.assertEqual(len(loop), edge_count)
+        try:
+            rounded = coin.fillet(2, loop)
+        except Exception as err:  # pylint: disable=broad-except
+            # OCCT builds this round; where the kernel can't, its limit is
+            # named, not reported as a round too large to fit
+            self.assertEqual(type(err).__name__, "KernelGapError")
+            self.assertTrue(any(i in str(err) for i in ("blend-corner", "fillet-size")))
+        else:
+            self.assertLess(rounded.volume, coin.volume)
+
+    def test_round_a_closed_loop(self):
+        self.check(45, 1)
+
+    def test_round_a_loop_split_at_the_seam(self):
+        self.check(0, 2)
+
+
+class TestFuseWithTurnedEndFace(unittest.TestCase):
+    """A bar with a rounded edge and the quarter turn of its end face back
+    into it, about the end face's inner edge"""
+
+    def test_fuse(self):
+        section = Face(Wire.make_polygon([(16, 0), (32, 0), (32, 4), (16, 4)], True))
+        corner = section.vertices().sort_by(Axis.X)[-2:].sort_by(Axis.Y)[:1]
+        profile = Plane.YZ * section.fillet_2d(3, corner)
+        bar = Solid.extrude(profile, (34, 0, 0))
+        end = bar.faces().sort_by(Axis.X)[-1]
+        turned = Solid.revolve(end, 90, Axis((34, 16, 0), (0, 0, 1)))
+        try:
+            fused = bar.fuse(turned)
+        except Exception as err:  # pylint: disable=broad-except
+            # OCCT fuses them; where the kernel fails inside its boolean, the
+            # failure is named as its own
+            self.assertEqual(type(err).__name__, "KernelGapError")
+            self.assertIn("boolean", str(err))
+        else:
+            # the turned face stays inside the bar
+            self.assertTrue(fused.is_valid)
+            self.assertAlmostEqual(fused.volume, bar.volume, 5)
+
 
 class TestSolidChamferAroundDHole(unittest.TestCase):
     """A chamfer round the rim of a hole of lines and arcs meeting at angles"""

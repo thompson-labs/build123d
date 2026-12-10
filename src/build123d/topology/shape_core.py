@@ -4493,19 +4493,26 @@ def _gauss_points(count: int = 24) -> tuple[np.ndarray, np.ndarray]:
     return np.polynomial.legendre.leggauss(count)
 
 
-def _curve_breaks(edge: Any, start: float, end: float) -> list[float]:
-    """The parameters from ``start`` to ``end`` where an edge's curve may lose
-    smoothness: the knots of its NURBS form inside the interval"""
+def _integration_pieces(
+    edge: Any, start: float, end: float, least: int = 8
+) -> list[tuple[float, float]]:
+    """The parameter ranges an edge's curve is integrated over: its knot
+    spans, where the curve is smooth, each cut into equal parts so that
+    there are at least ``least`` in all"""
     try:
-        free = kernel.to_free(edge)
-        if tuple(free.interval) != (start, end):
-            return [start, end]
-        record = json.loads(free.to_nurbs().to_record_json())
-        knots = record["curve"].get("knots") or []
-    except (kernel.KernelError, ValueError, KeyError, TypeError, AttributeError):
-        return [start, end]
-    inner = sorted({float(k) for k in knots if start < k < end})
-    return [start, *inner, end]
+        record = json.loads(kernel.to_free(edge).to_record_json())
+        knots = record.get("curve", {}).get("knots") or []
+    except (kernel.KernelError, ValueError, TypeError, AttributeError):
+        knots = []
+    inside = sorted({float(k) for k in knots if start < k < end})
+    breaks = [start, *inside, end]
+    spans = list(zip(breaks, breaks[1:]))
+    cuts = max(1, -(-least // len(spans)))
+    return [
+        (low + (high - low) * i / cuts, low + (high - low) * (i + 1) / cuts)
+        for low, high in spans
+        for i in range(cuts)
+    ]
 
 
 def _edge_properties(edge: Any) -> tuple[float, np.ndarray]:
@@ -4513,20 +4520,16 @@ def _edge_properties(edge: Any) -> tuple[float, np.ndarray]:
     span by span between its knots, where Gauss quadrature converges"""
     start, end = edge.interval
     nodes, weights = _gauss_points()
-    breaks = _curve_breaks(edge, start, end)
-    pieces = max(1, -(-8 // (len(breaks) - 1)))
     length = 0.0
     moment = np.zeros(3)
-    for low_end, high_end in zip(breaks, breaks[1:]):
-        step = (high_end - low_end) / pieces
-        for piece in range(pieces):
-            low = low_end + piece * step
-            for node, weight in zip(nodes, weights):
-                t = low + (node + 1.0) * step / 2.0
-                speed = float(np.linalg.norm(edge.derivative_at(t)))
-                w = weight * speed * step / 2.0
-                length += w
-                moment += w * np.asarray(edge.point_at(t))
+    for low, high in _integration_pieces(edge, start, end):
+        step = high - low
+        for node, weight in zip(nodes, weights):
+            t = low + (node + 1.0) * step / 2.0
+            speed = float(np.linalg.norm(edge.derivative_at(t)))
+            w = weight * speed * step / 2.0
+            length += w
+            moment += w * np.asarray(edge.point_at(t))
     return length, moment / length if length > 0 else np.asarray(edge.point_at(start))
 
 
@@ -4863,9 +4866,30 @@ def _boolean(
     except KernelGapError:
         raise
     except kernel.KernelError as err:
+        if _kernel_fault(err):
+            raise gap(
+                "boolean",
+                f"the {operation} of these shapes, which the kernel failed on: "
+                f"{_kernel_failure(err)}",
+            ) from err
         raise ValueError(
             f"The {operation} of these shapes failed: {_kernel_failure(err)}"
         ) from err
+
+
+#: Kernel failures inside its own algorithms, where OCCT gives a result: a
+#: point classification that found no nearest point on a surface, a bare
+#: status code from deep in the boolean
+_FAULT_KINDS = frozenset({"NotOneFoot", "Status"})
+
+
+def _kernel_fault(err: Exception) -> bool:
+    """Did the kernel fail inside its own algorithm, rather than refuse its
+    input: a defect it reports as its own, or a failure of one of its
+    internal steps"""
+    return getattr(err, "error_class", None) == "defect" or (
+        getattr(err, "kind", None) in _FAULT_KINDS
+    )
 
 
 _REMEDIES = {

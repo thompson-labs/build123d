@@ -125,6 +125,83 @@ class TestEdge(unittest.TestCase):
                 points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], tangents=[(1, 1, 0)]
             )
 
+    def test_spline_as_opencascade_interpolates(self):
+        """The interpolated curve is OpenCASCADE's: chord length parameters,
+        a knot at every point and its own scaling of the tangents"""
+        cases = [
+            (
+                dict(
+                    points=[(0, 0, 0), (30, 10, 20), (60, 0, 25), (70, 5, 0)],
+                    tangents=[(1, 0, 0), (0, 1, 0)],
+                ),
+                [(21.15454, 4.02675, 6.12643), (44.38686, 8.58049, 28.53712)],
+            ),
+            (
+                dict(
+                    points=[(0, 0, 0), (30, 10, 20), (60, 0, 25)],
+                    tangents=[(1, 0, 0), (1, 0, 0)],
+                    scale=False,
+                ),
+                [(12.52548, 3.50028, 4.86596), (27.59006, 9.98705, 18.35928)],
+            ),
+            (
+                dict(
+                    points=[(0, 0, 0), (10, 5, 0), (20, 0, 0), (30, 8, 0), (45, -2, 0)]
+                ),
+                [(9.41738, 5.21901, 0), (24.95956, 2.77702, 0)],
+            ),
+            (
+                dict(
+                    points=[(0, 0, 0), (10, 5, 0), (20, 0, 0), (30, 8, 0)],
+                    tangents=[(1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1)],
+                ),
+                [(7.24531, 2.15394, 0), (16.30460, 1.32249, 0)],
+            ),
+        ]
+        for arguments, expected in cases:
+            spline = Edge.make_spline(**arguments)
+            for u, point in zip((0.2, 0.5), expected):
+                found = spline.position_at(u, position_mode=PositionMode.PARAMETER)
+                self.assertAlmostEqual(found, point, 3)
+
+    def test_center_of_a_spline_with_many_spans(self):
+        """The centre of mass is integrated span by span: a spline joined
+        from pieces of very different speeds, round a helix, has its centre
+        where its length lies"""
+        # pylint: disable-next=import-outside-toplevel
+        from build123d import BuildLine, CenterOf, Helix, RadiusArc, Spline
+
+        with BuildLine() as track:
+            climb = Spline(
+                (0, 0, 0),
+                (50, 0, 50),
+                (100, 0, 0),
+                tangents=((1, 0, 0), (1, 0, 0)),
+                tangent_scalars=(0.5, 2),
+            )
+            corner = RadiusArc(climb @ 1, (100, 60, 0), -30)
+            screw = Helix(75, 150, 15, center=(75, 40, 15), direction=(-1, 0, 0))
+            Spline(corner @ 1, screw @ 0, tangents=(corner % 1, screw % 0))
+            Spline(
+                screw @ 1, (-100, 30, 10), climb @ 0, tangents=(screw % 1, climb % 0)
+            )
+        line = track.line
+        self.assertAlmostEqual(
+            line.center(CenterOf.MASS), (15.6415, 23.9947, 11.2633), 3
+        )
+
+    def test_spline_with_tangents_inside_only(self):
+        """Ends given no tangent take that of the curve through the points
+        nearest them; a tangent given inside is kept"""
+        points = [(0, 0, 0), (3, 1, 0), (5, 4, 0)]
+        spline = Edge.make_spline(points, tangents=[None, (1, 1, 0), None])
+        for point in points:
+            self.assertAlmostEqual(spline.distance_to(Vector(point)), 0, 6)
+        direction = spline.tangent_at(Vector(3, 1, 0))
+        self.assertAlmostEqual(direction, Vector(1, 1, 0).normalized(), 5)
+        with self.assertRaises(ValueError):
+            Edge.make_spline([(0, 0), (1, 1)], tangents=[None, (1, 0)])
+
     @pytest.mark.kernel_gap("spline-approximation", reason="smoothing weights")
     def test_spline_approx(self):
         spline = Edge.make_spline_approx([(0, 0), (1, 1), (2, 1), (3, 0)])

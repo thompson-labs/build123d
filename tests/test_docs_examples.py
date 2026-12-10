@@ -66,8 +66,8 @@ PORT_TRIAGE = {
     "explanation/constraints_checks": pytest.mark.occt_only(
         reason="reads a curve's degree with OCP's BRep_Tool"
     ),
-    "explanation/geometry_and_topology": pytest.mark.kernel_gap(
-        "uv-face", reason="the parameter range of a cylinder's face as a uv face"
+    "explanation/geometry_and_topology": pytest.mark.occt_only(
+        reason="counts a face's edge uses with OCP's TopExp_Explorer on .wrapped"
     ),
     "explanation/key_concepts": pytest.mark.occt_only(
         reason="tests TopoDS_Shape.IsPartner on .wrapped"
@@ -97,6 +97,11 @@ PORT_TRIAGE = {
     "how_to/topology_selection/selectors_operators": pytest.mark.kernel_gap(
         "history", reason="what an operation did to a vertex"
     ),
+    "how_to/topology_selection/sort_axis": pytest.mark.kernel_gap(
+        "boolean",
+        reason="the fuse of a bar and its end face turned back into it fails in "
+        "the kernel's point classification",
+    ),
     "reference/objects/text": pytest.mark.kernel_gap(
         "stroke-fuse", reason="the stroke outlines of a single line 'w' meet at a round end"
     ),
@@ -112,7 +117,7 @@ PORT_TRIAGE = {
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
     ),
     "tutorials/projection_chalice": pytest.mark.kernel_gap(
-        "projection", reason="the shadow of the cup, split along its silhouette"
+        "offset-extension", reason="the scallops' corners grow by carrying arcs on"
     ),
     "tutorials/spiral_ramp": pytest.mark.kernel_gap(
         "projection", reason="the shadow of a curved face"

@@ -61,6 +61,17 @@ except ImportError:
 
 
 class TestWire(unittest.TestCase):
+
+    def test_combine_joins_ends_within_vertex_tolerance(self):
+        """Ends closer than OpenCASCADE's vertex tolerance (1e-7) are joined,
+        however small the tolerance asked for"""
+        upper = Edge.make_three_point_arc((5, 0), (0, 5), (-5, 0))
+        lower = Edge.make_three_point_arc((-5, 0), (0, -5), (5, 0))
+        wires = Wire.combine([upper, Pos(0, 5e-8) * lower])
+        self.assertEqual(len(wires), 1)
+        self.assertTrue(wires[0].is_closed)
+        self.assertEqual(len(Wire.combine([upper, Pos(0, 5e-7) * lower])), 2)
+
     def test_ellipse_arc(self):
         full_ellipse = Wire.make_ellipse(2, 1)
         half_ellipse = Wire.make_ellipse(
