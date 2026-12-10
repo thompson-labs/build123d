@@ -115,6 +115,7 @@ from .history import (
     merged_faces,
     recorded_boolean,
     recorded_operation,
+    sewn_record,
     traced_rebuild,
 )
 
@@ -2414,6 +2415,13 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if split_side is not None:  # a shell's pieces are sewn back into shells
             tops, bottoms = split_side(tops), split_side(bottoms)
             history = None
+        elif self._dim == 2 and keep in (Keep.BOTH, Keep.ALL) and tops and bottoms:
+            # the faces either side share the edges they were cut apart along
+            joined = _faces_joined(tops + bottoms)
+            if joined is not None:
+                views, sewn = joined
+                history.merge(sewn_record(tops + bottoms, sewn))
+                tops, bottoms = views[: len(tops)], views[len(tops) :]
         if keep == Keep.ALL:
             return ShapeList(self._pieces(tops + bottoms, history))
         top = self._one_or_list(self._pieces(tops, history))
@@ -4910,6 +4918,47 @@ def _tidied_sheets(values: list[Any], history: ShapeHistory) -> list[Any]:
                 value = now
         tidied.append(value)
     return tidied
+
+
+def _faces_joined(pieces: list[Any]) -> tuple[list[Any], Body] | None:
+    """One-face sheets cut from the same faces, sewn into one body so that
+    pieces meeting along a cut share its edge, as the pieces of a split do
+    upstream: the face of the sewn body for each piece, in order, and the
+    body; None when a piece is not a one-face sheet or the sewing changes a
+    face"""
+    if not all(
+        isinstance(piece, Body) and piece.kind == "sheet" and len(piece.faces()) == 1
+        for piece in pieces
+    ):
+        return None
+    try:
+        sewn, _closed, _open = sc.sew(pieces, 1e-6)
+    except kernel.KernelError:
+        return None
+    faces = list(sewn.faces()) if sewn.kind == "sheet" else []
+    if len(faces) != len(pieces):
+        return None
+    views = []
+    for piece in pieces:
+        face = piece.faces()[0]
+        centre, area = np.asarray(face.center()), face.area()
+        found = [
+            view
+            for view in faces
+            if abs(view.area() - area) <= 1e-9 * max(1.0, area)
+            and np.linalg.norm(np.asarray(view.center()) - centre)
+            <= 1e-6 * max(1.0, area)
+            and view not in views
+        ]
+        if not found:
+            return None
+        # sewing orients the faces alike; a piece turned over is not the same
+        point = face.closest_point(tuple(centre))[0]
+        normal, now = face.normal_at_point(point), found[0].normal_at_point(point)
+        if normal is None or now is None or np.dot(normal, now) < 0.5:
+            return None
+        views.append(found[0])
+    return views, sewn
 
 
 def _held_bodies(value: Any) -> list[Body]:
