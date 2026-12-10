@@ -985,8 +985,90 @@ def snapped(value: float) -> float:
 
 
 def surface_type(value: Any) -> Any:
-    """What a face's surface is, recognised by the kernel"""
-    return face_view(value).surface_type(GEOM_TYPE_TOLERANCE)
+    """What a face's surface is, recognised by the kernel
+
+    A spline surface the kernel's recogniser leaves unrecognised is tested
+    against the cylinder through its samples, within the recognition
+    tolerance: the recogniser misses some trimmed rational cylinders (the
+    side of an arc mirrored in a sketch and extruded).
+    """
+    view = face_view(value)
+    found = view.surface_type(GEOM_TYPE_TOLERANCE)
+    if found.kind in ("bspline", "sweep"):
+        cylinder = _fitted_cylinder(view, found.stored)
+        if cylinder is not None:
+            return cylinder
+    return found
+
+
+@dataclass(frozen=True)
+class FittedSurfaceType:
+    """A cylinder found by fitting a face's samples, read like a kernel
+    surface type"""
+
+    kind: str
+    origin: tuple[float, float, float]
+    axis: tuple[float, float, float]
+    radius: float
+    stored: str
+    x_axis: None = None
+    minor_radius: None = None
+    half_angle: None = None
+    apex: None = None
+    source: str = "fitted"
+    exact: bool = False
+    recognition_error: None = None
+
+
+def _fitted_cylinder(view: Any, stored: str) -> FittedSurfaceType | None:
+    """The cylinder a face's surface lies on within the recognition
+    tolerance, if any"""
+    try:
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        grid = [(u, v) for u in np.linspace(u0, u1, 7) for v in np.linspace(v0, v1, 7)]
+        points = np.array([view.point_at(u, v) for u, v in grid], dtype=float)
+        normals = np.array([view.normal_at(u, v) for u, v in grid], dtype=float)
+    except (KernelError, ValueError, TypeError):
+        return None
+    lengths = np.linalg.norm(normals, axis=1)
+    if np.any(lengths < 1e-12):
+        return None
+    normals /= lengths[:, None]
+    # every normal of a cylinder is square to its axis
+    _, spread, frame = np.linalg.svd(normals)
+    if spread[2] > 1e-6 * np.sqrt(len(normals)) or spread[1] < 1e-3:
+        return None
+    axis = frame[2]
+    x_dir, y_dir = frame[0], frame[1]
+    middle = points.mean(axis=0)
+    centred = points - middle
+    flat = np.column_stack([centred @ x_dir, centred @ y_dir])
+    system = np.column_stack([2 * flat, np.ones(len(flat))])
+    rhs = (flat**2).sum(axis=1)
+    (a, b, c), *_ = np.linalg.lstsq(system, rhs, rcond=None)
+    radius_sq = c + a * a + b * b
+    if radius_sq <= 0:
+        return None
+    radius = float(np.sqrt(radius_sq))
+    if radius > 1e6:
+        return None
+    centre = middle + a * x_dir + b * y_dir
+    off_axis = centred - np.outer(centred @ axis, axis)
+    to_axis = (points - centre) - np.outer((points - centre) @ axis, axis)
+    deviation = np.abs(np.linalg.norm(to_axis, axis=1) - radius).max()
+    if deviation > GEOM_TYPE_TOLERANCE or not np.any(off_axis):
+        return None
+    # the normals point straight away from or towards the axis
+    radial = to_axis / np.linalg.norm(to_axis, axis=1)[:, None]
+    if np.abs(np.abs((radial * normals).sum(axis=1)) - 1).max() > 1e-6:
+        return None
+    return FittedSurfaceType(
+        "cylinder",
+        tuple(float(v) for v in centre),
+        tuple(float(v) for v in axis),
+        radius,
+        stored,
+    )
 
 
 def curve_type(value: Any) -> Any:
@@ -1001,6 +1083,15 @@ def curve_type(value: Any) -> Any:
         circle = _fitted_circle(value)
         if circle is not None:
             return circle
+    if found.stored in ("rational_bspline", "intersection") and found.kind in (
+        "bspline",
+        "intersection",
+    ):
+        # a plane cuts a cylinder or a cone in an ellipse, and an ellipse
+        # moved by other than a rigid motion is kept as a rational spline
+        ellipse = _fitted_ellipse(value)
+        if ellipse is not None:
+            return ellipse
     return found
 
 
@@ -1013,16 +1104,16 @@ def has_constant_speed(value: Any) -> bool:
 
 @dataclass(frozen=True)
 class FittedCurveType:
-    """A circle found by fitting an edge's samples, read like a kernel
-    curve type"""
+    """A circle or an ellipse found by fitting an edge's samples, read like
+    a kernel curve type"""
 
     kind: str
     origin: tuple[float, float, float]
     axis: tuple[float, float, float]
     radius: float
     direction: None = None
-    minor_radius: None = None
-    x_axis: None = None
+    minor_radius: float | None = None
+    x_axis: tuple[float, float, float] | None = None
     source: str = "fitted"
     exact: bool = False
 
@@ -1064,6 +1155,68 @@ def _fitted_circle(value: Any) -> FittedCurveType | None:
         tuple(float(x) for x in centre),
         tuple(float(x) for x in normal),
         radius,
+    )
+
+
+def _fitted_ellipse(value: Any) -> FittedCurveType | None:
+    """The ellipse an edge lies on within the recognition tolerance, if any
+
+    Only asked of rational splines and intersection curves: a polynomial
+    spline is never exactly a conic, and a short one can come close to many.
+    """
+    start, end = value.interval
+    count = 32
+    points = np.array(
+        [value.point_at(float(t)) for t in np.linspace(start, end, count + 1)],
+        dtype=float,
+    )
+    middle = points.mean(axis=0)
+    centred = points - middle
+    _, singular, frame = np.linalg.svd(centred)
+    if singular[1] <= 1e-9 * singular[0] or singular[2] > GEOM_TYPE_TOLERANCE:
+        return None
+    normal = frame[2]
+    if np.abs(centred @ normal).max() > GEOM_TYPE_TOLERANCE:
+        return None  # not flat
+    scale = float(singular[0]) / np.sqrt(len(points))
+    flat = centred @ frame[:2].T / scale
+    x, y = flat[:, 0], flat[:, 1]
+    design = np.column_stack([x * x, x * y, y * y, x, y, np.ones_like(x)])
+    a, b, c, d, e, f = np.linalg.svd(design)[2][-1]
+    if b * b - 4 * a * c >= 0:
+        return None  # a parabola or a hyperbola
+    x0, y0 = np.linalg.solve([[2 * a, b], [b, 2 * c]], [-d, -e])
+    constant = a * x0 * x0 + b * x0 * y0 + c * y0 * y0 + d * x0 + e * y0 + f
+    values, vectors = np.linalg.eigh(np.array([[a, b / 2], [b / 2, c]]))
+    if constant == 0 or np.any(-constant / values <= 0):
+        return None
+    radii = np.sqrt(-constant / values) * scale
+    # the major radius first, whichever sign the fitted conic came out with
+    order = np.argsort(radii)[::-1]
+    radii, vectors = radii[order], vectors[:, order]
+    major, minor = float(radii[0]), float(radii[1])
+    if major > 1e6 or abs(major - minor) <= GEOM_TYPE_TOLERANCE:
+        return None  # a line or a circle, read as such elsewhere
+    centre = middle + scale * (x0 * frame[0] + y0 * frame[1])
+    x_dir = vectors[0, 0] * frame[0] + vectors[1, 0] * frame[1]
+    y_dir = np.cross(normal, x_dir)
+    # the distance of each sample from the ellipse, to first order
+    local = np.column_stack([(points - centre) @ x_dir, (points - centre) @ y_dir])
+    level = (local[:, 0] / major) ** 2 + (local[:, 1] / minor) ** 2 - 1
+    slope = 2 * np.hypot(local[:, 0] / major**2, local[:, 1] / minor**2)
+    if np.any(slope <= 0) or np.abs(level / slope).max() > GEOM_TYPE_TOLERANCE:
+        return None
+    # the axis about which the edge turns counterclockwise
+    turn = np.cross(points[0] - centre, points[count // 4] - centre)
+    if turn @ normal < 0:
+        normal = -normal
+    return FittedCurveType(
+        "ellipse",
+        tuple(float(v) for v in centre),
+        tuple(float(v) for v in normal),
+        major,
+        minor_radius=minor,
+        x_axis=tuple(float(v) for v in x_dir),
     )
 
 

@@ -222,6 +222,11 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
             ):
                 merged[-1] = joined
                 continue
+        if merged:
+            concatenated = _concatenated_splines(merged[-1], edge)
+            if concatenated is not None:
+                merged[-1] = concatenated
+                continue
         merged.append(edge)
     if len(merged) > 1 and _same_domain(merged[-1], merged[0]):
         # the last run closes up onto the first, as a whole circle does
@@ -233,6 +238,52 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
         ):
             merged = [joined] + merged[1:-1]
     return merged
+
+
+def _closed_loops(chain, tolerance: float) -> list:
+    """Split a chain into wires that end where they close
+
+    A chain may run round a loop and on past the vertex where the loop
+    closes (a branch at that vertex). As when edges are connected one by one,
+    a wire is finished once an edge added to it brings it back to its start,
+    and the rest of the chain makes the next wire.
+    """
+    curves = chain.curves
+    if len(curves) < 3:
+        return [chain]
+    loops: list = [[]]
+    start = None
+    for curve in curves:
+        current = loops[-1]
+        if not current:
+            start = Vector(*curve.start_point)
+        current.append(curve)
+        end = Vector(*curve.end_point)
+        if len(current) > 1 and (end - start).length <= tolerance:
+            loops.append([])
+    loops = [loop for loop in loops if loop]
+    if len(loops) == 1:
+        return [chain]
+    return [kernel.sc.Wire(loop, tolerance) for loop in loops]
+
+
+def _concatenated_splines(first: Edge, second: Edge) -> Edge | None:
+    """Two spline edges that run on one into the other without a turn as one
+    spline edge, as OCCT's UnifySameDomain concatenates them; None for any
+    other pair"""
+    splines = (GeomType.BSPLINE, GeomType.BEZIER)
+    if first.geom_type not in splines or second.geom_type not in splines:
+        return None
+    end, start = first @ 1, second @ 0
+    if (end - start).length > TOLERANCE:
+        return None
+    if (first % 1).get_angle(second % 0) > 1e-9 * 180 / np.pi:
+        return None
+    try:
+        joined = _curve_of(first.wrapped).joined(_curve_of(second.wrapped), TOLERANCE)
+    except kernel.KernelError:
+        return None
+    return Edge(joined)
 
 
 def _same_domain(first: Edge, second: Edge) -> bool:
@@ -310,7 +361,19 @@ def _branches(curves: Sequence[kernel.Curve], tolerance: float = TOLERANCE) -> b
                 break
         else:
             groups.append([index])
-    return any(len(group) > 2 for group in groups)
+    if not any(len(group) > 2 for group in groups):
+        return False
+    # one network: every curve reached from the first through shared ends
+    reached = {0}
+    changed = True
+    while changed:
+        changed = False
+        for group in groups:
+            curves_here = {index // 2 for index in group}
+            if curves_here & reached and not curves_here <= reached:
+                reached |= curves_here
+                changed = True
+    return len(reached) == len(curves)
 
 
 def _split_curve(
@@ -1415,7 +1478,11 @@ class Mixin1D(Shape[TOPODS]):
             middle = Vector(*_mass_properties(self.wrapped)["center"])
         else:  # center_of == CenterOf.BOUNDING_BOX:
             middle = self.bounding_box().center()
-        return middle
+        # The kernel's intersection curves carry a bit or two of noise (a
+        # circle cut by the plane z=147 can be centred at 146.99999999999997);
+        # take it off so centres that are equal compare equal, as sorting
+        # and grouping by position expect.
+        return Vector(*(kernel.snapped(c) for c in middle))
 
     def common_plane(
         self, *lines: Edge | Wire | None, tolerance: float = TOLERANCE
@@ -4448,8 +4515,11 @@ class Wire(Mixin1D[Any]):
         ]
         if not curves:
             return ShapeList()
-        chains = kernel.sc.Wire.chains(curves, tolerance=max(tol, 1e-9))
-        return ShapeList(Wire(chain) for chain in chains)
+        tolerance = max(tol, 1e-9)
+        chains = kernel.sc.Wire.chains(curves, tolerance=tolerance)
+        return ShapeList(
+            Wire(loop) for chain in chains for loop in _closed_loops(chain, tolerance)
+        )
 
     @classmethod
     def extrude(cls, obj: Shape, direction: VectorLike) -> Wire:

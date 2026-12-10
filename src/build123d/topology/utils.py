@@ -19,7 +19,6 @@ Key Features:
   - `find_max_dimension`: Computes the maximum bounding dimension of shapes.
 
 - **Shape Creation**:
-  - `_make_loft`: Creates lofted shapes from wires and vertices.
   - `_make_topods_compound_from_shapes`: Constructs compounds from multiple shapes.
   - `_make_topods_face_from_wires`: Generates planar faces with optional holes.
 
@@ -59,7 +58,6 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
 from OCP.TopAbs import TopAbs_ShapeEnum
 from OCP.TopExp import TopExp_Explorer
@@ -223,72 +221,6 @@ def _extrude_topods_shape(obj: TopoDS_Shape, direction: VectorLike) -> TopoDS_Sh
             explorer.Next()
         extrusion = _make_topods_compound_from_shapes(solids)
     return extrusion
-
-
-def _make_loft(
-    objs: Iterable[Vertex | Wire],
-    filled: bool,
-    ruled: bool = False,
-) -> TopoDS_Shape:
-    """make loft
-
-    Makes a loft from a list of wires and vertices. Vertices can appear only at the
-    beginning or end of the list, but cannot appear consecutively within the list
-    nor between wires.
-
-    Args:
-        objs (Iterable[Vertex | Wire]): section perimeters, optionally starting or
-            ending with a vertex
-        filled (bool): make a Solid rather than a Shell
-        ruled (bool, optional): stepped or smooth. Defaults to False (smooth).
-
-    Raises:
-        ValueError: Too few wires
-
-    Returns:
-        TopoDS_Shape: Lofted object
-    """
-    objs = list(objs)  # To determine its length
-    if len(objs) < 2:
-        raise ValueError("More than one wire is required")
-    vertices = [obj for obj in objs if isinstance(obj.wrapped, TopoDS_Vertex)]
-    vertex_count = len(vertices)
-
-    if vertex_count > 2:
-        raise ValueError("Only two vertices are allowed")
-
-    if vertex_count == 1 and not (
-        isinstance(objs[0].wrapped, TopoDS_Vertex)
-        or isinstance(objs[-1].wrapped, TopoDS_Vertex)
-    ):
-        raise ValueError(
-            "The vertex must be either at the beginning or end of the list"
-        )
-
-    if vertex_count == 2:
-        if len(objs) == 2:
-            raise ValueError(
-                "You can't have only 2 vertices to loft; try adding some wires"
-            )
-        if not (
-            isinstance(objs[0].wrapped, TopoDS_Vertex)
-            and isinstance(objs[-1].wrapped, TopoDS_Vertex)
-        ):
-            raise ValueError(
-                "The vertices must be at the beginning and end of the list"
-            )
-
-    loft_builder = BRepOffsetAPI_ThruSections(filled, ruled)
-
-    for obj in objs:
-        if isinstance(obj.wrapped, TopoDS_Vertex):
-            loft_builder.AddVertex(obj.wrapped)
-        elif isinstance(obj.wrapped, TopoDS_Wire):
-            loft_builder.AddWire(obj.wrapped)
-
-    loft_builder.Build()
-
-    return loft_builder.Shape()
 
 
 def _make_topods_face_from_wires(

@@ -46,6 +46,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from .shape_core import Shape
 
 
+# pieces shorter than this are a speck where lines meet, not a line to draw
+_SHORTEST = 1e-5
+
+
 @dataclass
 class ViewLines:
     """The lines of a view, as edges in the view's plane"""
@@ -190,7 +194,9 @@ def screen_edges(
         # a curve drawn as the polyline through samples of it: one edge
         points = [point(segments[0][1])] + [point(segment[2]) for segment in segments]
         curve = _through_samples(points, accuracy[1])
-        return [] if curve is None else [Edge(curve)]
+        if curve is None or curve.length() <= _SHORTEST:
+            return []
+        return [Edge(curve)]
 
     edges = []
     for run in _conic_runs(segments):
@@ -202,7 +208,7 @@ def screen_edges(
         except kernel.KernelError:
             # a piece too small to make an edge of
             continue
-        if curve is not None:
+        if curve is not None and curve.length() > _SHORTEST:
             edges.append(Edge(curve))
     return edges
 

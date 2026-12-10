@@ -27,6 +27,8 @@ _SHOTS = (
     "when run; the model it photographs is scored as {}"
 )
 
+_OCCT_ONLY = "OpenCASCADE only: {}, which no other kernel has"
+
 #: Model scripts that are not scored, with the reason.
 SKIP: dict[str, str] = {
     "docs/how_to/joints_shots.py": _SHOTS.format("docs/how_to/joints_examples.py"),
@@ -51,6 +53,16 @@ SKIP: dict[str, str] = {
     ),
     "docs/tutorials/surface_spitfire_wing_shots.py": _SHOTS.format(
         "docs/tutorials/surface_spitfire_wing.py"
+    ),
+    # scripts that check OpenCASCADE objects themselves
+    "docs/explanation/constraints_checks.py": _OCCT_ONLY.format(
+        "reads the degree of a blend curve with OCP's BRep_Tool"
+    ),
+    "docs/explanation/key_concepts.py": _OCCT_ONLY.format(
+        "tests TopoDS_Shape.IsPartner on .wrapped"
+    ),
+    "docs/how_to/assemblies.py": _OCCT_ONLY.format(
+        "tests TopoDS_Shape.IsPartner on .wrapped"
     ),
 }
 

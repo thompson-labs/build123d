@@ -104,16 +104,52 @@ writes an SVG) is scored on running without error.
 | Outcome | Meaning |
 |---|---|
 | `match` | the same shapes, every measurement within tolerance |
+| `differs_valid` | as `match`, except for differences in representation listed for the script in `scoreboard/accepted.toml` |
 | `differs` | a shape missing or extra, or a measurement out of tolerance |
 | `refused` | the port raised `KernelGapError` (by class name, anywhere in the exception's ancestry or cause chain) and nothing else went wrong |
 | `error` | any other exception, a crash or a timeout on the port |
 | `no_reference` | stock build123d failed the script itself |
 | `skipped` | listed in `SKIP`, or left out of a partial fork run |
 
-A wrong answer outranks a refusal: a script with both is `differs`.
+The order is `error`, `differs`, `refused`, `differs_valid`, `match`: when
+several apply the first wins. A wrong answer outranks a refusal: a script with
+both is `differs`.
 Tolerances: volume, area and edge length relative 1e-4; bounding box corners
 absolute 1e-3; centre of mass absolute 1e-3 plus 1e-6 of the box diagonal.
 All can be changed on the command line.
+
+### Accepted differences
+
+Two kernels can describe the same solid differently: OpenCASCADE closes a
+periodic face with a seam edge, another kernel may not; a circle may be one
+edge or two. Such a script would score `differs` forever without being wrong.
+`scoreboard/accepted.toml` is the reviewed list of these differences, one
+table per script:
+
+```toml
+["docs/how_to/faq.py"]
+fields = ["counts", "edge_types"]
+reason = "the kernel stores no seam edge on a periodic face, so a cylinder has 2 fewer edges"
+```
+
+- `fields` names the measurements that may differ, for every shape the
+  script makes. Only `counts` (faces, wires, edges and vertices; the solid
+  and shell counts must still agree), `face_types`, `edge_types` and
+  `edge_length` (only for a difference caused by seam edges) are allowed.
+  Volume, area, bounding box, centre of mass, validity, emptiness, a missing
+  or extra shape and any error never are.
+- `reason` says why the difference is one of representation only, in a form
+  a reviewer can check. A types difference is accepted only when the
+  geometry is the same and the kernel cannot recognise the type; the reason
+  names the gap.
+
+`compare.py` reads the file strictly: an unknown key, a field not on the list,
+an empty reason or a script neither run knows is an error. A script whose
+only differences are accepted scores `differs_valid`, and the Markdown table
+shows the whole reason. An entry that accepted nothing in a script that was
+compared (the difference has gone) is listed in the report as
+`accepted_unused` and noted on stderr, so it can be narrowed or removed.
+`--accepted PATH` reads another file; `--accepted none` reads none.
 
 ## The test suite
 

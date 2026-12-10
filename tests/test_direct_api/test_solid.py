@@ -564,5 +564,45 @@ class TestSolidDraft(unittest.TestCase):
         self.assertEqual(err.problematic_shape, "shape456")
 
 
+
+class TestSolidFilletAlongTightArc(unittest.TestCase):
+    """A fillet wider than the convex corner arcs of the edge loop it rounds"""
+
+    @staticmethod
+    def tapered_block() -> Solid:
+        # a rounded rectangle drafted inwards: the corner arcs of its top face
+        # have a radius of about 0.3
+        rect = Face(Wire.make_rect(20, 35))
+        base = rect.fillet_2d(1, rect.vertices())
+        return Solid.extrude_taper(base, (0, 0, 10), 4)
+
+    @pytest.mark.kernel_gap(
+        "fillet-tight-arc", reason="the kernel refuses the round as too large"
+    )
+    def test_fillet_wider_than_corner_arcs(self):
+        block = self.tapered_block()
+        top = block.edges().group_by(Axis.Z)[-1]
+        arcs = top.filter_by(GeomType.CIRCLE)
+        self.assertEqual(len(arcs), 4)
+        self.assertLess(max(e.radius for e in arcs), 1)
+        filleted = block.fillet(1, top)
+        self.assertTrue(filleted.is_valid)
+        self.assertLess(filleted.volume, block.volume)
+
+    def test_refused_as_a_gap_not_as_too_large(self):
+        """Where the fillet cannot be built, the kernel's limit is named"""
+        block = self.tapered_block()
+        top = block.edges().group_by(Axis.Z)[-1]
+        try:
+            block.fillet(1, top)
+        except Exception as err:  # pylint: disable=broad-except
+            self.assertEqual(type(err).__name__, "KernelGapError")
+            self.assertIn("fillet-tight-arc", str(err))
+
+    def test_too_large_for_lines_stays_a_value_error(self):
+        with self.assertRaises(ValueError):
+            Solid.make_box(2, 2, 2).fillet(1.5, Solid.make_box(2, 2, 2).edges())
+
+
 if __name__ == "__main__":
     unittest.main()

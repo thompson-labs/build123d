@@ -55,7 +55,6 @@ from build123d.topology import (
 
 
 class TestCompound(unittest.TestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_make_text(self):
         arc = Edge.make_three_point_arc((-50, 0, 0), (0, 20, 0), (50, 0, 0))
         text = Compound.make_text("test", 10, text_path=arc)
@@ -114,7 +113,6 @@ class TestCompound(unittest.TestCase):
         with self.assertRaises(ValueError):
             test_compound.center(CenterOf.GEOMETRY)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_triad(self):
         triad = Compound.make_triad(10)
         bbox = triad.bounding_box()

@@ -174,7 +174,6 @@ def test_import_hatch_perimeter(dxf_dir: Path):
     assert len(result.wires()) == 1
 
 
-@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_import_mtext(dxf_dir: Path):
     result = import_dxf(str(dxf_dir / "texts.dxf"))
     assert len(result) == 2
@@ -271,7 +270,6 @@ def test_import_closed_lwpolyline_block(dxf_dir: Path):
     assert round(bbox.max.Y, 5) == 70.0
 
 
-@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_import_text_and_block_mtext(dxf_dir: Path):
     result = import_dxf(str(dxf_dir / "blocks2.dxf"))
     assert len(result) == 14
@@ -377,7 +375,6 @@ def test_process_spline_invalid(import_dxf_module):
         import_dxf_module.process_spline(entity)
 
 
-@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_process_text_uses_align_point(import_dxf_module):
     entity = SimpleNamespace(
         dxf=SimpleNamespace(
@@ -593,7 +590,6 @@ def test_process_solid_trace_3dface_three_vertices(import_dxf_module):
     assert len(result.vertices()) == 3
 
 
-@pytest.mark.kernel_gap("text", reason="text outlines are not made on this kernel")
 def test_process_mtext_text_fallback(import_dxf_module):
     entity = SimpleNamespace(
         text="Fallback",
