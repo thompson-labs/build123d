@@ -172,6 +172,17 @@ def _curves_of(shape: Shape) -> list[kernel.Curve]:
     ]
 
 
+def _in_halves(offset_wire: Wire) -> Wire:
+    """A one-sided offset of a single line or arc, split at its middle into
+    a wire of two edges, as OpenCASCADE's open offset gives it: a position
+    along it is then clamped to its ends, as along any wire"""
+    edges = offset_wire.edges()
+    if len(edges) != 1 or edges[0].geom_type not in (GeomType.LINE, GeomType.CIRCLE):
+        return offset_wire
+    edge = edges[0]
+    return Wire([edge.trim(0.0, 0.5), edge.trim(0.5, 1.0)], sequenced=True)
+
+
 def _param_at_fraction(edge: Any, fraction: float) -> float:
     """The curve parameter a fraction of an edge's length from its start"""
     start, end = edge.interval
@@ -2558,6 +2569,8 @@ class Mixin1D(Shape[TOPODS]):
                 offset_wire = Wire(
                     _wire_value([c.reversed() for c in reversed(curves)], sequenced=True)
                 )
+            if not closed and len(line_edges) == 1:
+                offset_wire = _in_halves(offset_wire)
             if closed:
                 self0 = line.position_at(0)
                 self1 = line.position_at(1)

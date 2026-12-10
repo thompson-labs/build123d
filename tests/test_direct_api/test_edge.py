@@ -40,6 +40,7 @@ from build123d.build_enums import (
     Convexity,
     GeomType,
     PositionMode,
+    Side,
     Transition,
 )
 from build123d.geometry import Axis, Color, Plane, Location, Pos, Rot, Vector
@@ -1573,6 +1574,41 @@ class TestCirclePositions(unittest.TestCase):
             with self.subTest(fraction=fraction):
                 self.assertLess((arc.trim(0, fraction) @ 1 - arc @ fraction).length, 1e-12)
                 self.assertLess((arc.trim(fraction, 1) @ 0 - arc @ fraction).length, 1e-12)
+
+
+class TestLineLengthAndWirePositions(unittest.TestCase):
+    def test_line_length_is_the_distance_between_its_ends(self):
+        """The two equal sides of an isosceles triangle measure the same"""
+        triangle = Face(
+            Wire.make_polygon(
+                [(-15, -12.360330811826104), (15, -12.360330811826104),
+                 (-3.552713678800501e-15, 24.720661623652212)],
+                close=True,
+            )
+        )
+        lengths = sorted(e.length for e in triangle.edges())
+        self.assertEqual(lengths[1], lengths[2])
+
+    def test_wire_positions_are_clamped(self):
+        """A wire of one edge is clamped to its ends; the edge carries on"""
+        line = Edge.make_line((0, 0), (10, 0))
+        self.assertEqual(line @ 1.3, Vector(13, 0, 0))
+        self.assertEqual(Wire([line]) @ 1.3, Vector(10, 0, 0))
+        self.assertEqual(Wire([line]) @ -0.3, Vector(0, 0, 0))
+
+    def test_one_sided_offset_of_one_edge_in_halves(self):
+        """As OCCT's open offset gives it: a wire of two halves"""
+        for edge in (
+            Edge.make_line((0, 0), (10, 5)),
+            Edge.make_circle(3, start_angle=0, end_angle=120),
+        ):
+            with self.subTest(kind=edge.geom_type):
+                found = edge.offset_2d(2, side=Side.LEFT, closed=False)
+                self.assertIsInstance(found, Wire)
+                halves = found.edges()
+                self.assertEqual(len(halves), 2)
+                self.assertAlmostEqual(halves[0].length, halves[1].length, 9)
+                self.assertTrue(all(e.geom_type == edge.geom_type for e in halves))
 
 
 if __name__ == "__main__":

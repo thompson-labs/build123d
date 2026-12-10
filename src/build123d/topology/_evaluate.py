@@ -33,6 +33,7 @@ from __future__ import annotations
 from typing import Any
 
 import json
+import math
 
 import numpy as np
 
@@ -185,7 +186,21 @@ def segments(value: Any) -> list[tuple[Any, bool]]:
 
 def length(value: Any) -> float:
     """Length of an edge or wire value"""
-    return sum(edge_length(e) for e, _ in segments(value))
+    return sum(_measured_length(e) for e, _ in segments(value))
+
+
+def _measured_length(edge: Any) -> float:
+    """The length of an edge: for a line between two vertices, the distance
+    between them, which the line's parameter range gives only to within its
+    rounding (the sides of an equilateral triangle could then measure
+    differently)"""
+    if isinstance(edge, kernel.EdgeView):
+        found = edge.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+        if found.source == "label" and found.kind == "line":
+            ends = edge.vertices()
+            if len(ends) == 2:
+                return math.dist(ends[0].point, ends[1].point)
+    return edge_length(edge)
 
 
 def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bool]:
@@ -196,7 +211,7 @@ def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bo
     curve can; a wire is clamped to its ends.
     """
     parts = segments(value)
-    if len(parts) == 1:
+    if len(parts) == 1 and not isinstance(value, kernel.WIRES):
         edge = parts[0][0]
         on_circle = _circle_parameter(edge, position, by_length)
         if on_circle is not None:
