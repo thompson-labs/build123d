@@ -654,9 +654,18 @@ def merged_faces(
         result = sc.merge_faces(body)
     except kernel.KernelError:
         return None
-    old_faces, old_edges = body.faces(), body.edges()
-    if len(result.faces()) == len(old_faces) and len(result.edges()) == len(old_edges):
+    if len(result.faces()) == len(body.faces()) and len(result.edges()) == len(
+        body.edges()
+    ):
         return None
+    return result, traced_rebuild(body, result, tolerance)
+
+
+def traced_rebuild(body: Body, result: Body, tolerance: float = 1e-6) -> ShapeHistory:
+    """The record of ``body`` rebuilt as ``result`` on the same surfaces and
+    curves, read from the geometry: each face or edge of the result comes
+    from those of ``body`` that lie on it"""
+    old_faces, old_edges = body.faces(), body.edges()
     step: Step = {_key(result): [(body, MODIFIED)]}
     for kind, olds in (("faces", old_faces), ("edges", old_edges)):
         probes = [(old, _probe(old)) for old in olds]
@@ -683,4 +692,4 @@ def merged_faces(
                 ) <= tolerance * max(1.0, new.length())
             how = KEPT if same else MODIFIED
             step[_key(new)] = [(old, how) for old in sources]
-    return result, ShapeHistory([step])
+    return ShapeHistory([step])
