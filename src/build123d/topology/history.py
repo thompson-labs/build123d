@@ -683,11 +683,14 @@ def merged_faces(
         return None
     try:
         result = sc.merge_faces(body)
+        # a merge can leave an edge the kernel cannot read back (a curve with
+        # no B-spline form): keep the faces as they were
+        unchanged = len(result.faces()) == len(body.faces()) and len(
+            result.edges()
+        ) == len(body.edges())
     except kernel.KernelError:
         return None
-    if len(result.faces()) == len(body.faces()) and len(result.edges()) == len(
-        body.edges()
-    ):
+    if unchanged:
         return None
     return result, traced_rebuild(body, result, tolerance)
 

@@ -39,6 +39,8 @@ mod persist;
 // Sheets turned over
 mod sheets;
 
+// Curves on a face's surface: silhouettes and cuts
+mod surface_curves;
 // A body's kernel identity as a number
 mod kernel_id;
 // Where faces meet
@@ -75,6 +77,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     repair::register(m)?;
     // Sheets turned over
     sheets::register(m)?;
+    // Curves on a face's surface: silhouettes and cuts
+    surface_curves::register(m)?;
     // Where faces meet
     intersections::register(m)?;
     Ok(())

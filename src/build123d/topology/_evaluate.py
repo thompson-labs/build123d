@@ -73,6 +73,9 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
     if kernel.has_constant_speed(edge):
         # the parameter is proportional to length
         return edge_parameter(edge, distance / length)
+    found = _parameter_by_newton(curve, distance, length)
+    if found is not None:
+        return found
     parameter = float(curve.point_at_length(distance)[1])
     # refine the kernel's search against its own exact stretch lengths, so a
     # parameter and the length up to it agree
@@ -89,6 +92,38 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
             break
         parameter = min(max(parameter - error / speed, start), end)
     return parameter
+
+
+def _parameter_by_newton(curve: Any, distance: float, length: float) -> float | None:
+    """The parameter ``distance`` along a curve, found by Newton's method on
+    the kernel's exact stretch lengths and kept within a shrinking bracket;
+    None if it does not settle
+
+    Measuring a stretch is quick on a spline of many spans, where the
+    kernel's own search by length is slow.
+    """
+    start, end = curve.interval
+    low, high = start, end
+    parameter = start + (end - start) * distance / length
+    for _ in range(40):
+        try:
+            error = float(curve.trimmed(start, parameter).length()) - distance
+        except kernel.KernelError:
+            return None
+        if abs(error) <= 1e-13 * length:
+            return parameter
+        if error > 0:
+            high = parameter
+        else:
+            low = parameter
+        speed = float(np.linalg.norm(curve.derivative_at(parameter)))
+        step = parameter - error / speed if speed > 0.0 else (low + high) / 2
+        if not low < step < high:
+            step = (low + high) / 2
+        if step == parameter:
+            return parameter
+        parameter = step
+    return None
 
 
 def edge_point(edge: Any, parameter: float) -> np.ndarray:
@@ -352,7 +387,18 @@ def face_normal(face: Any, u: float, v: float) -> np.ndarray:
 
 def face_normal_at_point(face: Any, point: Any) -> np.ndarray:
     view = kernel.face_view(face)
-    _found, (u, v), _distance = view.closest_point(tuple(point))
+    # The kernel's normal at a point of the face; off the face, the normal
+    # where the surface is nearest (a search that does not stop at the far
+    # side of a closed surface)
+    try:
+        found = view.normal_at_point(tuple(point))
+    except kernel.KernelError:
+        found = None
+    if found is not None:
+        return np.asarray(found, dtype=float)
+    from . import _sheets  # pylint: disable=import-outside-toplevel
+
+    (u, v), _distance = _sheets.surface_parameters(view, tuple(point))
     return np.asarray(view.normal_at(u, v), dtype=float)
 
 

@@ -87,10 +87,10 @@ import warnings
 from math import asin, atan2, ceil, cos, degrees, hypot, pi, sin
 from typing import TYPE_CHECKING, NamedTuple
 
-if TYPE_CHECKING:  # pragma: no cover
-    from OCP.BRepAdaptor import BRepAdaptor_Curve2d
-    from OCP.Geom import Geom_Surface
-    from OCP.TopoDS import TopoDS_Edge
+import json
+from typing import Any
+
+import numpy as np
 
 from build123d.build_enums import GeomType, Kind
 from build123d.geometry import (
@@ -103,31 +103,30 @@ from build123d.geometry import (
     VectorLike,
 )
 
-from .one_d import Edge, Wire, _offset_curves_to_bsplines
+from . import _kernel as kernel
+from . import _sheets
+from ._kernel import sc
+from .one_d import Edge, Wire, _curve_of
 from .shape_core import Shape, ShapeList
-from .utils import _make_topods_face_from_wires
 from .uv_write import (
     Period,
     PointMap,
     UVFrame,
-    _as_face,
     _components,
     _cone_inverse_map,
     _cone_map,
     _cone_sector,
+    _chord_fractions,
     _geodesic_end,
+    _interpolated,
+    _Surface,
     _surface_periods,
+    developed_face,
+    developed_outline,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
     from .two_d import Face
-
-_JOINS = {
-    Kind.ARC: "GeomAbs_Arc",
-    Kind.INTERSECTION: "GeomAbs_Intersection",
-    Kind.TANGENT: "GeomAbs_Tangent",
-}
-"""The kernel's name for each kind of corner (a ``GeomAbs_JoinType``)"""
 
 _NO_AREA = TOLERANCE
 """The area under which a flat face is no face: what is left of an outline
@@ -160,11 +159,11 @@ _MEETING = 1e-9
 """How near the end of one edge of a flat outline is to the start of the
 next for the two to meet as they are"""
 
-_TOO_SHORT = 1e-5
+_TOO_SHORT = 5e-5
 """The length under which an edge of a flat outline is left out when the
 outline is made again, or a millionth of the outline's size if that is
-more: written, an edge much shorter is lost anyway, its ends sharing a
-vertex"""
+more: the kernel takes vertices within about 1e-5 as one, and cannot cut
+a surface along an edge only a few times that long"""
 
 
 def offset_face_2d(
@@ -224,11 +223,11 @@ def _by_surface(face: Face, amount: float, kind: Kind, tolerance: float) -> list
     another: it raises, or it hands back nothing where something must be
     left.
     """
-    surface = face.geom_type
-    if surface not in (GeomType.PLANE, GeomType.CYLINDER, GeomType.CONE):
+    surface = _Surface(face)
+    if surface.kind not in ("plane", "cylinder", "cone"):
         return _offset_geodesic(face, amount, kind, tolerance)
     try:
-        if surface == GeomType.CONE:
+        if surface.kind == "cone":
             faces = _offset_cone(face, amount, kind, tolerance)
         else:
             faces = _offset_affine(face, amount, kind, tolerance)
@@ -238,13 +237,18 @@ def _by_surface(face: Face, amount: float, kind: Kind, tolerance: float) -> list
     else:
         if faces or kind != Kind.ARC or not _something_is_left(face, amount):
             return faces
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    if surface == GeomType.CONE:
+    if surface.kind == "cone":
         # a geodesic steps over the apex without noticing
-        apex = Vector(BRepAdaptor_Surface(face.wrapped).Cone().Apex())
+        apex = _apex(surface)
         if amount >= face.distance_to(apex) - tolerance:
             raise ValueError("the offset reaches the apex of the cone")
     return _offset_geodesic(face, amount, kind, tolerance)
+
+
+def _apex(surface: _Surface) -> Vector:
+    """The apex of a cone"""
+    v_apex = -surface.radius / sin(surface.angle)
+    return Vector(*(surface.origin + surface.z_dir * (v_apex * cos(surface.angle))))
 
 
 def _something_is_left(face: Face, amount: float) -> bool:
@@ -256,7 +260,7 @@ def _something_is_left(face: Face, amount: float) -> bool:
     """
     if amount > 0:
         return True
-    boundary = sum(Edge(edge).length for edge in _boundary(face)[0])
+    boundary = sum(edge.length for edge in _boundary(face)[0])
     return face.area > -amount * boundary
 
 
@@ -279,12 +283,10 @@ def _offset_affine(
     The pattern is the face's outline in its parameters, scaled to lengths.
     """
     carrier, periods = _carrier(face)
-    developed = face.uv_face
+    developed = developed_face(face)
     middle = developed.bounding_box().center()
-    lengths = [
-        face.derivative_at(middle.X, middle.Y, *order, normalize=False).length
-        for order in ((1, 0), (0, 1))
-    ]
+    derivatives = _Surface(face).derivatives(middle.X, middle.Y)
+    lengths = [float(np.linalg.norm(derivative)) for derivative in derivatives[:2]]
     # flat lengths to parameters and back; exact for lines and conics
     to_uv = Matrix([[1 / lengths[0], 0, 0, 0], [0, 1 / lengths[1], 0, 0], [0, 0, 1, 0]])
     to_flat = Matrix([[lengths[0], 0, 0, 0], [0, lengths[1], 0, 0], [0, 0, 1, 0]])
@@ -302,25 +304,14 @@ def _offset_affine(
 
 
 def _carrier(face: Face) -> tuple[Face, list[Period]]:
-    """A face over the whole of the surface a face lies on, placed and
-    oriented as the face is, and that surface's periods
+    """The face whose surface the result is written onto, and that
+    surface's periods
 
-    A face offset outwards leaves its own bounds, and can leave those of its
-    surface too when that is trimmed to it, as the surface of a face written
-    across a seam is. The result is written onto this face instead.
+    A face offset outwards leaves its own bounds. A UVFrame writes onto the
+    whole of the surface its face lies on, not the face, so the face itself
+    serves.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.Geom import Geom_RectangularTrimmedSurface
-    from OCP.TopLoc import TopLoc_Location
-    from OCP.TopoDS import TopoDS
-    location = TopLoc_Location()
-    surface = BRep_Tool.Surface_s(face.wrapped, location)
-    while isinstance(surface, Geom_RectangularTrimmedSurface):
-        surface = surface.BasisSurface()
-    whole = BRepBuilderAPI_MakeFace(surface, TOLERANCE).Face()
-    placed = whole.Located(location).Oriented(face.wrapped.Orientation())
-    return _as_face(TopoDS.Face(placed)), _surface_periods(surface)
+    return face, _surface_periods(face)
 
 
 # ---------------------------------------------------------------------------
@@ -362,8 +353,8 @@ def _one_period(regions: list[Face], turn: Period) -> list[Face]:
     for region in regions:
         box = region.bounding_box()
         low = box.min.dot(axis)
-        if (box.max - box.min).dot(axis) >= length - _AT_START and _faces(
-            region.intersect(region.moved(Location(axis * length)))
+        if (box.max - box.min).dot(axis) >= length - _AT_START and _overlaps(
+            region, region.moved(Location(axis * length))
         ):
             # it meets itself a turn on: a strip, of which one period is kept
             assert window is not None
@@ -443,16 +434,16 @@ def _offset_cone(face: Face, amount: float, kind: Kind, tolerance: float) -> lis
         ValueError: the offset cannot be laid out about the apex
     """
     carrier, _ = _carrier(face)
-    developed = face.uv_face
+    surface = _Surface(face)
+    developed = developed_face(face)
     box = developed.bounding_box()
     middle = box.center()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    origin = Vector(BRepAdaptor_Surface(face.wrapped).Value(middle.X, middle.Y))
+    origin = Vector(*surface.point(middle.X, middle.Y))
     location = Location(
         Plane(
             origin=origin,
-            x_dir=face.derivative_at(middle.X, middle.Y, 1, 0, normalize=False),
-            z_dir=face.normal_at(origin),
+            x_dir=Vector(*surface.derivatives(middle.X, middle.Y)[0]),
+            z_dir=Vector(*surface.normal(middle.X, middle.Y)),
         )
     )
     cone = _cone_sector(face, location)
@@ -465,7 +456,7 @@ def _offset_cone(face: Face, amount: float, kind: Kind, tolerance: float) -> lis
             "a face that reaches the apex of its cone cannot be offset within it"
         )
     # the frame may give its origin a parameter whole turns from the face's
-    u_origin = face.param_at_point(origin, normalize=False)[0]
+    u_origin = surface.params(tuple(origin))[0]
     turns = round((middle.X - u_origin) / (2 * pi))
     if turns:
         developed = developed.moved(Location((-turns * 2 * pi, 0, 0)))
@@ -618,11 +609,9 @@ def _flattened(developed: Face, to_flat: PointMap, tolerance: float) -> Face:
             ]
         )
 
-    return _as_face(
-        _make_topods_face_from_wires(
-            flat_wire(developed.outer_wire()).wrapped,
-            [flat_wire(wire).wrapped for wire in developed.inner_wires()],
-        )
+    return _face_of(
+        flat_wire(developed.outer_wire()),
+        [flat_wire(wire) for wire in developed.inner_wires()],
     )
 
 
@@ -665,9 +654,14 @@ def _flat_edges(edge: Edge, to_flat: PointMap, tolerance: float) -> list[Edge]:
         return [Edge.make_three_point_arc(start, points[count // 2], end)]
     while True:
         spline = (
-            Edge.make_spline(list[VectorLike](points[:-1]), periodic=True)
+            _through(points[:-1])
             if closed
-            else Edge.make_spline(list[VectorLike](points))
+            else Edge(
+                _interpolated(
+                    [tuple(point) for point in points],
+                    _chord_fractions([tuple(point) for point in points]),
+                )
+            )
         )
         error = max(spline.distance_to(image((i + 0.5) / count)) for i in range(count))
         if error <= tolerance:
@@ -713,17 +707,17 @@ class _Chart(NamedTuple):
     work plane is near enough the length on the surface.
     """
 
-    surface: Geom_Surface
+    surface: _Surface
     stretch: Vector
     """Work-plane lengths per unit of u and of v"""
 
     def derivatives(self, u: float, v: float) -> tuple[Vector, ...]:
         """S_u, S_v, S_uu, S_vv and S_uv at (u, v)"""
-        from OCP.gp import gp_Pnt, gp_Vec
-        point = gp_Pnt()
-        vectors = [gp_Vec() for _ in range(5)]
-        self.surface.D2(u, v, point, *vectors)
-        return tuple(Vector(vector) for vector in vectors)
+        return tuple(Vector(*d) for d in self.surface.derivatives(u, v))
+
+    def point(self, u: float, v: float) -> Vector:
+        """The point of the surface at (u, v)"""
+        return Vector(*self.surface.point(u, v))
 
     def work(self, u: float, v: float) -> Vector:
         """The work-plane point of the parameters (u, v)"""
@@ -750,6 +744,21 @@ class _Chart(NamedTuple):
         except ValueError as error:
             raise ValueError("the offset reaches a pole of the surface") from error
         return self.work(*end)
+
+
+class _Pcurve:
+    """An edge's curve in its surface's parameters, on the uv plane"""
+
+    def __init__(self, curve: Any):
+        self.curve = curve
+        self.first, self.last = curve.interval
+
+    def d1(self, parameter: float) -> tuple[Vector, Vector]:
+        """The (u, v) at a parameter of the curve, and its derivative"""
+        return (
+            Vector(*self.curve.point_at(parameter)),
+            Vector(*self.curve.derivative_at(parameter)),
+        )
 
 
 class _Sample(NamedTuple):
@@ -789,18 +798,17 @@ def _offset_geodesic(
         raise ValueError(
             "only Kind.ARC corners can be made on a surface that does not unroll"
         )
-    edges, at_pole = _boundary(face)
+    outline = developed_outline(face)
+    edges = [edge for edge, _ in outline.boundary]
     if not edges:
         return [face]  # a whole sphere or torus has no boundary to move
-    if at_pole:
+    if outline.at_pole:
         raise ValueError(
             "a face that reaches a pole of its surface cannot be offset within it"
         )
     carrier, periods = _carrier(face)
-    from OCP.BRep import BRep_Tool
-    from OCP.TopLoc import TopLoc_Location
-    surface = BRep_Tool.Surface_s(carrier.wrapped, TopLoc_Location())
-    developed = face.uv_face
+    surface = _Surface(carrier)
+    developed = outline.face
     middle = developed.bounding_box().center()
     stretch = Vector(1, 1, 1)
     chart = _Chart(surface, stretch)
@@ -811,7 +819,8 @@ def _offset_geodesic(
     to_uv = Matrix([[1 / scales[0], 0, 0, 0], [0, 1 / scales[1], 0, 0], [0, 0, 1, 0]])
     flat = _upward(UVFrame(carrier, to_work).lift(developed))
 
-    tools = _margin(chart, flat, face, edges, amount, tolerance)
+    pcurves = [_Pcurve(curve) for _, curve in outline.boundary]
+    tools = _margin(chart, flat, pcurves, amount, tolerance)
     turns: list[Period] = [
         (axis, start * axis.dot(chart.stretch), period * axis.dot(chart.stretch))
         for axis, start, period in periods
@@ -832,7 +841,7 @@ def _offset_geodesic(
             ]
     # The kernel's booleans and the writing of their results fail in many
     # ways when there is a great deal to join, each with an error of its
-    # own; OCP gives those no common base class, and what matters to the
+    # own, and what matters to the
     # caller is the same in every case
     try:
         regions = _reshaped(flat, tools, amount, turns, round_it)
@@ -895,7 +904,7 @@ def _reshaped(
 
 
 def _prove(
-    boundary: list[TopoDS_Edge], faces: list[Face], amount: float, ended: bool
+    boundary: list[Edge], faces: list[Face], amount: float, ended: bool
 ) -> None:
     """Check that the faces written are the offset of a boundary
 
@@ -913,17 +922,10 @@ def _prove(
     """
     if not all(face.is_valid for face in faces):
         raise _not_built()
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
-    rim = TopoDS_Compound()
-    builder = BRep_Builder()
-    builder.MakeCompound(rim)
-    for edge in boundary:
-        builder.Add(rim, edge)
     points = []
     for face in faces:
         for edge in _boundary(face)[0]:
-            point = Edge(edge).position_at(0.5)
+            point = edge.position_at(0.5)
             touched = [
                 other
                 for other in faces
@@ -941,7 +943,7 @@ def _prove(
             # otherwise an edge two faces share, where one was cut in two
     distance = abs(amount)
     for point in points[:: max(1, len(points) // 48)]:
-        away = Shape.cast(rim).distance_to(point)
+        away = min(edge.distance_to(point) for edge in boundary)
         if away > 1.2 * distance + TOLERANCE or (not ended and away < distance / 2):
             raise _not_built()
 
@@ -999,13 +1001,7 @@ def _mended(flat: Face) -> Face:
     outlines = [_closed_up(wire) for wire in wires]
     if all(outline is wire for outline, wire in zip(outlines, wires)):
         return flat
-    return _upward(
-        _as_face(
-            _make_topods_face_from_wires(
-                outlines[0].wrapped, [wire.wrapped for wire in outlines[1:]]
-            )
-        )
-    )
+    return _upward(_face_of(outlines[0], outlines[1:]))
 
 
 def _closed_up(wire: Wire) -> Wire:
@@ -1020,46 +1016,35 @@ def _closed_up(wire: Wire) -> Wire:
     and their own middles; any other edge becomes a B-spline whose end poles
     are moved to the new ends.
     """
-    ordered = list(wire.order_edges())
+    ordered = list(wire.edges())  # put in order below, by where they are
     # too short to write, for the size of the outline as well as outright
     too_short = max(_TOO_SHORT, 1e-6 * wire.bounding_box().diagonal)
     edges = [edge for edge in ordered if edge.length > too_short]
     if len(edges) < 2:
         return wire
-    # each edge's curve as a B-spline, with what kind of curve it was
-    loose = []
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomConvert import GeomConvert
-    for edge in edges:
-        first, last = BRep_Tool.Range_s(edge.wrapped)
-        curve = BRep_Tool.Curve_s(edge.wrapped, first, last)
-        spline = GeomConvert.CurveToBSplineCurve_s(
-            Geom_TrimmedCurve(curve, first, last)
-        )
-        loose.append((edge.geom_type, spline))
+    # each edge's curve, with what kind of curve it was
+    loose = [(edge.geom_type, _curve_of(edge.wrapped)) for edge in edges]
     # run end to end by where the curves are: after a boolean neither the
     # order of a wire's edges nor which way each is marked as running can be
     # relied on to say
     chain = [loose.pop(0)]
     while loose:
-        here = Vector(chain[-1][1].EndPoint())
+        here = Vector(*chain[-1][1].end_point)
         nearest = min(
             range(len(loose)),
             key=lambda index: min(
-                (Vector(loose[index][1].StartPoint()) - here).length,
-                (Vector(loose[index][1].EndPoint()) - here).length,
+                (Vector(*loose[index][1].start_point) - here).length,
+                (Vector(*loose[index][1].end_point) - here).length,
             ),
         )
-        kind, spline = loose.pop(nearest)
-        if (Vector(spline.EndPoint()) - here).length < (
-            Vector(spline.StartPoint()) - here
+        kind, curve = loose.pop(nearest)
+        if (Vector(*curve.end_point) - here).length < (
+            Vector(*curve.start_point) - here
         ).length:
-            spline.Reverse()
-        chain.append((kind, spline))
+            curve = curve.reversed()
+        chain.append((kind, curve))
     ends = [
-        (Vector(here.EndPoint()), Vector(there.StartPoint()))
+        (Vector(*here.end_point), Vector(*there.start_point))
         for (_, here), (_, there) in zip(chain, chain[1:] + chain[:1])
     ]
     if len(edges) == len(ordered) and all(
@@ -1076,48 +1061,45 @@ def _closed_up(wire: Wire) -> Wire:
         for (end, start), before, after in zip(ends, kinds, kinds[1:] + kinds[:1])
     ]
     closed_up = []
-    for index, (kind, spline) in enumerate(chain):
+    for index, (kind, curve) in enumerate(chain):
         start, end = joints[index - 1], joints[index]
         if kind == GeomType.LINE:
             closed_up.append(Edge.make_line(start, end))
         elif kind == GeomType.CIRCLE:
-            middle = Vector(
-                spline.Value((spline.FirstParameter() + spline.LastParameter()) / 2)
-            )
+            low, high = curve.interval
+            middle = Vector(*curve.point_at((low + high) / 2))
             closed_up.append(Edge.make_three_point_arc(start, middle, end))
         else:
-            spline.SetPole(1, start.to_pnt())
-            spline.SetPole(spline.NbPoles(), end.to_pnt())
-            closed_up.append(Edge(BRepBuilderAPI_MakeEdge(spline).Edge()))
+            closed_up.append(Edge(_with_ends(curve, start, end)))
     return Wire(closed_up)
 
 
-def _boundary(face: Face) -> tuple[list[TopoDS_Edge], bool]:
+def _with_ends(curve: Any, start: Vector, end: Vector) -> Any:
+    """A curve as a B-spline with its end poles moved to new ends"""
+    record = json.loads(curve.to_nurbs().to_record_json())
+    found = record["curve"]
+    if "homogeneous" in found:
+        poles = found["homogeneous"]
+        for at, point in ((0, start), (-1, end)):
+            weight = poles[at][3]
+            poles[at] = [point.X * weight, point.Y * weight, point.Z * weight, weight]
+    else:
+        found["points"][0] = list(start)
+        found["points"][-1] = list(end)
+    return sc.Curve.from_record_json(json.dumps(record))
+
+
+def _boundary(face: Face) -> tuple[list[Edge], bool]:
     """The edges that bound a face's material, and whether the face reaches
     a pole of its surface
 
-    A seam edge is where the face meets itself and a degenerate edge is a
-    pole, a point; neither is boundary. A seam edge is in its face twice,
-    once each way. That is the test, and not whether an edge carries a
-    seam's two pcurves: the rim of half a torus that lies along the seam
-    line carries them too, and is boundary.
+    A seam edge is where the face meets itself and a pole is a point;
+    neither is boundary. A seam edge is in its face's loops twice, once each
+    way. That is the test, and not whether an edge lies along the seam line:
+    the rim of half a torus that lies along it is boundary.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS, TopoDS_Edge
-    found: list[TopoDS_Edge] = []
-    at_pole = False
-    explorer = TopExp_Explorer(face.wrapped, TopAbs_ShapeEnum.TopAbs_EDGE)
-    while explorer.More():
-        edge = TopoDS.Edge(explorer.Current())
-        explorer.Next()
-        if BRep_Tool.Degenerated_s(edge):
-            at_pole = True
-        else:
-            found.append(edge)
-    edges = [edge for edge in found if sum(other.IsSame(edge) for other in found) == 1]
-    return edges, at_pole
+    outline = developed_outline(face)
+    return [edge for edge, _ in outline.boundary], outline.at_pole
 
 
 def _within_the_surface(
@@ -1131,8 +1113,11 @@ def _within_the_surface(
     Raises:
         ValueError: a region reaches a pole
     """
-    bounds = chart.surface.Bounds()
-    periodic = (chart.surface.IsUPeriodic(), chart.surface.IsVPeriodic())
+    bounds = chart.surface.bounds()
+    periodic = tuple(
+        any(axis.dot(direction) > 0.5 for axis, _, _ in chart.surface.periods)
+        for direction in (Vector(1, 0, 0), Vector(0, 1, 0))
+    )
     for index, axis in enumerate((Vector(1, 0, 0), Vector(0, 1, 0))):
         if periodic[index] or not regions:
             continue
@@ -1176,8 +1161,7 @@ def _within_the_surface(
 def _margin(
     chart: _Chart,
     flat: Face,
-    face: Face,
-    edges: list[TopoDS_Edge],
+    pcurves: list[_Pcurve],
     amount: float,
     tolerance: float,
 ) -> list[Face]:
@@ -1189,20 +1173,15 @@ def _margin(
     # each end of each edge: where it is, the way the edge leaves it, and
     # its parameters
     ends: list[tuple[Vector, Vector, tuple[float, float]]] = []
-    from OCP.BRepAdaptor import BRepAdaptor_Curve2d
-    from OCP.gp import gp_Pnt2d, gp_Vec2d
-    for edge in edges:
-        curve = BRepAdaptor_Curve2d(edge, face.wrapped)
-        first, last = curve.FirstParameter(), curve.LastParameter()
+    for curve in pcurves:
         side = _outwards(chart, flat, curve, distance) * (1.0 if amount > 0 else -1.0)
         tools += _beside_edge(chart, curve, side, distance, tolerance)
-        for parameter, leaving in ((first, 1.0), (last, -1.0)):
-            point, tangent = gp_Pnt2d(), gp_Vec2d()
-            curve.D1(parameter, point, tangent)
-            s_u, s_v, *_ = chart.derivatives(point.X(), point.Y())
-            along = (s_u * tangent.X() + s_v * tangent.Y()).normalized() * leaving
-            place = Vector(chart.surface.Value(point.X(), point.Y()))
-            ends.append((place, along, (point.X(), point.Y())))
+        for parameter, leaving in ((curve.first, 1.0), (curve.last, -1.0)):
+            point, tangent = curve.d1(parameter)
+            s_u, s_v, *_ = chart.derivatives(point.X, point.Y)
+            along = (s_u * tangent.X + s_v * tangent.Y).normalized() * leaving
+            place = chart.point(point.X, point.Y)
+            ends.append((place, along, (point.X, point.Y)))
     while ends:
         place, along, parameters = ends.pop()
         here = [end for end in ends if (end[0] - place).length <= _AT_START]
@@ -1215,21 +1194,18 @@ def _margin(
 
 
 def _outwards(
-    chart: _Chart, flat: Face, curve: BRepAdaptor_Curve2d, distance: float
+    chart: _Chart, flat: Face, curve: _Pcurve, distance: float
 ) -> float:
     """Which way round the face lies from one of its edges: 1.0 when the
     edge's direction crossed with the surface's normal points out of the
     face, -1.0 when it points into it"""
-    parameter = (curve.FirstParameter() + curve.LastParameter()) / 2
-    from OCP.gp import gp_Pnt2d, gp_Vec2d
-    point, tangent = gp_Pnt2d(), gp_Vec2d()
-    curve.D1(parameter, point, tangent)
-    s_u, s_v, *_ = chart.derivatives(point.X(), point.Y())
-    along = (s_u * tangent.X() + s_v * tangent.Y()).normalized()
+    point, tangent = curve.d1((curve.first + curve.last) / 2)
+    s_u, s_v, *_ = chart.derivatives(point.X, point.Y)
+    along = (s_u * tangent.X + s_v * tangent.Y).normalized()
     across = along.cross(s_u.cross(s_v).normalized())
     step = _components(s_u, s_v, across)
     way = Vector(step[0] * chart.stretch.X, step[1] * chart.stretch.Y, 0).normalized()
-    on_edge = chart.work(point.X(), point.Y())
+    on_edge = chart.work(point.X, point.Y)
     reach = distance / 10
     for _ in range(8):
         beyond = flat.is_inside(on_edge + way * reach)
@@ -1242,7 +1218,7 @@ def _outwards(
 
 def _beside_edge(
     chart: _Chart,
-    curve: BRepAdaptor_Curve2d,
+    curve: _Pcurve,
     side: float,
     distance: float,
     tolerance: float,
@@ -1265,24 +1241,22 @@ def _beside_edge(
     Raises:
         ValueError: the offset cannot be followed to within the tolerance
     """
-    first, last = curve.FirstParameter(), curve.LastParameter()
+    first, last = curve.first, curve.last
     known: dict[float, _Sample] = {}
 
-    from OCP.gp import gp_Pnt2d, gp_Vec2d
     def sample(parameter: float) -> _Sample:
         if parameter not in known:
-            point, tangent = gp_Pnt2d(), gp_Vec2d()
-            curve.D1(parameter, point, tangent)
-            u, v = point.X(), point.Y()
+            point, tangent = curve.d1(parameter)
+            u, v = point.X, point.Y
             s_u, s_v, *_ = chart.derivatives(u, v)
-            along = (s_u * tangent.X() + s_v * tangent.Y()).normalized()
+            along = (s_u * tangent.X + s_v * tangent.Y).normalized()
             heading = along.cross(s_u.cross(s_v).normalized()) * side
             known[parameter] = _Sample(
                 parameter,
                 chart.work(u, v),
                 chart.walk(u, v, heading, distance, tolerance),
                 Vector(
-                    tangent.X() * chart.stretch.X, tangent.Y() * chart.stretch.Y, 0
+                    tangent.X * chart.stretch.X, tangent.Y * chart.stretch.Y, 0
                 ).normalized(),
             )
         return known[parameter]
@@ -1443,15 +1417,20 @@ def _offset_curve(samples: list[_Sample]) -> Edge:
     """
     if len(samples) == 2:
         return Edge.make_line(samples[0].offset, samples[1].offset)
-    return Edge.make_spline(
-        list[VectorLike](s.offset for s in samples),
-        parameters=[s.parameter for s in samples],
+    return Edge(
+        _interpolated(
+            [tuple(s.offset) for s in samples], [s.parameter for s in samples]
+        )
     )
 
 
 def _through(points: list[Vector]) -> Edge:
-    """A closed flat spline through points"""
-    return Edge.make_spline(list[VectorLike](points), periodic=True)
+    """A closed flat spline through points, starting and ending at the first
+
+    It is clamped there, smooth everywhere else.
+    """
+    loop = [tuple(point) for point in (*points, points[0])]
+    return Edge(_interpolated(loop, _chord_fractions(loop)))
 
 
 def _polygon(points: list[Vector]) -> Face:
@@ -1651,48 +1630,41 @@ def _kernel_offset(wire: Wire, distance: float, kind: Kind) -> list[Wire] | None
 
 
 def _kernel_try(wire: Wire, distance: float, kind: Kind) -> list[Wire] | None:
-    """One call of the kernel's planar offset on a closed wire: the wires it
-    returns, with any offset curves among them made B-splines, or none when
-    it fails"""
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-    from OCP.GeomAbs import GeomAbs_JoinType
-    from OCP.Standard import Standard_ConstructionError, Standard_Failure
-    from OCP.StdFail import StdFail_NotDone
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    builder = BRepOffsetAPI_MakeOffset()
-    builder.Init(getattr(GeomAbs_JoinType, _JOINS[kind]))
-    builder.AddWire(wire.wrapped)
+    """One call of the kernel's planar offset on a closed wire: the wires
+    round what it returns, or none when it fails"""
+    loop = _sheets.binding_wire(wire.wrapped)
+    # the kernel takes a lone loop anticlockwise, its enclosure on its left
+    if not _sheets.turns_left(loop, (0, 0, 1)):
+        loop = loop.reversed()
     try:
-        builder.Perform(distance)
-        done = builder.IsDone() and not builder.Shape().IsNull()
-    except (
-        RuntimeError,
-        Standard_Failure,
-        Standard_ConstructionError,
-        StdFail_NotDone,
-    ):
-        done = False
-    if not done:
+        body = sc.offset_profile(
+            [loop], abs(distance), "right" if distance > 0 else "left", kind == Kind.ARC
+        )
+    except kernel.KernelError:
         return None
     offset_wires = []
-    explorer = TopExp_Explorer(builder.Shape(), TopAbs_ShapeEnum.TopAbs_WIRE)
-    while explorer.More():
-        offset_wire = Wire(TopoDS.Wire(explorer.Current()))
-        explorer.Next()
-        # the kernel can report success and hand back a wire in pieces
-        try:
-            offset_wire = _offset_curves_to_bsplines(offset_wire)
-        except ValueError:
-            return None
-        offset_wires.append(offset_wire)
-    return offset_wires
+    for part in _sheets.sheet_faces(body):
+        flat = _face_of(part)
+        # the ends of offset curves can be left a little apart, inside the
+        # kernel's tolerance but not a wire's
+        offset_wires += [
+            _closed_up(found) for found in (flat.outer_wire(), *flat.inner_wires())
+        ]
+    return offset_wires or None
 
 
 def _region(wire: Wire) -> Face:
     """The flat face a closed wire on Plane.XY encloses, facing up"""
-    return _upward(_as_face(_make_topods_face_from_wires(wire.wrapped)))
+    return _upward(_face_of(wire))
+
+
+def _face_of(outer: Any, inners: list[Wire] | None = None) -> Face:
+    """A planar face from its outline and holes, or from a kernel value"""
+    from .two_d import Face as FaceClass  # pylint: disable=import-outside-toplevel
+
+    if inners is None and not isinstance(outer, Wire):
+        return FaceClass(outer)
+    return FaceClass(outer, inners or [])
 
 
 def _upward(flat: Face) -> Face:
@@ -1705,6 +1677,27 @@ def _faces(result: Shape | ShapeList) -> list[Face]:
     """The faces of whatever a boolean returned"""
     shapes = result if isinstance(result, list) else [result]
     return [face for shape in shapes for face in shape.faces()]
+
+
+def _overlaps(flat: Face, other: Face, samples: int = 64) -> bool:
+    """Whether two flat faces, one a copy of the other moved along the
+    plane, overlap: whether some point of the copy's outline lies inside
+    the face clear of its outline
+
+    A copy cannot lie inside its original without being it, so the copy's
+    outline enters the face wherever the two overlap. Found from points of
+    the outline rather than by a boolean, which the kernel refuses for faces
+    meeting only along their edges.
+    """
+    edges = flat.edges()
+    for edge in other.edges():
+        for i in range(samples + 1):
+            point = edge.position_at(i / samples)
+            if flat.is_inside(point) and min(
+                e.distance_to(point) for e in edges
+            ) > _AT_START:
+                return True
+    return False
 
 
 def _joined(flats: list[Face]) -> list[Face]:

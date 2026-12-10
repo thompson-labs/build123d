@@ -1630,7 +1630,16 @@ class Face(Mixin2D[Any]):
         Returns:
             Face: a potentially non-planar face defined by points
         """
-        raise gap("surface-from-points", "a surface fitted to a grid of points")
+        # The surface is interpolated through the points, which meets any
+        # tolerance; variational smoothing is not available.
+        del tol
+        if smoothing is not None:
+            raise gap("surface-from-points", "a surface smoothed through points")
+        # pylint: disable-next=import-outside-toplevel
+        from ._surface_fit import interpolated_surface
+
+        points = [[tuple(Vector(p)) for p in row] for row in points]
+        return cls(interpolated_surface(points, min_deg, max_deg))
 
     @overload
     @classmethod
@@ -2487,10 +2496,13 @@ class Face(Mixin2D[Any]):
         """
         if self.is_empty:
             raise ValueError("Can't offset an empty face")
-        if self.is_planar is None:
-            raise gap("offset-2d", "offsetting a curved face within its surface")
         if amount == 0:
             return ShapeList([self])
+        if self.is_planar is None:
+            # pylint: disable-next=import-outside-toplevel
+            from .uv_offset import offset_face_2d
+
+            return offset_face_2d(self, amount, kind, tolerance)
         return ShapeList(
             Face(face)
             for face in _sheets.offset_planar_face(self.wrapped, amount, kind.name)
@@ -2598,7 +2610,26 @@ class Face(Mixin2D[Any]):
         """
         if isinstance(target_object, Vertex):
             raise TypeError("projection to a vertex is not supported")
-        raise gap("projection", "projecting a face onto a shape")
+        # pylint: disable-next=import-outside-toplevel
+        from .silhouette import _project_profile_by_extrusion, visible_regions
+
+        if hit == Hit.VISIBLE:
+            return ShapeList(visible_regions(self, target_object, direction))
+        regions = _project_profile_by_extrusion(self, target_object, direction)
+        if callable(hit):
+            faces = ShapeList(face for region in regions for face in region.faces())
+            return ShapeList(hit(faces.sort_by(Axis(self.center(), direction))))
+        if hit == Hit.NEAREST:
+            regions = regions[:1]
+        elif hit == Hit.FARTHEST:
+            regions = regions[-1:]
+        projected: ShapeList[Face | Shell] = ShapeList()
+        for region in regions:
+            if len(region.faces()) == 1:
+                projected.append(region.faces()[0])
+            else:
+                projected.append(region)
+        return projected
 
     def without_holes(self) -> Face:
         """without_holes
@@ -2652,7 +2683,13 @@ class Face(Mixin2D[Any]):
             raise ValueError("one of direction or eye must be given")
         if direction is not None and Vector(direction).length == 0:
             raise ValueError("the viewing direction can't be zero")
-        raise gap("silhouette", "the silhouette edges of a face")
+        from .silhouette import (  # pylint: disable=import-outside-toplevel
+            Viewer,
+            silhouette_edges,
+        )
+
+        viewer = Viewer.along(direction) if direction is not None else Viewer.at(eye)
+        return silhouette_edges(self, viewer)
 
     def uv_frame(self, location: Location, tolerance: float = 1e-4) -> UVFrame:
         """uv_frame
@@ -2678,8 +2715,10 @@ class Face(Mixin2D[Any]):
         Returns:
             UVFrame: the frame
         """
-        del location, tolerance
-        raise gap("uv-write", "writing shapes into a face's parameter space")
+        # pylint: disable-next=import-outside-toplevel
+        from .uv_write import UVFrame as Frame
+
+        return Frame.at(self, location, tolerance)
 
     @overload
     def wrap(
