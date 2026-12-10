@@ -47,9 +47,27 @@ JOIN_TOLERANCE = 1e-6
 # ---- edges ----
 
 
+# Lengths of edge views and curves already measured. Both are immutable, and
+# the key keeps each alive, so it names one curve for as long as it is here.
+# Positions along an edge ask for its length several times.
+_LENGTHS: dict[Any, float] = {}
+_MOST_LENGTHS = 8192
+
+
 def edge_length(edge: Any) -> float:
     """Length of an edge view or curve"""
-    return float(edge.length())
+    try:
+        return _LENGTHS[edge]
+    except (KeyError, TypeError):
+        pass
+    found = float(edge.length())
+    try:
+        if len(_LENGTHS) >= _MOST_LENGTHS:
+            _LENGTHS.clear()
+        _LENGTHS[edge] = found
+    except TypeError:  # not hashable
+        pass
+    return found
 
 
 def edge_parameter(edge: Any, fraction: float) -> float:

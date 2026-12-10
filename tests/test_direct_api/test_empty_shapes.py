@@ -31,8 +31,6 @@ import pickle
 import tempfile
 import unittest
 
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
-from OCP.TopoDS import TopoDS_Compound
 
 from build123d.build_enums import Keep, Mode
 from build123d.build_line import BuildLine
@@ -96,6 +94,7 @@ class TestEmptyShapeDefinition(unittest.TestCase):
         reason="checks that an empty shape holds an empty TopoDS_Compound"
     )
     def test_what_a_zero_is(self):
+        from OCP.TopoDS import TopoDS_Compound
         for cls in CLASSES:
             with self.subTest(cls=cls.__name__):
                 zero = cls()
@@ -328,6 +327,7 @@ class TestEmptyShapeAlgebra(unittest.TestCase):
         # intersect() never reaches the kernel with an empty operand, but the
         # generic boolean does the same on its own
         face = Face.make_rect(1, 1)
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
         self.assertEqual(
             face._bool_op_list((face,), (Face(),), BRepAlgoAPI_Common()), []
         )

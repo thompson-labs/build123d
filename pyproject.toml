@@ -22,7 +22,7 @@ keywords = [
     "brep",
     "cad",
     "cadquery",
-    "opencascade",
+    "solidcore",
     "python",
 ]
 license = {text = "Apache-2.0"}
@@ -33,7 +33,8 @@ classifiers = [
 ]
 
 dependencies = [
-    "cadquery-ocp-novtk >= 8.0, < 8.1",
+    # the solidcore kernel binding, built from solidcore_py/ in this repository
+    "solidcore_py >= 0.1, < 0.2",
     "typing_extensions >= 4.16.0, < 5",
     "numpy >= 2, < 3",
     "svgpathtools >= 1.5.1, < 2",
@@ -42,7 +43,6 @@ dependencies = [
     "fonttools >= 4.39.0, < 5",
     "ipython >= 8.0.0, < 10",
     "svgelements >= 1.9, < 2",
-    "ocp_gordon >= 0.3.1, < 0.4",
     "trianglesolver",
     "scipy",
     "webcolors ~= 24.8.0",

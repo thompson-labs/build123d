@@ -12,6 +12,20 @@ desc:
     from these names and the "near" names reported by Color.__str__ are the
     same as in earlier releases.
 
+provenance:
+    The list of names, their order and the values follow the colour table of
+    Open CASCADE Technology (Quantity_ColorTable.pxx, used by
+    Quantity_NameOfColor; LGPL-2.1 with the Open CASCADE Exception 1.0), so
+    that colours keep the names and values they had when build123d ran on it.
+    The entries are facts about colours rather than code. 505 of the 509
+    names are colour names of the X Window System's rgb.txt (the source of
+    the CSS colour keywords too), with its values divided by 255, except
+    GRAY, which is 192/255 (rgb.txt has 190, CSS calls 192 silver). BEET
+    (142, 56, 142), TEAL (56, 142, 142; not the CSS teal), MATRABLUE (0, 0,
+    0.75) and MATRAGRAY (153, 153, 153) are not in rgb.txt. The linear
+    values are the sRGB values through the sRGB transfer function (IEC
+    61966-2-1), rounded to six decimals. See NOTICE.
+
 license:
 
     Licensed under the Apache License, Version 2.0 (the "License");

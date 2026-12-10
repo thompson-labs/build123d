@@ -34,12 +34,6 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt
-from OCP.Geom import Geom_RectangularTrimmedSurface
-from OCP.Geom import Geom_CylindricalSurface, Geom_OffsetSurface, Geom_ToroidalSurface
-from OCP.StdFail import StdFail_NotDone
 
 from build123d.build_common import GridLocations, Locations, PolarLocations
 from build123d.build_enums import (
@@ -725,6 +719,9 @@ class TestFace(unittest.TestCase):
 
         # a face across both seams of a torus: periodic parameters land in
         # the face's own range, in u and in v
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.Geom import Geom_ToroidalSurface
+        from OCP.gp import gp_Ax3
         across = Face(
             BRepBuilderAPI_MakeFace(
                 Geom_ToroidalSurface(gp_Ax3(), 10, 2),
@@ -1614,6 +1611,13 @@ class TestFace(unittest.TestCase):
         self.assertAlmostEqual(t.axis_of_rotation.position, (0, 0, 0), 5)
 
         # Geom_RectangularTrimmedSurface
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.Geom import (
+            Geom_CylindricalSurface,
+            Geom_OffsetSurface,
+            Geom_RectangularTrimmedSurface,
+        )
+        from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt
         cyl_surf = Geom_CylindricalSurface(
             gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 2.0
         )
@@ -1645,6 +1649,8 @@ class TestFace(unittest.TestCase):
         self.assertAlmostEqual(abs(direction.dot(Vector(0, 1, 3).normalized())), 1, 5)
 
         # Geom_RectangularTrimmedSurface and Geom_OffsetSurface are unwrapped
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.Geom import Geom_OffsetSurface, Geom_RectangularTrimmedSurface
         trim_surf = Geom_RectangularTrimmedSurface(
             swept.geom_adaptor(), 0.2, 0.8, 0.5, 2.5
         )
@@ -2045,6 +2051,9 @@ class TestFaceProperties(unittest.TestCase):
     def test_semi_angle_of_a_trimmed_cone(self):
         """A cone that arrived as a trimmed surface is still a cone"""
         lateral = Cone(5, 0, 5).faces().filter_by(GeomType.CONE)[0]
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.Geom import Geom_RectangularTrimmedSurface
         trimmed = Geom_RectangularTrimmedSurface(
             BRep_Tool.Surface_s(lateral.wrapped), 0.0, 1.0, 0.0, 2.0
         )
@@ -2115,6 +2124,7 @@ class TestSurfaceHoles(unittest.TestCase):
     @staticmethod
     def _failing_make_face():
         make_face_object = MagicMock()
+        from OCP.StdFail import StdFail_NotDone
         make_face_object.Face.side_effect = StdFail_NotDone("not done")
         return make_face_object
 

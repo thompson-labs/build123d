@@ -66,6 +66,7 @@ from typing import overload
 import numpy as np
 from typing_extensions import Self, deprecated
 
+from build123d import strict
 from build123d.build_enums import (
     CenterOf,
     ContinuityLevel,
@@ -1375,6 +1376,7 @@ class Face(Mixin2D[Any]):
     # ---- Class Methods ----
 
     @classmethod
+    @strict.checked("extrude")
     def extrude(cls, obj: Edge, direction: VectorLike) -> Face:
         """extrude
 
@@ -1755,6 +1757,7 @@ class Face(Mixin2D[Any]):
         return result
 
     @classmethod
+    @strict.checked("revolve")
     def revolve(
         cls,
         profile: Edge,
@@ -1800,6 +1803,7 @@ class Face(Mixin2D[Any]):
         return sewn_faces
 
     @classmethod
+    @strict.checked("sweep")
     def sweep(
         cls,
         profile: Curve | Edge | Wire,
@@ -1833,6 +1837,7 @@ class Face(Mixin2D[Any]):
 
     # ---- Instance Methods ----
 
+    @strict.boolean
     def _bool_op(
         self,
         args: Iterable[Shape],
@@ -1882,6 +1887,7 @@ class Face(Mixin2D[Any]):
             return self.bounding_box().center()
         return self.position_at(0.5, 0.5)
 
+    @strict.checked("chamfer_2d")
     def chamfer_2d(
         self,
         distance: float,
@@ -1999,6 +2005,7 @@ class Face(Mixin2D[Any]):
         view = kernel.face_view(self.wrapped)
         return Vector(*_sheets.surface_derivative(view, u, v, u_order, v_order)) * scale
 
+    @strict.checked("fillet_2d")
     def fillet_2d(self, radius: float, vertices: Iterable[Vertex]) -> Face:
         """Apply 2D fillet to a face
 
@@ -2314,6 +2321,7 @@ class Face(Mixin2D[Any]):
         )
         return Location(Plane(origin=origin, x_dir=x_dir, z_dir=z_dir))
 
+    @strict.checked("make_holes")
     def make_holes(self, interior_wires: list[Wire]) -> Face:
         """Make Holes in Face
 
@@ -2428,6 +2436,7 @@ class Face(Mixin2D[Any]):
             )
         return Vector(*normal).normalized()
 
+    @strict.checked("offset_2d")
     def offset_2d(
         self, amount: float, kind: Kind = Kind.ARC, tolerance: float = 1e-4
     ) -> ShapeList[Face]:
@@ -2952,6 +2961,7 @@ class Shell(Mixin2D[Any]):
 
     # ---- Instance Methods ----
 
+    @strict.boolean
     def _bool_op(
         self,
         args: Iterable[Shape],
@@ -3226,6 +3236,7 @@ class Shell(Mixin2D[Any]):
     # ---- Class Methods ----
 
     @classmethod
+    @strict.checked("extrude")
     def extrude(cls, obj: Wire, direction: VectorLike) -> Shell:
         """extrude
 
@@ -3244,6 +3255,7 @@ class Shell(Mixin2D[Any]):
         return Shell(_sheets.extruded(obj.wrapped, Vector(direction)))
 
     @classmethod
+    @strict.checked("loft")
     def loft(cls, objs: Iterable[Vertex | Wire], ruled: bool = False) -> Shell:
         """loft
 
@@ -3279,6 +3291,7 @@ class Shell(Mixin2D[Any]):
         return cls.loft(objs, ruled)
 
     @classmethod
+    @strict.checked("revolve")
     def revolve(
         cls,
         profile: Curve | Wire,
@@ -3301,6 +3314,7 @@ class Shell(Mixin2D[Any]):
         return cls(_sheets.revolved(profile.wrapped, angle * DEG2RAD, axis))
 
     @classmethod
+    @strict.checked("sweep")
     def sweep(
         cls,
         profile: Curve | Edge | Wire,
@@ -3340,6 +3354,7 @@ class Shell(Mixin2D[Any]):
         """
         return tcast(Shell, super().__add__(other))
 
+    @strict.checked("clean")
     def clean(self) -> Self:
         """clean - remove internal edges, keeping a Shell when one face is left"""
         super().clean()

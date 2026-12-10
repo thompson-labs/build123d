@@ -30,8 +30,6 @@ import pytest
 import math
 import unittest
 
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-from OCP.gp import gp, gp_Ax2, gp_Circ, gp_Elips, gp_Pnt
 from build123d.build_enums import CenterOf
 from build123d.geometry import Plane, Vector
 from build123d.topology import Edge, Face, Wire
@@ -39,10 +37,14 @@ from build123d.topology import Edge, Face, Wire
 
 class TestCadObjects(unittest.TestCase):
     def _make_circle(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.gp import gp, gp_Ax2, gp_Circ, gp_Pnt
         circle = gp_Circ(gp_Ax2(gp_Pnt(1, 2, 3), gp.DZ_s()), 2.0)
         return Edge.cast(BRepBuilderAPI_MakeEdge(circle).Edge())
 
     def _make_ellipse(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.gp import gp, gp_Ax2, gp_Elips, gp_Pnt
         ellipse = gp_Elips(gp_Ax2(gp_Pnt(1, 2, 3), gp.DZ_s()), 4.0, 2.0)
         return Edge.cast(BRepBuilderAPI_MakeEdge(ellipse).Edge())
 
@@ -192,6 +194,8 @@ class TestCadObjects(unittest.TestCase):
 
     @pytest.mark.occt_only(reason="casts an edge made by OCP")
     def test_vertices(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.gp import gp_Pnt
         e = Edge.cast(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(1, 1, 0)).Edge())
         self.assertEqual(2, len(e.vertices()))
 

@@ -61,6 +61,7 @@ from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial, resolve as resolve_material
 
+from build123d import strict
 from build123d.build_enums import Align, Mode, Select
 
 # Compatibility import, so that existing code can import constants from build_common
@@ -565,6 +566,7 @@ class Builder(ABC, Generic[ShapeT]):
         del source, placements
         self._add_to_context(build_product, mode=mode)
 
+    @strict.builder_step
     def _add_to_context(
         self,
         *objects: Edge | Wire | Face | Solid | Compound,

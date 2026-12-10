@@ -32,10 +32,6 @@ import copy
 import unittest
 from collections import Counter
 
-from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-from OCP.collections import List_TopoDS_Shape
-from OCP.gp import gp_Ax2, gp_Pnt, gp_Trsf, gp_Vec
 
 from build123d.build_enums import Align, GeomType, Select
 from build123d.build_common import Locations
@@ -126,6 +122,8 @@ class TestShapeHistory(unittest.TestCase):
     def test_algorithm_history_from_a_prism(self):
         """An extrusion generates faces from edges and edges from vertices."""
         square = Face.make_rect(4, 4)
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+        from OCP.gp import gp_Vec
         prism = BRepPrimAPI_MakePrism(square.wrapped, gp_Vec(0, 0, 5))
         prism.Build()
         history = ShapeHistory.from_algorithm(prism, [square.wrapped], prism.Shape())
@@ -140,6 +138,7 @@ class TestShapeHistory(unittest.TestCase):
         """Sewing rebuilds both faces and merges the shared edge."""
         left = Face.make_rect(4, 4)
         right = Face.make_rect(4, 4, Plane(origin=(4, 0, 0)))
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
         sewing = BRepBuilderAPI_Sewing(1e-6)
         sewing.Add(left.wrapped)
         sewing.Add(right.wrapped)
@@ -230,6 +229,7 @@ class TestShapeHistory(unittest.TestCase):
         return ("Vertex", center)
 
     def _assert_placed_selection_matches(self, original, placed, inverse):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
         for name in ("faces", "edges", "vertices", "solids"):
             for selection in (Select.LAST, Select.NEW):
                 expected = Counter(
@@ -320,6 +320,7 @@ class TestShapeHistory(unittest.TestCase):
             ),
         )
 
+        from OCP.gp import gp_Ax2, gp_Pnt, gp_Trsf
         mirror_transform = gp_Trsf()
         mirror_transform.SetMirror(
             gp_Ax2(Plane.YZ.origin.to_pnt(), Plane.YZ.z_dir.to_dir())
@@ -429,6 +430,7 @@ class TestShapeHistory(unittest.TestCase):
 
         subs = tracked_subshapes([self.box.wrapped, None])
         self.assertEqual(len(subs), 8 + 12 + 6 + 1)
+        from OCP.collections import List_TopoDS_Shape
         kernel_list = List_TopoDS_Shape()
         for face in self.box.faces():
             kernel_list.Append(face.wrapped)

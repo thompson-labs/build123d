@@ -1,6 +1,7 @@
 name: port
 
-# Builds the solidcore binding, runs the test suite on it with the triage
+# Builds the solidcore binding, installs build123d with it and without
+# OpenCASCADE, runs the binding's tests and the test suite with the triage
 # report, scores the example and doc scripts against stock build123d, and
 # regenerates port/STATUS.md. See port/README.md.
 
@@ -36,24 +37,36 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           activate-environment: true
 
-      - name: Build and install the solidcore binding
+      - name: Set up Rust
         shell: bash
         run: |
-          if [ ! -f solidcore_py/pyproject.toml ]; then
-            echo "solidcore_py/ does not exist yet; nothing to build"
-            exit 0
-          fi
           rustup toolchain install stable --profile minimal
+          rustup default stable
           cargo --version
-          # maturin is the build backend named in solidcore_py/pyproject.toml
-          uv pip install ./solidcore_py
-          python -c "import solidcore_py; print('binding', solidcore_py.__file__)"
 
-      - name: Install the fork
+      - name: Build the binding
         shell: bash
         run: |
-          uv pip install -e ".[development]"
-          python -c "import build123d, sys; print(build123d.__version__, [m for m in ('OCP', 'solidcore_py') if m in sys.modules])"
+          uv pip install "maturin>=1.16,<2"
+          maturin build --release -m solidcore_py/Cargo.toml --out dist
+          ls -l dist
+
+      - name: Install without OpenCASCADE
+        shell: bash
+        run: |
+          uv pip install dist/solidcore_py-*.whl
+          uv pip install -e ".[development]" pytest-subtests
+          python - <<'PY'
+          import importlib.util, sys
+          import build123d
+          print(build123d.__version__)
+          assert importlib.util.find_spec("OCP") is None, "OCP must not be installed"
+          assert "solidcore_py" in sys.modules
+          PY
+
+      - name: Test the binding
+        shell: bash
+        run: python -m pytest -q -p no:cacheprovider solidcore_py/tests
 
       - name: Test
         id: tests
@@ -62,7 +75,7 @@ jobs:
         run: |
           mkdir -p "$RESULTS"
           BUILD123D_PORT_REPORT="$RESULTS/fork-tests.json" \
-            python -m pytest -n auto --benchmark-disable -q -p no:cacheprovider
+            python -m pytest -n auto --benchmark-disable -q -p no:cacheprovider tests
 
       - name: Stock build123d (answer key)
         shell: bash
@@ -95,7 +108,9 @@ jobs:
         if: always()
         with:
           name: port-results
-          path: ${{ env.RESULTS }}
+          path: |
+            ${{ env.RESULTS }}
+            dist/*.whl
 
       - name: Fail on untriaged test failures
         if: steps.tests.outcome == 'failure'

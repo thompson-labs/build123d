@@ -30,11 +30,6 @@ import unittest
 from unittest.mock import Mock, patch, PropertyMock
 
 import pytest
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-from OCP.ChFiDS import ChFiDS_ErrorStatus
-from OCP.Standard import Standard_Failure
-from OCP.StdFail import StdFail_NotDone
-from OCP.TopoDS import TopoDS
 
 from build123d.build_enums import CenterOf, GeomType, Kind
 from build123d.build_part import BuildPart
@@ -47,7 +42,10 @@ from build123d.topology import Compound, Edge, Face, Part, Shape, Solid
 
 # A failed fillet is StdFail_NotDone on Linux and Windows and Standard_Failure
 # on macOS; the two are unrelated classes in OCP, and Mixin3D.fillet catches both
-KERNEL_FAILURES = (StdFail_NotDone, Standard_Failure)
+def kernel_failures() -> tuple[type, ...]:
+    from OCP.Standard import Standard_Failure
+    from OCP.StdFail import StdFail_NotDone
+    return (StdFail_NotDone, Standard_Failure)
 
 
 class TestFilletFailures(unittest.TestCase):
@@ -75,7 +73,7 @@ class TestFilletFailures(unittest.TestCase):
                 with self.assertRaises(ValueError) as caught:
                     shape.fillet(3, shape.edges())
                 self.assertEqual(str(caught.exception), self.plate_message)
-                self.assertIsInstance(caught.exception.__cause__, KERNEL_FAILURES)
+                self.assertIsInstance(caught.exception.__cause__, kernel_failures())
 
     @pytest.mark.occt_only(
         reason="checks OpenCASCADE's per-edge fillet diagnostics in the message"
@@ -155,6 +153,7 @@ class TestFilletFailures(unittest.TestCase):
         """Indices follow the iterable, including repeated and reversed selections."""
         plate = Box(20, 20, 2)
         edges = plate.edges()
+        from OCP.TopoDS import TopoDS
         reversed_edge = Edge(TopoDS.Edge(edges[1].wrapped.Reversed()))
         self.assertTrue(edges[1].is_same(reversed_edge))
         self.assertFalse(edges[1].is_equal(reversed_edge))
@@ -172,6 +171,7 @@ class TestFilletFailures(unittest.TestCase):
     def test_diagnostic_readback_failure(self):
         """Any readback failure gives the plain message and keeps the original cause."""
         plate = Box(20, 20, 2)
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
         for method in (
             "NbFaultyContours",
             "FaultyContour",
@@ -192,12 +192,14 @@ class TestFilletFailures(unittest.TestCase):
                     str(caught.exception),
                     "Failed creating a fillet with radius of 3" + self.advice,
                 )
-                self.assertIsInstance(caught.exception.__cause__, KERNEL_FAILURES)
+                self.assertIsInstance(caught.exception.__cause__, kernel_failures())
 
     @pytest.mark.occt_only(reason="reads OpenCASCADE's per-edge fillet diagnostics")
     def test_group_failure_reasons(self):
         """Different kernel statuses form separate readable groups in caller order."""
         plate = Box(20, 20, 2)
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+        from OCP.ChFiDS import ChFiDS_ErrorStatus
         builder = Mock(wraps=BRepFilletAPI_MakeFillet(plate.wrapped))
         builder.StripeStatus.side_effect = [
             ChFiDS_ErrorStatus.ChFiDS_StartsolFailure,

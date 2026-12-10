@@ -79,6 +79,7 @@ from typing_extensions import Self, TypeVar, deprecated
 from bd_materials import FinishedMaterial, resolve as resolve_material
 
 from build123d.build_constants import UNITS_PER_KILOGRAM, UNITS_PER_METER
+from build123d import strict
 from build123d.build_enums import (
     CenterOf,
     Convexity,
@@ -1445,6 +1446,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
     # def center(self, center_of: CenterOf) -> Vector:
     #     """Compute the center with a specific type of calculation."""
 
+    @strict.checked("clean")
     def clean(self) -> Self:
         """clean
 
@@ -2292,6 +2294,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
     def split(self, tool: Plane | Face | Shell) -> Self | list[Self]:
         """split and keep inside (default)"""
 
+    @strict.checked("split", empty_ok=True)
     def split(
         self,
         tool: Plane | Face | Shell | Iterable[Plane | Face | Shell],
@@ -2802,6 +2805,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 joint._transform(trsf)
         return shape_copy
 
+    @strict.boolean
     def _bool_op(
         self,
         args: Iterable[Shape],

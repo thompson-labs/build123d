@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import unittest
 
 import pytest
@@ -6,10 +8,10 @@ from build123d.build_enums import SheetSurface
 from math import pi
 from unittest.mock import patch
 
-import OCP.TopAbs as ta
-from OCP.BRep import BRep_Builder
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Shell
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.TopoDS import TopoDS_Edge
 
 from build123d import (
     Axis,
@@ -103,6 +105,7 @@ class TestSheetUtils(unittest.TestCase):
         face = Face.make_rect(2, 1)
         source = face.edges()[0]
         developed = _uv_topods_edge(face.wrapped, source.wrapped)
+        from OCP.TopoDS import TopoDS
         reversed_developed = _uv_topods_edge(
             face.wrapped, TopoDS.Edge(source.wrapped.Reversed())
         )
@@ -123,6 +126,9 @@ class TestSheetUtils(unittest.TestCase):
     def test_raw_uv_face_edge_provenance(self):
         face = Solid.make_cylinder(2, 3).faces().filter_by(GeomType.CYLINDER)[0]
         developed, edge_map = _uv_topods_face_with_map(face.wrapped)
+        import OCP.TopAbs as ta
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS, TopoDS_Edge
         developed_edges: list[TopoDS_Edge] = []
         explorer = TopExp_Explorer(developed, ta.TopAbs_EDGE)
         while explorer.More():
@@ -145,6 +151,7 @@ class TestSheetUtils(unittest.TestCase):
     def test_ordered_edge_points(self):
         reference = Edge.make_line((0, 0), (1, 0))
         developed = Edge.make_line((10, 0), (11, 0))
+        from OCP.TopoDS import TopoDS
         reversed_source = TopoDS.Edge(reference.wrapped.Reversed())
 
         start, end = _ordered_developed_edge_points(
@@ -191,6 +198,8 @@ class TestSheetUtils(unittest.TestCase):
 
     @pytest.mark.occt_only(reason="builds shells with BRep_Builder")
     def test_raw_unfold_validation(self):
+        from OCP.BRep import BRep_Builder
+        from OCP.TopoDS import TopoDS_Shell
         with self.assertRaisesRegex(ValueError, "non-empty Shell"):
             _unfold_shell(TopoDS_Shell(), None)
 

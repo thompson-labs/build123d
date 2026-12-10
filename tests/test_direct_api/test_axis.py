@@ -34,9 +34,9 @@ import numpy as np
 import pytest
 from build123d.geometry import Axis, Location, Plane, Vector
 
+from build123d.topology import Edge, Vertex
 try:  # tests that need these are marked occt_only or kernel_gap
     from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
-    from build123d.topology import Edge, Vertex
 except ImportError:
     pass
 

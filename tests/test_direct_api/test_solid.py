@@ -50,10 +50,6 @@ from build123d.topology import (
     Wire,
 )
 import build123d
-from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
-from OCP.StdFail import StdFail_NotDone
-from OCP.TopAbs import TopAbs_Orientation
-from OCP.TopoDS import TopoDS_Shape
 
 
 class TestSolid(unittest.TestCase):
@@ -437,6 +433,7 @@ class TestOffsetOrientation(unittest.TestCase):
         cup = cone.offset_3d(
             cone.faces().sort_by(Axis.Z)[-1:], 3, kind=Kind.INTERSECTION
         )
+        from OCP.TopAbs import TopAbs_Orientation
         self.assertEqual(cup.wrapped.Orientation(), TopAbs_Orientation.TopAbs_FORWARD)
         self.assertGreater(cup.volume, 0)
         rim = cup.edges().filter_by(GeomType.CIRCLE).sort_by(Axis.Z)[0]
@@ -470,6 +467,7 @@ class TestSolidThicken(unittest.TestCase):
     @pytest.mark.occt_only(reason="patches OpenCASCADE's offset builder")
     def test_offset_failure(self):
         offset_builder = MagicMock()
+        from OCP.StdFail import StdFail_NotDone
         offset_builder.Shape.side_effect = StdFail_NotDone("not done")
         with patch(
             "build123d.topology.three_d.BRepOffset_MakeOffset",
@@ -483,6 +481,7 @@ class TestSolidThicken(unittest.TestCase):
         # Issue #1516: the kernel can report success and return a null shape,
         # on which any method segfaults; each offset path raises instead
         builder = MagicMock()
+        from OCP.TopoDS import TopoDS_Shape
         builder.Shape.return_value = TopoDS_Shape()
         box = Solid.make_box(1, 1, 1)
         with patch(
@@ -540,15 +539,17 @@ class TestSolidDraft(unittest.TestCase):
         self.assertIn("Draft could not be added", str(cm.exception))
 
     @pytest.mark.occt_only(reason="patches OpenCASCADE's draft builder")
-    @patch.object(
-        BRepOffsetAPI_DraftAngle,
-        "Build",
-        side_effect=StdFail_NotDone,
-    )
-    def test_build_failure_raises_draftangleerror(self, mock_draft_api):
+    def test_build_failure_raises_draftangleerror(self):
         """Test that Build() failure raises DraftAngleError"""
 
-        with self.assertRaises(DraftAngleError) as cm:
+        from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
+        from OCP.StdFail import StdFail_NotDone
+        with (
+            patch.object(
+                BRepOffsetAPI_DraftAngle, "Build", side_effect=StdFail_NotDone
+            ),
+            self.assertRaises(DraftAngleError) as cm,
+        ):
             self.box.draft(self.sides, self.neutral_plane, 5)
         self.assertIsNone(cm.exception.face)
         self.assertEqual(

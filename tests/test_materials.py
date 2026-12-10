@@ -26,11 +26,15 @@ license:
 
 """
 
+from __future__ import annotations
+
 import json
 import math
 import os
 import tempfile
 import unittest
+
+import pytest
 
 from bd_materials import (
     FinishedMaterial,
@@ -41,13 +45,11 @@ from bd_materials import (
     wood,
 )
 from bd_materials.core import Range
-from OCP.Message import Message_ProgressRange
-from OCP.RWGltf import RWGltf_CafReader
-from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
-from OCP.TDataStd import TDataStd_Name
-from OCP.collections import Sequence_TDF_Label
-from OCP.TDocStd import TDocStd_Document
-from OCP.XCAFDoc import XCAFDoc_DocumentTool, XCAFDoc_VisMaterialPBR
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFDoc import XCAFDoc_VisMaterialPBR
 
 from build123d.build_constants import G_PER_LB
 from build123d.build_enums import Unit
@@ -335,8 +337,14 @@ def read_gltf(path: str) -> TDocStd_Document:
     """Read a .gltf or .glb back into an XCAF document with OCCT's own reader.
 
     Handles both the JSON and the binary container, so the tests need no glTF
-    library and no hand-rolled .glb parsing.
+    library and no hand-rolled .glb parsing. Skips the test when OCP is not
+    installed.
     """
+    pytest.importorskip("OCP.RWGltf", reason="reads glTF back with OpenCASCADE")
+    from OCP.Message import Message_ProgressRange
+    from OCP.RWGltf import RWGltf_CafReader
+    from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
+    from OCP.TDocStd import TDocStd_Document
     doc = TDocStd_Document(TCollection_ExtendedString("gltf"))
     reader = RWGltf_CafReader()
     reader.SetDocument(doc)
@@ -347,6 +355,9 @@ def read_gltf(path: str) -> TDocStd_Document:
 
 def gltf_shape_names(doc: TDocStd_Document) -> list[str]:
     """Names of the free shapes (the glTF nodes) in an XCAF document."""
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.collections import Sequence_TDF_Label
     labels = Sequence_TDF_Label()
     XCAFDoc_DocumentTool.ShapeTool_s(doc.Main()).GetFreeShapes(labels)
     names = []
@@ -372,6 +383,8 @@ def srgb_to_linear(channel: float) -> float:
 
 def gltf_pbr_materials(doc: TDocStd_Document) -> list[XCAFDoc_VisMaterialPBR]:
     """Metallic-roughness material definitions in an XCAF document."""
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.collections import Sequence_TDF_Label
     tool = XCAFDoc_DocumentTool.VisMaterialTool_s(doc.Main())
     labels = Sequence_TDF_Label()
     tool.GetMaterials(labels)

@@ -1,12 +1,13 @@
+from __future__ import annotations
+
 import pytest
 from typing import Optional
 import unittest
 
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
-from OCP.GProp import GProp_GProps
-from OCP.BRepGProp import BRepGProp
-from OCP.gp import gp_Pnt, gp_Pln
-from OCP.TopoDS import TopoDS_Face, TopoDS_Shape
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.TopoDS import TopoDS_Face
 from build123d.build_enums import ContinuityLevel, GeomType
 
 from build123d.objects_part import Box
@@ -221,6 +222,8 @@ class TestOffsetTopodsFace(unittest.TestCase):
 
     def get_face_center(self, face: TopoDS_Face) -> tuple:
         """Calculate the center of a face"""
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
         props = GProp_GProps()
         BRepGProp.SurfaceProperties_s(face, props)
         center = props.CentreOfMass()
@@ -233,6 +236,7 @@ class TestOffsetTopodsFace(unittest.TestCase):
         original_center = self.get_face_center(self.face)
         offset_shape = offset_topods_face(self.face, offset_amount)
         offset_center = self.get_face_center(offset_shape)
+        from OCP.TopoDS import TopoDS_Shape
         self.assertIsInstance(offset_shape, TopoDS_Shape)
         self.assertAlmostEqual(Vector(0, 0, 1), offset_center)
 
@@ -250,6 +254,7 @@ class TestOffsetTopodsFace(unittest.TestCase):
         original_center = self.get_face_center(self.face)
         offset_shape = offset_topods_face(self.face, offset_amount)
         offset_center = self.get_face_center(offset_shape)
+        from OCP.TopoDS import TopoDS_Shape
         self.assertIsInstance(offset_shape, TopoDS_Shape)
         self.assertAlmostEqual(Vector(original_center), offset_center)
 

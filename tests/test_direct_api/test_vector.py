@@ -34,9 +34,9 @@ import unittest
 import pytest
 from build123d.geometry import Axis, Location, Matrix, Plane, Pos, Vector
 
+from build123d.topology import Solid, Vertex
 try:  # tests that need these are marked occt_only or kernel_gap
     from OCP.gp import gp_Vec, gp_XYZ
-    from build123d.topology import Solid, Vertex
 except ImportError:
     pass
 

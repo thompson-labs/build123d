@@ -681,6 +681,8 @@ def merged_faces(
     those of ``body`` that lie on it. None when nothing merges."""
     if body.kind not in ("solid", "sheet") or len(body.faces()) < 2:
         return None
+    if body.kernel_id in _NOTHING_TO_MERGE or not _may_merge(body):
+        return None
     try:
         result = sc.merge_faces(body)
         # a merge can leave an edge the kernel cannot read back (a curve with
@@ -691,8 +693,99 @@ def merged_faces(
     except kernel.KernelError:
         return None
     if unchanged:
+        _remember_clean(body)
         return None
     return result, traced_rebuild(body, result, tolerance)
+
+
+# Kernel bodies merge_faces left as they were, by kernel id, with a body
+# placing each so the id is not reused: cleaning one again (a builder cleans
+# what an operation inside it cleaned already), or a moved copy, is free
+_NOTHING_TO_MERGE: dict[int, Body] = {}
+_MOST_REMEMBERED = 512
+
+# Surfaces whose faces carry a seam, an edge with the face on both sides
+_PERIODIC = ("cylinder", "cone", "sphere", "torus")
+_ANALYTIC = ("plane", "cylinder", "cone", "sphere", "torus")
+
+
+def _remember_clean(body: Body) -> None:
+    _NOTHING_TO_MERGE[body.kernel_id] = body
+    if len(_NOTHING_TO_MERGE) > _MOST_REMEMBERED:
+        del _NOTHING_TO_MERGE[next(iter(_NOTHING_TO_MERGE))]
+
+
+def _close(a: Any, b: Any, tolerance: float) -> bool:
+    return a is not None and b is not None and abs(a - b) <= tolerance
+
+
+def _parallel(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return False
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    return abs(float(np.dot(a, b))) >= (1.0 - 1e-6) * float(
+        np.linalg.norm(a) * np.linalg.norm(b)
+    )
+
+
+def _one_surface(first: Any, second: Any, scale: float) -> bool:
+    """Can two recognised surfaces be one, judged loosely: True unless both
+    are analytic and of different kinds, axes or radii"""
+    if first.kind != second.kind:
+        return first.kind not in _ANALYTIC or second.kind not in _ANALYTIC
+    tolerance = 1e-3 * scale
+    if first.kind == "plane":
+        return _parallel(first.axis, second.axis)
+    if first.kind == "cylinder":
+        return _parallel(first.axis, second.axis) and _close(
+            first.radius, second.radius, tolerance
+        )
+    if first.kind == "cone":
+        return _parallel(first.axis, second.axis) and _close(
+            first.half_angle, second.half_angle, 1e-3
+        )
+    if first.kind == "sphere":
+        return _close(first.radius, second.radius, tolerance)
+    if first.kind == "torus":
+        return _close(first.radius, second.radius, tolerance) and _close(
+            first.minor_radius, second.minor_radius, tolerance
+        )
+    return True
+
+
+def _may_merge(body: Body) -> bool:
+    """Could the kernel's ``merge_faces`` change ``body``: False only when no
+    edge lies between two faces that may be on one surface and no vertex
+    joins just two edges between the same faces, the only places it merges.
+    A cheap test made before the kernel's, which proves its result and costs
+    far more; it answers True whenever it cannot tell."""
+    try:
+        faces = body.faces()
+        low, high = body.bounding_box(tight=False)
+        scale = max(1.0, float(np.max(np.abs(np.subtract(high, low)))))
+        kinds = {
+            face.index: face.surface_type(kernel.GEOM_TYPE_TOLERANCE) for face in faces
+        }
+        sides: dict[int, frozenset[int]] = {}
+        for edge in body.edges():
+            on = [face.index for face in edge.faces()]
+            sides[edge.index] = frozenset(on)
+            if len(set(on)) == 1:
+                # a seam of a periodic face of a solid: no other face to merge
+                # with; anything else (a slit, a sheet's rim) goes to the kernel
+                if body.kind != "solid" or kinds[on[0]].kind not in _PERIODIC:
+                    return True
+            elif len(on) != 2 or _one_surface(kinds[on[0]], kinds[on[1]], scale):
+                return True
+        for vertex in body.vertices():
+            edges = {edge.index for edge in vertex.edges()}
+            if len(edges) == 2:
+                a, b = edges
+                if sides[a] == sides[b]:
+                    return True
+    except (kernel.KernelError, KeyError, ValueError, TypeError):
+        return True
+    return False
 
 
 def traced_rebuild(body: Body, result: Body, tolerance: float = 1e-6) -> ShapeHistory:

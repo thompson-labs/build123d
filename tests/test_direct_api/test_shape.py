@@ -35,7 +35,6 @@ from unittest.mock import PropertyMock, patch
 
 import pytest
 import numpy as np
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from anytree import PreOrderIter
 from build123d.build_enums import CenterOf, GeomType, Keep, Transition
 from build123d.geometry import (
@@ -557,6 +556,7 @@ class TestShape(unittest.TestCase):
         box2 = Solid.make_box(1, 1, 1, Plane((2, 0, 0)))
         zero = Solid()
 
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
         result = box1._bool_op((box1, box2), (zero,), BRepAlgoAPI_Cut())
         self.assertTrue(isinstance(result, Part))
         self.assertTrue(result.is_valid)
@@ -569,6 +569,7 @@ class TestShape(unittest.TestCase):
         box2 = Solid.make_box(1, 1, 1, Plane((2, 0, 0)))
         zero = Solid()
 
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
         result = box1._bool_op((box1, box2), (zero,), BRepAlgoAPI_Fuse())
         self.assertTrue(isinstance(result, Part))
         self.assertTrue(result.is_valid)
@@ -581,6 +582,7 @@ class TestShape(unittest.TestCase):
         box2 = Solid.make_box(1, 1, 1, Plane((2, 0, 0)))
         zero = Solid()
 
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
         result = box1._bool_op((zero,), (box1, box2), BRepAlgoAPI_Fuse())
         self.assertTrue(isinstance(result, Part))
         self.assertTrue(result.is_valid)
@@ -1113,8 +1115,6 @@ class TestShapeCast(unittest.TestCase):
                 self.assertIsInstance(caller.cast(solid), Solid)
 
     def test_unregistered_type_is_reported(self):
-        from OCP.TopoDS import TopoDS_Shape
-
         registered = dict(Shape.shape_constructors)
         try:
             Shape.shape_constructors.clear()

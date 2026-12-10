@@ -325,6 +325,35 @@ close into smooth loops although the radius fits every face beside them
 its perimeter; `three_d._round_fits_smooth_loops`). A radius too large for
 the faces stays a `ValueError`.
 
+### Strict mode
+
+`build123d/strict.py` is an opt-in check on results, off by default
+(`build123d.set_strict(True)`, `strict.strict_mode()` for a block, or
+`BUILD123D_STRICT=1` at import). It does not change which exception a
+refused operation raises (the upstream types above stay); it catches the
+results that come back without an exception but are wrong:
+
+- `UnexpectedEmptyError` (also an `EmptyResultError`): an empty result from
+  inputs that show it cannot be empty. A fuse of anything is never empty. A
+  cut is wrong to be empty when a vertex of an argument lies clear of every
+  tool (outside its box, or `classify_point` outside its solids). An
+  intersection is wrong to be empty when a vertex of one side is strictly
+  inside a solid of the other. A split may be empty.
+- `InvalidResultError` (also a `KernelDefectError`): a body of the result
+  fails `Body.check("geometry")`, the check `Shape.is_valid` runs; `detail`
+  holds the kernel's report.
+
+Both are `StrictModeError(KernelError)` with `operation` naming the
+operation and `remedy == "report"`. The check is the decorator
+`strict.checked(name, empty_ok=...)` on `_bool_op` (`strict.boolean`), the
+solid and face operations of `three_d.py` and `two_d.py`, `clean` and
+`split`, and `Builder._add_to_context` (`strict.builder_step`, named
+`"BuildPart (Mode.ADD)"` and so on). Only the outermost checked call checks
+(a thread-local depth), so a builder step checks its result once, not each
+boolean inside it. A kernel body found valid is remembered by `kernel_id`
+(the last 256), so moved copies and a builder step's re-check of the
+operation it wraps are free. When off, the cost is one global read per call.
+
 ## 8. Test markers
 
 The markers are registered in `pyproject.toml` and handled by

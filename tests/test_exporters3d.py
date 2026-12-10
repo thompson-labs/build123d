@@ -40,8 +40,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import requests
-from OCP.Standard import Standard_Failure
-from OCP.XCAFApp import XCAFApp_Application
 
 from build123d.build_common import GridLocations
 from build123d.build_enums import Unit
@@ -498,6 +496,8 @@ def test_exports_do_not_leak_open_xcaf_documents(tmp_path):
     once the export has finished, otherwise every STEP and glTF export leaks
     one open document for the life of the process.
     """
+    XCAFApp = pytest.importorskip("OCP.XCAFApp", reason="needs OpenCASCADE")
+    XCAFApp_Application = XCAFApp.XCAFApp_Application
     application = XCAFApp_Application.GetApplication_s()
     box = Box(1, 1, 1)
     box.label = "box"
@@ -644,6 +644,7 @@ class TestTessellateWithUVs(DirectApiTestCase):
     @pytest.mark.occt_only(reason="patches OCP's BRep_Tool.Surface_s")
     def test_arc_length_fallback(self):
         """UV tessellation falls back when OCCT cannot evaluate an isocurve."""
+        from OCP.Standard import Standard_Failure
         with patch(
             "build123d.topology.shape_core.BRep_Tool.Surface_s",
             side_effect=Standard_Failure("unsupported surface"),

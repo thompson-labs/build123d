@@ -43,6 +43,14 @@ from build123d.build_constants import (
     LB,
     UNITS_PER_KILOGRAM,
 )
+from build123d.strict import (
+    InvalidResultError,
+    StrictModeError,
+    UnexpectedEmptyError,
+    is_strict,
+    set_strict,
+)
+from solidcore_py import KernelError, KernelGapError
 from .version import version as __version__
 
 modify_copyreg()
@@ -296,4 +304,12 @@ __all__ = [
     "export_brep",
     "export_obj",
     "export_to_pcbway",
+    # Kernel errors and strict mode
+    "KernelError",
+    "KernelGapError",
+    "InvalidResultError",
+    "StrictModeError",
+    "UnexpectedEmptyError",
+    "is_strict",
+    "set_strict",
 ]
