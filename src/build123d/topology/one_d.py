@@ -215,6 +215,13 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
     one curve merged into one edge"""
     merged: list[Edge] = []
     for edge in edges:
+        if merged and merged[-1].geom_type == edge.geom_type == GeomType.BSPLINE:
+            joined_curve = _smooth_join(
+                _curve_of(merged[-1].wrapped), _curve_of(edge.wrapped)
+            )
+            if joined_curve is not None:
+                merged[-1] = Edge(joined_curve)
+                continue
         if merged and _same_domain(merged[-1], edge):
             joined = merged[-1].merge(edge)
             if (
@@ -234,6 +241,74 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
         ):
             merged = [joined] + merged[1:-1]
     return merged
+
+
+def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
+    """The curve ``first`` and then ``second`` make, where the end of one is
+    the start of the other: collinear lines as one line, and splines that
+    carry on smoothly as one spline, as OpenCASCADE's clean concatenates
+    them; None for any other pair"""
+    kinds = [kernel.curve_type(c).kind for c in (first, second)]
+    end = np.asarray(first.end_point, dtype=float)
+    if float(np.linalg.norm(end - np.asarray(second.start_point, dtype=float))) > tolerance:
+        return None
+    if kinds == ["line", "line"]:
+        if not _collinear(first, second, tolerance):
+            return None
+        return kernel.Curve.line(first.start_point, second.end_point)
+    if any(k in ("line", "circle", "ellipse") for k in kinds):
+        return None
+    out = np.asarray(first.derivative_at(first.interval[1]), dtype=float)
+    into = np.asarray(second.derivative_at(second.interval[0]), dtype=float)
+    sizes = float(np.linalg.norm(out)) * float(np.linalg.norm(into))
+    if sizes == 0 or float(out @ into) / sizes < 1 - 1e-9:
+        return None
+    try:
+        return first.joined(second, tolerance)
+    except kernel.KernelError:
+        return None
+
+
+def _unified_curves(curves: list[Any], tolerance: float = TOLERANCE) -> list[Any]:
+    """Free curves with each two that meet end to end at a point no other
+    curve reaches joined where they make one line, one circle or one
+    smooth spline, as OpenCASCADE's clean of a fuse of edges joins them"""
+    curves = list(curves)
+    changed = True
+    while changed:
+        changed = False
+        ends = [
+            (np.asarray(point, dtype=float), index, at_start)
+            for index, curve in enumerate(curves)
+            for point, at_start in ((curve.start_point, True), (curve.end_point, False))
+        ]
+        for point, index, at_start in ends:
+            meeting = [
+                e for e in ends if float(np.linalg.norm(e[0] - point)) <= tolerance
+            ]
+            if len(meeting) != 2 or meeting[0][1] == meeting[1][1]:
+                continue
+            (_, i, i_start), (_, j, j_start) = meeting
+            first = curves[i].reversed() if i_start else curves[i]
+            second = curves[j] if j_start else curves[j].reversed()
+            joined = _smooth_join(first, second, tolerance)
+            if joined is None and all(
+                kernel.curve_type(c).kind == "circle" for c in (first, second)
+            ):
+                found = Edge(first).merge(Edge(second), tolerance)
+                if found is not None and abs(
+                    found.length - _ev.length(first) - _ev.length(second)
+                ) <= tolerance:
+                    joined = _curve_of(found.wrapped)
+            if joined is None:
+                continue
+            if i_start:
+                joined = joined.reversed()
+            curves[i] = joined
+            del curves[j]
+            changed = True
+            break
+    return curves
 
 
 def _same_domain(first: Edge, second: Edge) -> bool:
@@ -410,6 +485,8 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
                 except kernel.KernelError:
                     pass
             kept.extend(p for p in pieces if not _lies_on(p, kept, tolerance))
+        if SkipClean.clean:
+            kept = _unified_curves(kept, tolerance)
         return kept
     pieces = [
         piece
