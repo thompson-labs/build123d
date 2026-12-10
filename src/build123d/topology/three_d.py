@@ -125,10 +125,15 @@ if TYPE_CHECKING:  # pragma: no cover
     from .composite import Compound, Part  # pylint: disable=R0801
 
 
+# Upstream's blends take two faces as tangent where their normals are within
+# 0.1 rad of each other all along the edge, and leave such an edge sharp: in
+# a list of edges it is passed over, and on its own there is nothing to blend.
+_TANGENT_FACES = math.cos(0.1)
+
+
 def _is_smooth(edge: Any) -> bool:
-    """Do the two faces at an edge meet tangentially (no crease), all along
-    it, within the half degree at which the kernel's blends take faces as
-    tangent"""
+    """Do the two faces at an edge meet tangentially (no crease, or one too
+    shallow for upstream's blends to round), all along it"""
     faces = list(dict.fromkeys(edge.faces()))
     if len(faces) != 2:
         return False
@@ -140,7 +145,7 @@ def _is_smooth(edge: Any) -> bool:
             _, (u, v), _ = face.closest_point(point)
             normals.append(face.normal_at(u, v))
         cosine = sum(a * b for a, b in zip(*normals))
-        if cosine < math.cos(math.radians(0.5)):
+        if cosine < _TANGENT_FACES:
             return False
     return True
 
