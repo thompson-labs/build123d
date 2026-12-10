@@ -4458,11 +4458,23 @@ def _distinct_copy(value: Any) -> Any:
         return kernel.free_wire([c.moved(kernel.IDENTITY) for c in value.curves])
     if isinstance(value, Point):
         return Point(*value.base, value.placement)
+    if isinstance(value, kernel.ShellView) and value.body.kind == "solid":
+        # the shell of a solid stands alone only as a solid would, so the
+        # copy is the same shell of a copy of the solid
+        return _shell_of(value.body.moved(kernel.IDENTITY), value.index)
     if isinstance(value, kernel.VIEWS):
         value = kernel.to_free(value)
     if isinstance(value, (kernel.Body, kernel.Curve)):
         return value.moved(kernel.IDENTITY)
     return _distinct_copy(value)
+
+
+def _shell_of(body: Any, index: int) -> Any:
+    """The shell view of ``body`` with this index"""
+    for shell in body.shells():
+        if shell.index == index:
+            return shell
+    raise ValueError(f"the body has no shell {index}")
 
 
 def _picklable(value: Any) -> Any:
@@ -4472,8 +4484,13 @@ def _picklable(value: Any) -> Any:
     if isinstance(value, Chain):
         return Chain(_picklable(e) for e in value)
     if isinstance(value, sc.Wire):
-        # pickles as the chain of its curves
-        return Chain(value.curves)
+        # pickles as itself (persistence registers it): a chain of its curves
+        # would no longer share the vertices where the curves meet
+        return value
+    if isinstance(value, kernel.ShellView) and value.body.kind == "solid":
+        # the shell of a solid pickles as the shell of its solid: taken out
+        # of the solid it would be the solid itself
+        return value
     if isinstance(value, kernel.VIEWS):
         return kernel.to_free(value)
     return value

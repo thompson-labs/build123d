@@ -474,10 +474,19 @@ def corner_indices(
 
 
 def rebuilt_face(face: Any, loops: Sequence[sc.Wire]) -> Body:
-    """A face of new loops (outer first) on the surface of ``face``"""
+    """A face of new loops (outer first) on the surface of ``face``, facing
+    the way ``face`` does"""
     frame = face_frame(face)
     if frame is not None:
-        return planar_face(loops[0], loops[1:], frame)
+        body = planar_face(loops[0], loops[1:], frame)
+        # the kernel picks the side of a face made from wires itself, which
+        # can be the other side from the face being rebuilt
+        view = face if isinstance(face, sc.Face) else kernel.face_view(face)
+        before = np.asarray(view.normal_at(0.0, 0.0), dtype=float)
+        after = np.asarray(body.faces()[0].normal_at(0.0, 0.0), dtype=float)
+        if float(before.dot(after)) < 0:
+            body = reframe(reversed_sheet(body), frame)
+        return body
     return face_on_surface(face, loops[0], loops[1:])
 
 

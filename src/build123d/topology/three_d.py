@@ -362,6 +362,10 @@ class Mixin3D(Shape[TOPODS]):
                 # faces meet tangentially have no crease to blend
                 continue
             by_body.setdefault(id(view.body), []).append(view)
+        if edges and not by_body:
+            # as upstream: nothing given can be blended, which is an error,
+            # not the shape handed back unchanged
+            raise KernelError(f"there are no suitable edges for {operation}")
         kind = "round" if operation == "fillet" else "chamfer"
         blended = []
         side_by_side: dict = {}
@@ -2326,11 +2330,27 @@ def _has_edges_rounded_by_arcs(
         if len(faces) != 2 or any(f in opened for f in faces):
             continue
         start, end = edge.interval
-        middle = edge.point_at((start + end) / 2)
-        normals = []
-        for face in faces:
-            _point, (u, v), _distance = face.closest_point(middle)
-            normals.append(face.normal_at(u, v))
+        # the kernel can fail to find the nearest point on a face for one
+        # point of an edge (where a corner blend meets a round); another
+        # point along the edge tells the same
+        for fraction in (0.5, 0.4, 0.6, 0.25, 0.75):
+            middle = edge.point_at(start + (end - start) * fraction)
+            try:
+                normals = []
+                for face in faces:
+                    _point, (u, v), _distance = face.closest_point(middle)
+                    normals.append(face.normal_at(u, v))
+            except KernelGapError:
+                raise
+            except KernelError:
+                continue
+            break
+        else:
+            raise gap(
+                "offset-arc",
+                "a wall whose corners may need rounding (Kind.ARC) where the "
+                "kernel cannot tell an edge convex or concave",
+            )
         across = [a - b for a, b in zip(*normals)]
         size = sum(c * c for c in across) ** 0.5
         if size < 1e-3:  # tangent faces: a smooth edge

@@ -75,6 +75,7 @@ from build123d.build_enums import (
     Hit,
     Keep,
     Kind,
+    Select,
     Transition,
     Unit,
 )
@@ -2959,6 +2960,14 @@ class Shell(Mixin2D[Any]):
         """mass - the mass of this Shell if manifold in g, otherwise zero"""
         return self.compute_mass(mass_unit, length_unit)
 
+    def solids(self, select: Select = Select.ALL) -> ShapeList:
+        """solids - none: a shell holds no solid, even one it closes
+
+        A shell taken out of a solid (moved, copied) holds the solid's
+        geometry, which would otherwise count as a solid of the shell.
+        """
+        return ShapeList()
+
     # ---- Instance Methods ----
 
     @strict.boolean
@@ -3980,5 +3989,6 @@ kernel.guard_unported(
         "unfold",
         "center",
         "location_at",
+        "solids",
     },
 )
