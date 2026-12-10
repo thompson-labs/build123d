@@ -45,11 +45,12 @@ from build123d.build_enums import (
 from build123d.geometry import Axis, Color, Plane, Location, Pos, Rot, Vector
 from build123d.objects_curve import CenterArc, EllipticalCenterArc, Line, Spline
 from build123d.objects_sketch import Circle, Rectangle, RegularPolygon
+from build123d.build_common import HexLocations
 from build123d.objects_part import Box, Cylinder
 from build123d.operations_generic import sweep
 from build123d.operations_generic import fillet
 from build123d.operations_part import extrude
-from build123d.topology import Curve, Edge, Face, Shell, Wire, Vertex
+from build123d.topology import Curve, Edge, Face, Shell, Sketch, Wire, Vertex
 
 try:  # tests that need these are marked occt_only
     from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Sewing
@@ -1394,6 +1395,43 @@ class TestEdgeParamAt(unittest.TestCase):
         self.assertAlmostEqual(p0.Y, expected_start.Y, places=5)
         self.assertAlmostEqual(p1.X, expected_end.X, places=5)
         self.assertAlmostEqual(p1.Y, expected_end.Y, places=5)
+
+
+class TestEdgeCenterOfCutCircles(unittest.TestCase):
+    """Circles where tubes meet a plate are centred exactly on the plate's
+    faces, so sorting them along Z keeps the ties a selection relies on"""
+
+    def test_centres_on_the_plate_faces(self):
+        locs = HexLocations(radius=3.5, x_count=3, y_count=2)
+        rings = Sketch() + [l * Circle(2.5) for l in locs]
+        rings -= [l * Circle(2) for l in locs]
+        plate = Plane.XY.offset(142) * (Circle(50) - [l * Circle(2) for l in locs])
+        part = extrude(rings, 150) + extrude(plate, 5)
+        heights = {e.center().Z for e in part.edges().filter_by(GeomType.CIRCLE)}
+        self.assertEqual(heights, {0.0, 142.0, 147.0, 150.0})
+
+
+class TestEdgeEllipseType(unittest.TestCase):
+    """An ellipse stays an ELLIPSE through mirroring and scaling"""
+
+    def test_mirrored_ellipse(self):
+        face = Face(Wire.make_ellipse(5, 2)).moved(Pos(3, 4)).mirror(Plane.XZ)
+        (edge,) = face.edges()
+        self.assertEqual(edge.geom_type, GeomType.ELLIPSE)
+        self.assertAlmostEqual(edge.arc_center.Y, -4, 5)
+
+    def test_scaled_ellipse(self):
+        face = Face(Wire.make_ellipse(5, 2)).scale(2)
+        (edge,) = face.edges()
+        self.assertEqual(edge.geom_type, GeomType.ELLIPSE)
+        self.assertAlmostEqual(edge.arc_center.X, 0, 5)
+
+    def test_bezier_is_not_an_ellipse(self):
+        """A cubic close to an elliptical arc is still read as a spline"""
+        edge = Edge.make_bezier((0, 0), (1, 2), (3, 2), (4, 0))
+        self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
+        edge = Edge.make_bezier((0, 0), (1, 2), (3, 2), (4, 0)).mirror(Plane.XZ)
+        self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
 
 
 if __name__ == "__main__":

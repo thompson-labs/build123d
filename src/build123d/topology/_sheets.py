@@ -512,7 +512,7 @@ def extruded(value: Any, direction: Any) -> Body:
         [0.0, 0.0, 1.0, float(vector[2])],
         [0.0, 0.0, 0.0, 1.0],
     ]
-    far = [curve.moved(shift) for curve in curves_of(value)]
+    far = [kernel.moved(curve, shift) for curve in curves_of(value)]
     try:
         return sc.extrude(far, tuple(-vector / distance), distance, cap=False)
     except KernelGapError:
