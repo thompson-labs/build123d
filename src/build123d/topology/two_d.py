@@ -2491,7 +2491,13 @@ class Face(Mixin2D[Any]):
             raise ValueError("one of direction or eye must be given")
         if direction is not None and Vector(direction).length == 0:
             raise ValueError("the viewing direction can't be zero")
-        raise gap("silhouette", "the silhouette edges of a face")
+        from .silhouette import (  # pylint: disable=import-outside-toplevel
+            Viewer,
+            silhouette_edges,
+        )
+
+        viewer = Viewer.along(direction) if direction is not None else Viewer.at(eye)
+        return silhouette_edges(self, viewer)
 
     def uv_frame(self, location: Location, tolerance: float = 1e-4) -> UVFrame:
         """uv_frame
