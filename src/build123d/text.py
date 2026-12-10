@@ -337,17 +337,20 @@ class FontManager:
         if old is None:
             FontManager._fonts[font.key] = font
             return True
+        same_files = True
         for style in font.styles:
             if old.has_style(style) and (
                 old.path(style),
                 old.face_index(style),
             ) == (font.path(style), font.face_index(style)):
                 continue
+            same_files = False
             if override or not old.has_style(style):
                 old.set_path(style, font.path(style), font.face_index(style))
             else:
                 return False
-        if override:
+        if override or (same_files and font.single_stroke):
+            # the same files registered again as single stroke are taken so
             old.single_stroke = font.single_stroke
         return True
 
