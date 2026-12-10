@@ -1028,6 +1028,7 @@ CURVE_TYPES = {
     "line": "LINE",
     "circle": "CIRCLE",
     "ellipse": "ELLIPSE",
+    "hyperbola": "HYPERBOLA",
     "bspline": "BSPLINE",
     "polyline": "BSPLINE",
     "intersection": "BSPLINE",
@@ -1152,6 +1153,10 @@ def curve_type(value: Any) -> Any:
     circular arcs as rational splines.
     """
     found = value.curve_type(GEOM_TYPE_TOLERANCE)
+    if found.kind == "bspline" and found.stored == "rational_bspline":
+        hyperbola = _rational_hyperbola(value)
+        if hyperbola is not None:
+            return hyperbola
     if found.kind == "bspline":
         circle = _fitted_circle(value)
         if circle is not None:
@@ -1292,6 +1297,90 @@ def _fitted_ellipse(value: Any) -> FittedCurveType | None:
         normal = -normal
     return FittedCurveType(
         "ellipse",
+        tuple(float(v) for v in centre),
+        tuple(float(v) for v in normal),
+        major,
+        minor_radius=minor,
+        x_axis=tuple(float(v) for v in x_dir),
+    )
+
+
+def _rational_hyperbola(value: Any) -> FittedCurveType | None:
+    """The hyperbola a single rational quadratic span is, if it is one
+
+    A rational quadratic Bezier with end weights w0, w2 and middle weight w1
+    is a conic: an ellipse for w1 < sqrt(w0 w2), a parabola for equality and
+    a hyperbola above. The kernel stores a hyperbola as such a span whose
+    knots are the hyperbolic angles of its ends; only a span of that kind is
+    read as the hyperbola, so that a weighted spline made from poles stays a
+    spline, as upstream has it.
+    """
+    curve = value.to_curve() if hasattr(value, "to_curve") else value
+    try:
+        record = json.loads(curve.to_record_json())["curve"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    homogeneous = record.get("homogeneous") or []
+    knots = record.get("knots") or []
+    if record.get("kind") != "rational_spline" or len(homogeneous) != 3:
+        return None
+    if len(knots) != 6 or len(set(knots[:3])) != 1 or len(set(knots[3:])) != 1:
+        return None
+    weights = [float(h[3]) for h in homogeneous]
+    if min(weights) <= 0 or weights[1] <= (1 + 1e-9) * np.sqrt(weights[0] * weights[2]):
+        return None
+    start, end = value.interval
+    count = 16
+    points = np.array(
+        [value.point_at(float(t)) for t in np.linspace(start, end, count + 1)],
+        dtype=float,
+    )
+    middle = points.mean(axis=0)
+    centred = points - middle
+    _, singular, frame = np.linalg.svd(centred)
+    if singular[1] <= 1e-9 * singular[0] or singular[2] > GEOM_TYPE_TOLERANCE:
+        return None
+    normal = frame[2]
+    scale = float(singular[0]) / np.sqrt(len(points))
+    flat = centred @ frame[:2].T / scale
+    x, y = flat[:, 0], flat[:, 1]
+    design = np.column_stack([x * x, x * y, y * y, x, y, np.ones_like(x)])
+    a, b, c, d, e, f = np.linalg.svd(design)[2][-1]
+    if b * b - 4 * a * c <= 0:
+        return None
+    x0, y0 = np.linalg.solve([[2 * a, b], [b, 2 * c]], [-d, -e])
+    constant = a * x0 * x0 + b * x0 * y0 + c * y0 * y0 + d * x0 + e * y0 + f
+    values, vectors = np.linalg.eigh(np.array([[a, b / 2], [b / 2, c]]))
+    if constant == 0 or values[0] * values[1] >= 0:
+        return None
+    # the transverse axis is the one whose eigenvalue has the other sign
+    across = 0 if values[0] * constant < 0 else 1
+    major = float(np.sqrt(-constant / values[across])) * scale
+    minor = float(np.sqrt(constant / values[1 - across])) * scale
+    centre = middle + scale * (x0 * frame[0] + y0 * frame[1])
+    x_dir = vectors[0, across] * frame[0] + vectors[1, across] * frame[1]
+    if float((points[count // 2] - centre) @ x_dir) < 0:
+        x_dir = -x_dir
+    y_dir = np.cross(normal, x_dir)
+    local = np.column_stack([(points - centre) @ x_dir, (points - centre) @ y_dir])
+    level = (local[:, 0] / major) ** 2 - (local[:, 1] / minor) ** 2 - 1
+    slope = 2 * np.hypot(local[:, 0] / major**2, local[:, 1] / minor**2)
+    if np.any(slope <= 0) or np.abs(level / slope).max() > GEOM_TYPE_TOLERANCE:
+        return None
+    angles = np.arcsinh(local[[0, -1], 1] / minor)
+    ends = np.array([knots[0], knots[-1]], dtype=float)
+    span = max(abs(ends[1] - ends[0]), 1e-12)
+    # either way round (a reversed curve keeps its knots) and either side
+    # of the transverse axis
+    misses = [
+        np.abs(angles - sign * order).max()
+        for order in (ends, ends[::-1])
+        for sign in (1, -1)
+    ]
+    if min(misses) > 1e-7 * span:
+        return None  # a weighted spline that is not a stored hyperbola
+    return FittedCurveType(
+        "hyperbola",
         tuple(float(v) for v in centre),
         tuple(float(v) for v in normal),
         major,

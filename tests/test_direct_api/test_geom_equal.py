@@ -148,7 +148,6 @@ class TestEdgeGeomEqualEllipse:
 class TestEdgeGeomEqualHyperbola:
     """Tests for Edge.geom_equal with HYPERBOLA type."""
 
-    @pytest.mark.kernel_gap("curve-type", reason="the kernel stores a hyperbola as a rational B-spline")
     def test_same_hyperbola(self):
         e1 = Edge.make_hyperbola(10, 5, start_angle=-45, end_angle=45)
         e2 = Edge.make_hyperbola(10, 5, start_angle=-45, end_angle=45)
