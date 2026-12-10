@@ -3638,6 +3638,44 @@ def _angular(curve: kernel.Curve) -> kernel.Curve:
     return sc.Curve.interpolate(points, 3)[0]
 
 
+def _chained(loop: list[kernel.Curve]) -> list[kernel.Curve]:
+    """A closed loop's curves each turned to start where the one before
+    ends, as a wire's edges may not be; the loop as it is when they don't
+    meet end to end"""
+    if len(loop) < 2:
+        return loop
+    ends = [
+        (np.asarray(c.start_point, dtype=float), np.asarray(c.end_point, dtype=float))
+        for c in loop
+    ]
+    size = max(float(np.linalg.norm(a - b)) for a, b in ends) or 1.0
+    close = 1e-6 * size
+
+    def meets(p: np.ndarray, q: np.ndarray) -> bool:
+        return float(np.linalg.norm(p - q)) <= close
+
+    # the first the way round that reaches the second
+    first_start, first_end = ends[0]
+    second = ends[1]
+    flips = [not (meets(first_end, second[0]) or meets(first_end, second[1]))]
+    reach = first_start if flips[0] else first_end
+    for a, b in ends[1:]:
+        if meets(reach, a):
+            flips.append(False)
+            reach = b
+        elif meets(reach, b):
+            flips.append(True)
+            reach = a
+        else:
+            return loop
+    if not flips[0] and not any(flips):
+        return loop
+    start = ends[0][1] if flips[0] else ends[0][0]
+    if not meets(reach, start):
+        return loop
+    return [c.reversed() if f else c for c, f in zip(loop, flips)]
+
+
 def _compatible_sections(
     sections: list[list[kernel.Curve]], halves: bool = False
 ) -> list[list[kernel.Curve]]:
@@ -3647,6 +3685,7 @@ def _compatible_sections(
     With ``halves``, sections that are each one closed curve are divided in
     two, at the angle of the first one's start and opposite it, rather than
     at the starts of all of them."""
+    sections = [_chained(s) for s in sections]
     frames = [_loop_frame(s) for s in sections]
     if any(f is None for f in frames):
         return sections  # not planar: left as given

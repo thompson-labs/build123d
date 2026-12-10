@@ -286,3 +286,54 @@ def test_refuses_walls_it_cannot_orient():
                 Vertex(0, 0, 30),
             ]
         )
+
+
+class TestEdgesRunningBackwards:
+    """Sections drawn clockwise: their faces' wires keep the edges in a
+    loop whose curves don't each run on from the one before"""
+
+    @staticmethod
+    def _band(x):
+        low, high = 10 + 3 * math.sin(x / 40), 60 - 4 * math.cos(x / 50)
+        outer, inner = [], []
+        for k in range(15):
+            z = low + (high - low) * k / 14
+            y = 40 + 1.5 * math.sin(z / 15 + x / 90)
+            outer.append((y, z))
+            inner.append((y + 25 + z / 40, z))
+        wire = (
+            Spline(*outer)
+            + Line(outer[-1], inner[-1])
+            + Spline(*reversed(inner))
+            + Line(inner[0], outer[0])
+        )
+        return (Plane.YZ.offset(x) * make_face(wire)).face()
+
+    def test_through_an_ellipse(self):
+        sections = [
+            self._band(0),
+            (Plane.YZ.offset(60) * Pos(53, 35) * Ellipse(13, 22)).face(),
+            self._band(120),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        # OpenCASCADE: 122796.28
+        assert solid.volume == pytest.approx(122796.28, rel=2e-3)
+
+    def test_ruled_to_a_vertex(self):
+        sections = [self._band(0), self._band(60), Vertex(130, 60, 35)]
+        solid = loft(sections, ruled=True)
+        _assert_valid(solid)
+        _assert_through(solid, sections[:2])
+        # OpenCASCADE: 98555.633
+        assert solid.volume == pytest.approx(98555.633, rel=1e-6)
+        assert len(solid.faces()) == 9
+
+    def test_same_edges_paired_as_drawn(self):
+        sections = [self._band(x) for x in range(0, 130, 10)]
+        solid = loft(sections)
+        _assert_valid(solid)
+        # OpenCASCADE: 145642.81, one wall per edge and two caps
+        assert solid.volume == pytest.approx(145642.81, rel=1e-5)
+        assert len(solid.faces()) == 6
