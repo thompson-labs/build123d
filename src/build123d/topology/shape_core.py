@@ -49,6 +49,7 @@ from __future__ import annotations
 import copy
 from enum import Enum
 import itertools
+import json
 import warnings
 from abc import ABC, abstractmethod
 from collections import deque
@@ -4484,16 +4485,36 @@ def _gauss_points(count: int = 24) -> tuple[np.ndarray, np.ndarray]:
     return np.polynomial.legendre.leggauss(count)
 
 
+def _integration_pieces(
+    edge: Any, start: float, end: float, least: int = 8
+) -> list[tuple[float, float]]:
+    """The parameter ranges an edge's curve is integrated over: its knot
+    spans, where the curve is smooth, each cut into equal parts so that
+    there are at least ``least`` in all"""
+    try:
+        record = json.loads(kernel.to_free(edge).to_record_json())
+        knots = record.get("curve", {}).get("knots") or []
+    except (kernel.KernelError, ValueError, TypeError, AttributeError):
+        knots = []
+    inside = sorted({float(k) for k in knots if start < k < end})
+    breaks = [start, *inside, end]
+    spans = list(zip(breaks, breaks[1:]))
+    cuts = max(1, -(-least // len(spans)))
+    return [
+        (low + (high - low) * i / cuts, low + (high - low) * (i + 1) / cuts)
+        for low, high in spans
+        for i in range(cuts)
+    ]
+
+
 def _edge_properties(edge: Any) -> tuple[float, np.ndarray]:
     """Length and centre of an edge's curve, integrated along its parameter"""
     start, end = edge.interval
     nodes, weights = _gauss_points()
-    pieces = 8
     length = 0.0
     moment = np.zeros(3)
-    step = (end - start) / pieces
-    for piece in range(pieces):
-        low = start + piece * step
+    for low, high in _integration_pieces(edge, start, end):
+        step = high - low
         for node, weight in zip(nodes, weights):
             t = low + (node + 1.0) * step / 2.0
             speed = float(np.linalg.norm(edge.derivative_at(t)))
