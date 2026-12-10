@@ -40,6 +40,7 @@ license:
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -761,28 +762,119 @@ def _parallel(a: Any, b: Any) -> bool:
 
 
 def _one_surface(first: Any, second: Any, scale: float) -> bool:
-    """Can two recognised surfaces be one, judged loosely: True unless both
-    are analytic and of different kinds, axes or radii"""
+    """Can two recognised surfaces be one, judged loosely: True unless they are
+    of different kinds one of which is analytic, or analytic surfaces of one
+    kind with different axes, centres or radii
+
+    A face the recogniser leaves a spline lies on no analytic surface (it
+    would be recognised as that surface), and the kernel's merge does not
+    take a spline face into an analytic one.
+    """
     if first.kind != second.kind:
-        return first.kind not in _ANALYTIC or second.kind not in _ANALYTIC
+        return first.kind not in _ANALYTIC and second.kind not in _ANALYTIC
     tolerance = 1e-3 * scale
     if first.kind == "plane":
         return _parallel(first.axis, second.axis)
     if first.kind == "cylinder":
-        return _parallel(first.axis, second.axis) and _close(
-            first.radius, second.radius, tolerance
+        return (
+            _parallel(first.axis, second.axis)
+            and _close(first.radius, second.radius, tolerance)
+            and _on_axis(second.origin, first.origin, first.axis, tolerance)
         )
     if first.kind == "cone":
-        return _parallel(first.axis, second.axis) and _close(
-            first.half_angle, second.half_angle, 1e-3
+        return (
+            _parallel(first.axis, second.axis)
+            and _close(first.half_angle, second.half_angle, 1e-3)
+            and _same_point(first.apex, second.apex, tolerance)
         )
     if first.kind == "sphere":
-        return _close(first.radius, second.radius, tolerance)
+        return _close(first.radius, second.radius, tolerance) and _same_point(
+            first.origin, second.origin, tolerance
+        )
     if first.kind == "torus":
-        return _close(first.radius, second.radius, tolerance) and _close(
-            first.minor_radius, second.minor_radius, tolerance
+        return (
+            _close(first.radius, second.radius, tolerance)
+            and _close(first.minor_radius, second.minor_radius, tolerance)
+            and _parallel(first.axis, second.axis)
+            and _same_point(first.origin, second.origin, tolerance)
         )
     return True
+
+
+def _same_point(a: Any, b: Any, tolerance: float) -> bool:
+    """Are two points one, or is either unknown"""
+    if a is None or b is None:
+        return True
+    return float(np.linalg.norm(np.subtract(a, b, dtype=float))) <= tolerance
+
+
+def _on_axis(point: Any, origin: Any, axis: Any, tolerance: float) -> bool:
+    """Does a point lie on the line through ``origin`` along ``axis``, or is
+    any of them unknown"""
+    if point is None or origin is None or axis is None:
+        return True
+    offset = np.subtract(point, origin, dtype=float)
+    direction = np.asarray(axis, dtype=float)
+    direction = direction / np.linalg.norm(direction)
+    across = offset - direction * float(np.dot(offset, direction))
+    return float(np.linalg.norm(across)) <= tolerance
+
+
+def _is_seam(edge: Any, face: Any) -> bool:
+    """Does an edge lie where a face's surface closes on itself: on the first
+    parameter line of a direction in which the surface's two ends meet"""
+    (u0, u1), (v0, v1) = face.uv_bounds()
+    start, end = edge.interval
+    points = [
+        np.asarray(edge.point_at(start + (end - start) * f)) for f in (0.25, 0.75)
+    ]
+    size = max(1.0, float(max(np.max(np.abs(p)) for p in points)))
+    tolerance = 1e-6 * size
+    lines = (
+        (lambda w: face.point_at(u0, w), lambda w: face.point_at(u1, w), v0, v1),
+        (lambda w: face.point_at(w, v0), lambda w: face.point_at(w, v1), u0, u1),
+    )
+    for first, last, low, high in lines:
+        if high <= low:
+            continue
+        samples = np.linspace(low, high, 33)
+        ends_meet = all(
+            float(np.linalg.norm(np.subtract(first(w), last(w)))) <= tolerance
+            for w in samples[::8]
+        )
+        if not ends_meet:
+            continue
+        line = np.array([first(w) for w in samples], dtype=float)
+        if all(_near_line(p, first, samples, line, tolerance) for p in points):
+            return True
+    return False
+
+
+def _near_line(
+    point: np.ndarray,
+    along: Any,
+    samples: np.ndarray,
+    line: np.ndarray,
+    tolerance: float,
+) -> bool:
+    """Is a point within ``tolerance`` of the curve ``along(w)``, sampled at
+    ``samples`` as ``line``: the nearest sample refined by golden section"""
+    nearest = int(np.argmin(np.linalg.norm(line - point, axis=1)))
+    low = samples[max(nearest - 1, 0)]
+    high = samples[min(nearest + 1, len(samples) - 1)]
+    ratio = (math.sqrt(5) - 1) / 2
+
+    def distance(w: float) -> float:
+        return float(np.linalg.norm(np.subtract(along(w), point)))
+
+    for _ in range(40):
+        a = high - ratio * (high - low)
+        b = low + ratio * (high - low)
+        if distance(a) < distance(b):
+            high = b
+        else:
+            low = a
+    return distance((low + high) / 2) <= tolerance
 
 
 def _may_merge(body: Body) -> bool:
@@ -803,9 +895,13 @@ def _may_merge(body: Body) -> bool:
             on = [face.index for face in edge.faces()]
             sides[edge.index] = frozenset(on)
             if len(set(on)) == 1:
-                # a seam of a periodic face of a solid: no other face to merge
-                # with; anything else (a slit, a sheet's rim) goes to the kernel
-                if body.kind != "solid" or kinds[on[0]].kind not in _PERIODIC:
+                # a seam of a face of a solid, where the surface closes on
+                # itself (a periodic surface's, or a spline's closed round, as
+                # a swept tube's): no other face to merge with; anything else
+                # (a slit, a sheet's rim) goes to the kernel
+                if body.kind != "solid" or not (
+                    kinds[on[0]].kind in _PERIODIC or _is_seam(edge, faces[on[0]])
+                ):
                     return True
             elif len(on) != 2 or _one_surface(kinds[on[0]], kinds[on[1]], scale):
                 return True

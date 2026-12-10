@@ -212,3 +212,44 @@ class TestPlacedEmptiness:
         assert moved
         assert not moved.wrapped.is_resolved
         assert moved.volume == pytest.approx(6)
+
+
+class TestMergePrecheck:
+    """After a boolean the kernel's face merge is asked for only where two
+    faces could lie on one surface: it proves its input and its result, and
+    costs far more than the look that rules it out"""
+
+    def _body(self, shape):
+        return _kernel.bodies(shape.wrapped, "merge")[0]
+
+    def test_swept_tube_has_nothing_to_merge(self):
+        from build123d.topology import history
+
+        path = Spline((0, 0, 0), (10, 5, 0), (20, 0, 5))
+        tube = sweep(Plane(path.location_at(0)) * Circle(1), path)
+        # a spline face closed on itself round its seam, between two caps
+        assert not history._may_merge(self._body(tube))
+
+    def test_pins_of_one_radius_on_different_axes(self):
+        from build123d.topology import history
+
+        # two pins of one radius side by side, touching along a line, fused:
+        # their cylinders share an edge but not an axis
+        pins = Cylinder(1, 4) + Pos(2, 0, 0) * Cylinder(1, 4)
+        body = self._body(pins)
+        merged = history.merged_faces(body)
+        assert merged is None
+        assert not history._may_merge(body)
+
+    def test_one_surface_needs_one_axis(self):
+        from build123d.topology import history
+
+        def surface(shape):
+            face = shape.faces().filter_by(GeomType.CYLINDER)[0]
+            return _kernel.surface_type(face.wrapped)
+
+        here = surface(Cylinder(1, 4))
+        half = surface(Rot(0, 0, 90) * Cylinder(1, 6, arc_size=180, align=None))
+        beside = surface(Pos(2, 0, 0) * Cylinder(1, 4))
+        assert history._one_surface(here, half, 10)
+        assert not history._one_surface(here, beside, 10)
