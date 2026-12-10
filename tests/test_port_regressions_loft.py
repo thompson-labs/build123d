@@ -147,6 +147,22 @@ class TestToVertex:
         assert solid.volume == pytest.approx(3653.255, rel=1e-6)
 
 
+class TestBetweenVertices:
+    def test_ruled_double_cone(self):
+        """Ruled, a circle between two vertices is two cones"""
+        solid = loft([Vertex(0, 0, -10), Circle(10), Vertex(0, 0, 20)], ruled=True)
+        _assert_valid(solid)
+        assert solid.volume == pytest.approx(math.pi * 100 * 30 / 3, rel=1e-6)
+
+    def test_smooth_through_sections(self):
+        sections = [Circle(10), Plane.XY.offset(10) * Rectangle(15, 12)]
+        solid = loft([Vertex(0, 0, -10)] + sections + [Vertex(0, 0, 20)])
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        bbox = solid.bounding_box()
+        assert (bbox.min.Z, bbox.max.Z) == pytest.approx((-10, 20))
+
+
 class TestSingleClosedCurves:
     """Sections of one closed curve each that are not star-shaped about
     their centres"""
