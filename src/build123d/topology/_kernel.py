@@ -1066,7 +1066,8 @@ def surface_type(value: Any) -> Any:
     tolerance: the recogniser misses some trimmed rational cylinders (the
     side of an arc mirrored in a sketch and extruded). A sphere it finds
     only within the tolerance is tested against the cone through the
-    samples, which is taken where it fits far closer.
+    samples, which is taken where it fits far closer; a blend it does not
+    recognise is tested against that cone too.
     """
     view = face_view(value)
     found = view.surface_type(GEOM_TYPE_TOLERANCE)
@@ -1078,7 +1079,12 @@ def surface_type(value: Any) -> Any:
         # the recogniser tries a sphere before a cone and takes the first
         # within the tolerance: a narrow band of a cone (a small chamfer
         # round a hole) is within it of a sphere too
-        cone = _fitted_cone(view, found)
+        cone = _fitted_cone(view, found.stored, found)
+        if cone is not None:
+            return cone
+    if found.kind == "blend":
+        # a chamfer along part of a circle that the recogniser misses
+        cone = _fitted_cone(view, found.stored)
         if cone is not None:
             return cone
     return found
@@ -1154,10 +1160,12 @@ def _fitted_cylinder(view: Any, stored: str) -> FittedSurfaceType | None:
     )
 
 
-def _fitted_cone(view: Any, sphere: Any) -> FittedSurfaceType | None:
-    """The cone through the samples of a face the recogniser read as a
-    sphere within the tolerance, if they lie within the tolerance of it and
-    far closer to it than to that sphere"""
+def _fitted_cone(
+    view: Any, stored: str, sphere: Any = None
+) -> FittedSurfaceType | None:
+    """The cone through a face's samples, if they lie within the recognition
+    tolerance of it and, given the sphere the recogniser read the face as,
+    far closer to the cone than to that sphere"""
     try:
         (u0, u1), (v0, v1) = view.uv_bounds()
         grid = [(u, v) for u in np.linspace(u0, u1, 9) for v in np.linspace(v0, v1, 9)]
@@ -1166,13 +1174,17 @@ def _fitted_cone(view: Any, sphere: Any) -> FittedSurfaceType | None:
     except (KernelError, ValueError, TypeError):
         return None
     lengths = np.linalg.norm(normals, axis=1)
-    if sphere.origin is None or sphere.radius is None or np.any(lengths < 1e-12):
+    if np.any(lengths < 1e-12):
         return None
     normals /= lengths[:, None]
-    off_sphere = np.abs(
-        np.linalg.norm(points - np.asarray(sphere.origin, dtype=float), axis=1)
-        - float(sphere.radius)
-    ).max()
+    off_sphere = np.inf
+    if sphere is not None:
+        if sphere.origin is None or sphere.radius is None:
+            return None
+        off_sphere = np.abs(
+            np.linalg.norm(points - np.asarray(sphere.origin, dtype=float), axis=1)
+            - float(sphere.radius)
+        ).max()
     # a cone's normals all make one angle with its axis, which is square to
     # their spread; the spread must be two-dimensional to fix the axis
     _, spread, frame = np.linalg.svd(normals - normals.mean(axis=0))
@@ -1199,7 +1211,7 @@ def _fitted_cone(view: Any, sphere: Any) -> FittedSurfaceType | None:
         tuple(float(v) for v in apex),
         tuple(float(v) for v in axis),
         0.0,
-        sphere.stored,
+        stored,
         half_angle=half_angle,
         apex=tuple(float(v) for v in apex),
     )

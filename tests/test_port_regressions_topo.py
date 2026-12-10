@@ -33,3 +33,25 @@ class TestNarrowChamferCone:
         ball = fillet(Box(4, 4, 4).edges(), 0.5)
         assert len(ball.faces().filter_by(GeomType.SPHERE)) == 8
         assert not ball.faces().filter_by(GeomType.CONE)
+
+    def test_chamfer_along_part_of_a_circle_is_a_cone(self):
+        """A chamfer along the arcs a notch leaves of a hole's rim is cones,
+        however the arcs are split"""
+        with BuildPart() as part:
+            Cylinder(27, 22)
+            Cylinder(10, 24, mode=Mode.SUBTRACT)
+            with Locations((0, 12, 0)):
+                Box(6, 7, 24, mode=Mode.SUBTRACT)
+        rims = [
+            e
+            for e in part.part.edges().filter_by(GeomType.CIRCLE)
+            if e.radius == pytest.approx(10)
+        ]
+        cut = chamfer(rims, 0.7)
+        assert not cut.faces().filter_by(GeomType.BSPLINE)
+        cones = cut.faces().filter_by(GeomType.CONE)
+        assert len(cones) >= 2
+        for cone in cones:
+            assert abs(cone.semi_angle) == pytest.approx(45, abs=1e-4)
+        # the two chamfer faces upstream makes, 58.351 each
+        assert sum(f.area for f in cones) == pytest.approx(2 * 58.351, rel=1e-4)
