@@ -199,6 +199,36 @@ def _line_pieces(pieces: list) -> list[_Piece]:
     return runs
 
 
+def _beyond_visible(edge: Any, visible: list, tolerance: float) -> Any:
+    """``edge``, a hidden line, without a stretch at either end that a
+    visible line draws
+
+    Where two unfused bodies share an edge, each body's copy carries its own
+    estimate of where the edge passes out of sight; a hidden piece can then
+    start a little before the visible piece of the other copy ends.
+    """
+    box = edge.bounding_box(optimal=False)
+    for line in visible:
+        if not box.intersects(line.bounding_box(optimal=False), tolerance):
+            continue
+        for at_end in (0.0, 1.0):
+            if line.distance_to(edge @ at_end) > tolerance:
+                continue
+            for point in (line @ 0, line @ 1):
+                if edge.distance_to(point) > tolerance:
+                    continue
+                cut = edge.param_at_point(point)
+                if not 1e-9 < cut < 1.0 - 1e-9:
+                    continue
+                # the stretch between is the visible line's, not a gap
+                if line.distance_to(edge @ ((cut + at_end) / 2)) > tolerance:
+                    continue
+                edge = edge.trim(cut, 1.0) if at_end == 0.0 else edge.trim(0.0, cut)
+                box = edge.bounding_box(optimal=False)
+                break
+    return edge
+
+
 def _edges_of(value: Any) -> list:
     if isinstance(value, kernel.WIRES):
         return [(edge, True) for edge in kernel.wire_edges(value)]
@@ -448,19 +478,11 @@ def drawing_view(
     lines = view_lines(shape, eye - centre, up, centre, focus)
 
     tolerance = one_d.TOLERANCE
-    settled_visible = [e.to_analytic() for e in lines.visible]
-    settled_hidden = [e.to_analytic() for e in lines.hidden + lines.hidden_smooth]
-    # A covered piece lies on another body's line, where the kernel can't
-    # tell the two apart; where that line is drawn, visible or hidden, its
-    # own visibility stands (a piece of the join between two unfused parts
-    # would otherwise carry the covered copy's less certain split point)
-    drawn = one_d._merge_edges(settled_visible + settled_hidden, tolerance)
-    visible = settled_visible + one_d._drop_subset_edges(
-        [e.to_analytic() for e in lines.covered_visible], drawn, tolerance
-    )
-    hidden = settled_hidden + one_d._drop_subset_edges(
-        [e.to_analytic() for e in lines.covered_hidden], drawn, tolerance
-    )
+    visible = [e.to_analytic() for e in lines.visible + lines.covered_visible]
+    hidden = [
+        e.to_analytic()
+        for e in lines.hidden + lines.hidden_smooth + lines.covered_hidden
+    ]
     # The same line can be drawn more than once: in the pieces of an edge, as
     # the join of unfused parts, or hidden under a visible line. Keep each
     # line once, as visible or as hidden.
@@ -469,4 +491,5 @@ def drawing_view(
     )
     hidden = one_d._drop_subset_edges(hidden, visible, tolerance)
     hidden = one_d._merge_edges(hidden, tolerance)
+    hidden = [_beyond_visible(edge, visible, tolerance) for edge in hidden]
     return one_d.DrawingViewOutput(ShapeList(visible), ShapeList(hidden))
