@@ -78,7 +78,7 @@ class BuildLineTests(unittest.TestCase):
 
         self.assertEqual(len(outer_builder.edges()), 1)
 
-    @pytest.mark.kernel_gap("shared-vertices", reason="free edges in a line share no vertices, so a joint end counts twice")
+    @pytest.mark.kernel_gap("history", reason="the vertices the last operation made")
     def test_basic_functions(self):
         """Test creating a line and returning properties and methods"""
         with BuildLine() as test:

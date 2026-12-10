@@ -85,10 +85,12 @@ from build123d.geometry import (
     ColorLike,
     Location,
     Plane,
+    TOLERANCE,
     Vector,
     VectorLike,
     to_align_offset,
 )
+from build123d.topology import _kernel as kernel
 from build123d.topology import (
     ShapeHistory,
     Compound,
@@ -205,6 +207,25 @@ def _normalize_placements(
         else:
             raise ValueError(f"Builder does not accept placement {type(placement)}")
     return tuple(normalized) if normalized else (Location(),)
+
+
+def _joined_vertices(vertices: Iterable[Vertex]) -> list[Vertex]:
+    """The vertices with the free ones that coincide taken once
+
+    Edges added to a builder are fused, which joins the ends that meet into one
+    vertex. Free edges share no vertex objects, so ends that meet are joined
+    here by position.
+    """
+    kept: list[Vertex] = []
+    free: list[Vector] = []
+    for vertex in vertices:
+        if isinstance(vertex.wrapped, kernel.Point):
+            at = Vector(vertex)
+            if any((at - other).length <= TOLERANCE for other in free):
+                continue
+            free.append(at)
+        kept.append(vertex)
+    return kept
 
 
 class Builder(ABC, Generic[ShapeT]):
@@ -785,7 +806,7 @@ class Builder(ABC, Generic[ShapeT]):
                 vertex_list.extend(obj_edge.vertices())
         else:
             return self._selected(Vertex, select)
-        return ShapeList(dict.fromkeys(vertex_list))
+        return ShapeList(_joined_vertices(dict.fromkeys(vertex_list)))
 
     def vertex(self, select: Select = Select.ALL) -> Vertex:
         """Return Vertex
