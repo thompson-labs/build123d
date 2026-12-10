@@ -107,6 +107,7 @@ from .constrained_lines import (
 from . import _evaluate as _ev
 from . import _kernel as kernel
 from . import _hidden_lines
+from . import _interpolate
 from ._kernel import Chain, gap
 from .shape_core import (
     TOPODS,
@@ -839,24 +840,6 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
         _on_curve(_xyz(inner.position_at(i / 128)), outer_curve, tolerance)
         for i in range(1, 128, 2)
     )
-
-
-def _on_chord_lengths(curve: kernel.Curve, points: list[Vector]) -> kernel.Curve:
-    """An interpolated spline with its parameter running from 0 to the sum
-    of the distances between the points it passes through, as on
-    OpenCASCADE, rather than from 0 to 1; the curve is unchanged"""
-    total = sum((b - a).length for a, b in zip(points, points[1:]))
-    record = json.loads(curve.to_record_json())
-    knots = record["curve"].get("knots")
-    low, high = curve.interval
-    if not knots or total <= 0 or (low, high) != (0.0, 1.0):
-        return curve
-    record["curve"]["knots"] = [k * total for k in knots]
-    record["interval"] = [low * total, high * total]
-    try:
-        return kernel.Curve.from_record_json(json.dumps(record))
-    except (kernel.KernelError, ValueError):
-        return curve
 
 
 def _native_derivative(edge: Any, parameter: float, order: int) -> np.ndarray:
@@ -3562,23 +3545,16 @@ class Edge(Mixin1D[Any]):
         Returns:
             Edge: the spline
         """
-        del tol  # the kernel interpolates to its own tolerance
         point_vectors = [Vector(point) for point in points]
-        if len(point_vectors) < 2:
-            raise ValueError("B-spline interpolation needs at least two points")
-        if parameters is not None:
-            if len(parameters) != (len(point_vectors) + periodic):
-                raise ValueError(
-                    "There must be one parameter for each interpolation point "
-                    "(plus one if periodic), or none specified. Parameter count: "
-                    f"{len(parameters)}, point count: {len(point_vectors)}"
-                )
-            raise gap(
-                "spline-interpolation", "a spline interpolated at given parameters"
+        if parameters is not None and len(parameters) != (
+            len(point_vectors) + periodic
+        ):
+            raise ValueError(
+                "There must be one parameter for each interpolation point "
+                "(plus one if periodic), or none specified. Parameter count: "
+                f"{len(parameters)}, point count: {len(point_vectors)}"
             )
-        if periodic:
-            raise gap("spline-interpolation", "a periodic interpolated spline")
-        start_tangent = end_tangent = None
+        tangent_vectors = None
         if tangents:
             tangent_vectors = [None if v is None else Vector(v) for v in tangents]
             if len(tangent_vectors) != 2 and len(tangent_vectors) != len(
@@ -3589,32 +3565,23 @@ class Edge(Mixin1D[Any]):
                     f"or just two end point tangents. Tangent count: "
                     f"{len(tangent_vectors)}, point count: {len(point_vectors)}"
                 )
-            if len(tangent_vectors) > 2 and any(
-                v is not None for v in tangent_vectors[1:-1]
-            ):
-                raise gap(
-                    "spline-interpolation",
-                    "a spline interpolated with a tangent at every point",
-                )
-            if not scale:
-                raise gap(
-                    "spline-interpolation",
-                    "a spline interpolated with tangents of a given magnitude",
-                )
-            first, last = tangent_vectors[0], tangent_vectors[-1]
-            start_tangent = None if first is None else _xyz(first)
-            end_tangent = None if last is None else _xyz(last)
-        degree = 3 if start_tangent or end_tangent else min(3, len(point_vectors) - 1)
         try:
-            curve, _deviation = kernel.Curve.interpolate(
+            poles, knots = _interpolate.interpolate(
                 [_xyz(p) for p in point_vectors],
-                degree=degree,
-                start_tangent=start_tangent,
-                end_tangent=end_tangent,
+                (
+                    None
+                    if tangent_vectors is None
+                    else [None if v is None else _xyz(v) for v in tangent_vectors]
+                ),
+                periodic=periodic,
+                parameters=parameters,
+                scale=scale,
+                tolerance=tol,
             )
-        except kernel.KernelError as exc:
+            curve = kernel.Curve.bspline(poles, knots)
+        except (_interpolate.InterpolationError, kernel.KernelError) as exc:
             raise ValueError("B-spline interpolation failed") from exc
-        return cls(_on_chord_lengths(curve, point_vectors))
+        return cls(curve)
 
     @classmethod
     def make_bspline(
