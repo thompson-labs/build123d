@@ -30,11 +30,13 @@ import pytest
 import math
 import unittest
 
-from build123d.build_enums import GeomType
+from build123d.build_enums import Align, GeomType
 from build123d.geometry import Axis, Color, Plane, Pos, Rot, Vector
 from build123d.objects_curve import JernArc, Polyline, Spline
 from build123d.objects_sketch import Circle, Rectangle
-from build123d.operations_generic import sweep
+from build123d.operations_generic import mirror, sweep
+from build123d.operations_sheet import unfold
+from build123d.sheet_utils import SheetMetalParameters
 from build123d.topology import Compound, Edge, Face, Shell, SkipClean, Solid, Wire
 from build123d.topology.history import ShapeHistory
 
@@ -233,6 +235,17 @@ class TestShellAdd(unittest.TestCase):
         self.assertSewn(Shell([left]) + right, 1)
         with SkipClean():
             self.assertSewn(Shell([left]) + right, 2)
+
+    def test_merged_face_keeps_the_first_frame(self):
+        """A face merged from coplanar faces is framed as the first of them, so
+        a sheet and its mirror image unfold along the first one's x"""
+        half = Shell(Rectangle(80, 40, align=(Align.MIN, Align.CENTER)).face())
+        whole = half + mirror(half, about=Plane.YZ)
+        self.assertSewn(whole, 1)
+        flat = unfold(whole, SheetMetalParameters(thickness=1, bend_radius=1)).flat
+        size = flat.bounding_box().size
+        self.assertAlmostEqual(size.X, 160, 5)
+        self.assertAlmostEqual(size.Y, 40, 5)
 
     def test_disjoint_faces_raise(self):
         """Silently returning a Compound would make the result type depend on

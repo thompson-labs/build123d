@@ -653,6 +653,29 @@ values only:
   walls meet once offset), `history` (what an operation did to a vertex)
   and `unfold`.
 
+### Split pieces, merged faces and face order
+
+- **Split pieces.** A face or sketch split by a plane with `Keep.BOTH` or
+  `Keep.ALL` gives each side as its own sheet; the pieces are then sewn into
+  one body and returned as its faces (`shape_core._faces_joined`), so the
+  sides share the edge they were cut along, as upstream's splitter leaves
+  them. A shell's pieces cannot: a kernel shell is a connected set of faces,
+  so shells sharing an edge would be one shell. A compound of the shells a
+  split gives counts each cut edge (and its two vertices) once per side.
+- **Merged faces keep the first frame.** `Shell +` sews and cleans; the
+  kernel's merge of coplanar faces keeps the surface of any one of them,
+  where upstream's unify keeps the first one's. `two_d._on_first_frames`
+  puts each merged planar face back on the frame of the first given face it
+  covers (`_sheets.reframe`), so a sheet plus its mirror image unfolds along
+  the first half's x as upstream.
+- **Face order.** The kernel's sewing orders a sheet's faces its own way,
+  not upstream's (which follows its sewing's walk from the first face), so
+  a selection that falls back on face order for ties (`group_by` of two
+  symmetric faces, say) can pick the other one.
+- **T-junctions.** Where a face's vertex lies on another face's edge (a
+  teardrop hem's return touching the plate), the kernel's sewing splits the
+  edge there; upstream's leaves it whole.
+
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
 `topology/history.py` keeps what an operation did to its inputs' sub-shapes

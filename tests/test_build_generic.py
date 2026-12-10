@@ -1118,6 +1118,19 @@ class SplitReturnTypeTests(unittest.TestCase):
         self.assertEqual(len(result.faces()), 2)
         self.assertAlmostEqual(result.area, 100, 5)
 
+    def test_both_halves_share_the_cut(self):
+        """The faces either side of the cut share the edge they were cut along"""
+        result = split(Rectangle(80, 40), Plane.YZ.offset(20), keep=Keep.BOTH)
+        self.assertEqual(len(result.faces()), 2)
+        self.assertEqual(len(result.edges()), 7)
+        self.assertEqual(len(result.vertices()), 6)
+        self.assertAlmostEqual(sum(e.length for e in result.edges()), 280, 5)
+        for face in result.faces():
+            self.assertAlmostEqual(face.normal_at().Z, 1, 9)
+        right, left = Rectangle(80, 40).face().split(Plane.YZ.offset(20), Keep.BOTH)
+        self.assertAlmostEqual(right.area, 800, 5)
+        self.assertAlmostEqual(left.area, 2400, 5)
+
     @pytest.mark.kernel_gap(
         "closed-sheet", reason="needs splitting the closed shell of a solid"
     )
