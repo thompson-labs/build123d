@@ -451,6 +451,17 @@ coordinates). An end left without a tangent in a list of tangents takes
 the derivative OpenCASCADE would build for it. Periodic interpolation
 raises `gap("spline-interpolation")`.
 
+### Joining ends and measuring along curves
+
+- `Wire.combine` joins ends that lie within 1e-7 of each other, however
+  small the `tol` it is given: OpenCASCADE's edge connector joins ends
+  within their vertices' tolerance, so pieces built separately (rotated
+  copies of an arc, arcs of a silhouette) close as they do upstream.
+- The length and centre of an edge are integrated span by span between
+  the knots of its curve (at least eight parts in all,
+  `shape_core._integration_pieces`): a spline joined from pieces that run
+  at very different speeds is smooth only within each span.
+
 ## 11. Files, meshes and pickles
 
 - Meshing goes through `build123d._meshing`: `mesh_bodies` / `mesh_value`
@@ -683,6 +694,20 @@ values only:
   faces touching along an edge, two cylinders), `thicken` (a sheet whose
   walls meet once offset), `history` (what an operation did to a vertex)
   and `unfold`.
+
+### Shadows and offsets with corners
+
+- A shadow loop that is all arcs of one circle (the pieces of a silhouette
+  found one by one, whose radii differ within the tolerance) is cast as the
+  whole circle fitted to points along all of them
+  (`operations_generic._whole_circle`); a shadow loop that does not close
+  is tried again with its pieces of one line or circle joined.
+- `offset` of a planar face with `Kind.INTERSECTION` or `Kind.TANGENT`
+  raises `gap("offset-extension")` where the offset must extend a curve
+  other than a line to meet its neighbour (a convex corner growing, a
+  reflex one shrinking; `_sheets.extends_a_curve`): OpenCASCADE carries an
+  arc on round its circle, the kernel's offset a line tangent to it, which
+  encloses a different area.
 
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
