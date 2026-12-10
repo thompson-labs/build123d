@@ -57,3 +57,24 @@ class TestRevolveNearAxis:
                 with BuildSketch(Plane.XZ):
                     Polygon((1e-6, -9), (9.5, -2), (12, 0), (1e-6, 0), align=None)
                 revolve(axis=Axis.Z)
+
+
+class TestSplineIsNotACircle:
+    @pytest.mark.parametrize("minor, span", [(0.8, 0.3), (0.5, 0.2)])
+    def test_short_spline_near_a_circle(self, minor, span):
+        """A short polynomial spline through points of an ellipse stays
+        within 1e-4 of some circle, but it is no circle: its geom_type stays
+        BSPLINE, as upstream, so selecting edges by type finds it."""
+        points = [
+            (math.cos(a), minor * math.sin(a), 0)
+            for a in (span * (k / 3 - 1) for k in range(7))
+        ]
+        edge = Edge.make_spline(points)
+        assert edge.geom_type == GeomType.BSPLINE
+
+    def test_chamfered_rims_stay_circles(self):
+        """The kernel keeps a chamfered rim as a close polynomial spline; it
+        still reads as the circle it is"""
+        part = chamfer(Cylinder(5, 10).edges(), 1)
+        circles = part.edges().filter_by(GeomType.CIRCLE)
+        assert sorted(round(e.radius, 6) for e in circles) == [4, 4, 5, 5]
