@@ -280,7 +280,10 @@ def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
     the start of the other: collinear lines as one line, and splines that
     carry on smoothly as one spline, as OpenCASCADE's clean concatenates
     them; None for any other pair"""
-    kinds = [kernel.curve_type(c).kind for c in (first, second)]
+    # the kernel's own reading, not a polynomial spline that only lies
+    # within the recognition tolerance of a circle (a glyph's Bézier): OCCT
+    # keeps such a spline a spline and joins it
+    kinds = [c.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind for c in (first, second)]
     end = np.asarray(first.end_point, dtype=float)
     if float(np.linalg.norm(end - np.asarray(second.start_point, dtype=float))) > tolerance:
         return None
