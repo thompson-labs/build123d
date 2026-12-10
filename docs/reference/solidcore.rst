@@ -169,7 +169,7 @@ message ends with the gap's id in brackets, which is also
     * - ``uv-face``, ``uv-write``, ``uv-tessellation``
       - writing shapes into a face's parameter space, and parameter-space copies the kernel does not provide
     * - ``loft-matching``
-      - a loft through sections with different numbers of edges that are not planar, have pieces that can't be fitted closely, or come out as walls the kernel can't orient
+      - a loft through sections with different numbers of edges that are not planar, have pieces that can't be fitted closely, or come out as walls the kernel can't orient or check
     * - ``extrude-until``, ``draft``, ``thicken``, ``unfold``
       - extrusions stopped by a target they reach round; drafts of faces the kernel cannot offset; sheets whose walls meet once thickened; unfolding anything but planes and cylinders
     * - ``seam-vertex``, ``merge-faces``, ``heal``, ``to-splines``, ``convexity``
