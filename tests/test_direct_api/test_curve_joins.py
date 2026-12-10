@@ -23,6 +23,7 @@ license:
 import pytest
 
 from build123d import (
+    Axis,
     BlendCurve,
     BuildLine,
     BuildSketch,
@@ -37,6 +38,7 @@ from build123d import (
     HyperbolicCenterArc,
     Line,
     Plane,
+    Pos,
     RadiusArc,
     Spline,
     make_face,
@@ -76,6 +78,16 @@ def test_face_joins_smooth_splines():
     assert club.sketch.area == pytest.approx(71447.8, abs=1e-6)
 
 
+@pytest.mark.parametrize("turn, edges", [(0.0, 2), (1e-7, 3)])
+def test_face_joins_splines_only_where_tangents_agree(turn, edges):
+    """Where a loop's splines meet with their tangents a little apart (more
+    than OCCT's angular precision) a boolean leaves them two edges"""
+    first = Bezier((0, 0), (5, 0), (10, 5), (10, 10))
+    second = Bezier((10, 10), (0, 12), (-5, turn * 5), (0, 0))
+    face = make_face(Curve([first, second])) - Pos(4, 3) * Circle(1)
+    assert len(face.edges()) == edges
+
+
 def test_closed_wire_joins_splines_through_its_start():
     powerup = Spline(
         (0, 0, 0), (50, 0, 50), (100, 0, 0), tangents=((1, 0, 0), (1, 0, 0))
@@ -95,6 +107,8 @@ def test_hyperbola_type():
     assert arc.geom_type == GeomType.HYPERBOLA
     assert arc.reversed().geom_type == GeomType.HYPERBOLA
     assert arc.mirror(Plane.YZ).geom_type == GeomType.HYPERBOLA
+    limited = HyperbolicCenterArc((0, 0), 2, 1, 0, arc_size=Axis((0, 1), (1, 0)))
+    assert limited.geom_type == GeomType.HYPERBOLA
     # a weighted span made from poles is a spline, though it is a hyperbola
     poles = Edge.make_bspline(
         [(0, 0), (1, 1), (2, 0)], [0, 0, 0, 1, 1, 1], degree=2, weights=[1, 2, 1]
