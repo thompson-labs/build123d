@@ -337,7 +337,6 @@ class TestEdgeGeomEqualBSpline:
         e2 = s2.edge()
         assert e1.geom_equal(e2)
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
     def test_different_periodicity(self):
         """BSplines with different periodicity (periodic vs non-periodic)."""
         # Same control points, different periodicity

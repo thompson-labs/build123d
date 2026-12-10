@@ -90,8 +90,7 @@ class BuildLineTests(unittest.TestCase):
             self.assertEqual(len(test.edges(Select.LAST)), 1)
             self.assertEqual(len(test.edges(Select.ALL)), 2)
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="a spline with tangents of a given magnitude")
-    def test_canadian_flag(self):
+        def test_canadian_flag(self):
         """Test many of the features by creating a Canadian flag maple leaf"""
         with BuildSketch() as leaf:
             with BuildLine() as outline:
@@ -116,8 +115,7 @@ class BuildLineTests(unittest.TestCase):
             make_face(leaf.pending_edges)
         self.assertAlmostEqual(leaf.sketch.area, 0.2741600685288115, 5)
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="a spline with tangents of a given magnitude")
-    def test_three_d(self):
+        def test_three_d(self):
         """Test 3D lines with a helix"""
         with BuildLine() as roller_coaster:
             powerup = Spline(

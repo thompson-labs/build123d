@@ -1267,20 +1267,44 @@ def straight_chamfer(
     return sc.Wire(lines, sequence=True)
 
 
-def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:
+def _smooth_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
+    """Two splines that meet end to start and run on smoothly, as one spline
+    (OpenCASCADE's clean of a face joins them); None otherwise"""
+    # pylint: disable-next=import-outside-toplevel
+    from .one_d import _smooth_join
+
+    if np.linalg.norm(np.subtract(one.end_point, other.start_point)) > 1e-7:
+        return None
+    if any(
+        kernel.curve_type(c).kind in ("line", "circle", "ellipse") for c in (one, other)
+    ):
+        return None
+    return _smooth_join(one, other)
+
+
+def tidied_loop(
+    wire: sc.Wire, tolerance: float = 1e-7, splines: bool = False
+) -> sc.Wire:
     """A loop without the zero-length curves a round can leave where it takes
     a whole curve, and with the pieces of one line or one circle that meet
-    made one"""
+    made one; with ``splines``, also splines that run on smoothly"""
+
+    def joined(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
+        both = _joined_pair(one, other)
+        if both is None and splines:
+            both = _smooth_pair(one, other)
+        return both
+
     curves = [c for c in wire.curves if c.length() > tolerance]
     merged: list[sc.Curve] = []
     for curve in curves:
-        both = _joined_pair(merged[-1], curve) if merged else None
+        both = joined(merged[-1], curve) if merged else None
         if both is not None:
             merged[-1] = both
         else:
             merged.append(curve)
     if len(merged) > 1 and wire.is_closed:
-        both = _joined_pair(merged[-1], merged[0])
+        both = joined(merged[-1], merged[0])
         if both is not None:
             merged[0] = both
             merged.pop()
@@ -1303,7 +1327,7 @@ def tidied_sheet(sheet: Body) -> Body:
         # a loop whose edges meet only within the body's own tolerance, as
         # where a boolean joined fitted curves, is left as it is
         return sheet
-    tidied = [tidied_loop(wire) for wire in loops]
+    tidied = [tidied_loop(wire, splines=True) for wire in loops]
     if all(a is b for a, b in zip(tidied, loops)):
         return sheet
     try:

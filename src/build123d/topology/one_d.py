@@ -232,6 +232,16 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
                 merged[-1] = joined
                 continue
         merged.append(edge)
+    if (
+        len(merged) > 1
+        and merged[-1].geom_type == merged[0].geom_type == GeomType.BSPLINE
+    ):
+        # a smooth run of splines through where a closed wire starts
+        joined_curve = _smooth_join(
+            _curve_of(merged[-1].wrapped), _curve_of(merged[0].wrapped)
+        )
+        if joined_curve is not None:
+            return [Edge(joined_curve)] + merged[1:-1]
     if len(merged) > 1 and _same_domain(merged[-1], merged[0]):
         # the last run closes up onto the first, as a whole circle does
         joined = merged[-1].merge(merged[0])
