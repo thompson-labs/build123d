@@ -1,0 +1,158 @@
+"""
+Regression tests for lofts through sections with different numbers of edges.
+
+Each test is a minimal repro, written in build123d's own terms, of a loft
+that the solidcore port refused or built wrong while stock build123d built
+it. Reference volumes from OpenCASCADE's loft are quoted where the shapes
+are not known exactly; the port's smooth loft is not expected to equal it
+to the last digit (its skin is fitted differently), only to pass through
+every section without twisting.
+"""
+
+import pytest
+
+from build123d import *
+from build123d.topology._kernel import KernelGapError
+
+
+def _assert_through(solid: Solid, sections, tolerance=1e-6):
+    """Every section lies on the solid"""
+    for section in sections:
+        for edge in section.edges():
+            for t in (0.0, 0.13, 0.5, 0.77):
+                assert solid.distance_to(edge.position_at(t)) < tolerance
+
+
+def _assert_valid(solid: Solid):
+    assert solid.is_valid
+    assert len(solid.solids()) == 1
+    assert solid.volume > 0
+
+
+class TestThroughSeveralSections:
+    """Smooth and ruled lofts through more than two sections whose numbers
+    of edges differ"""
+
+    def test_circle_rectangle_circle(self):
+        sections = [
+            Circle(10),
+            Plane.XY.offset(10) * Rectangle(15, 12),
+            Plane.XY.offset(20) * Circle(8),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        # OpenCASCADE: 4118.81
+        assert solid.volume == pytest.approx(4118.81, rel=2e-3)
+        bbox = solid.bounding_box()
+        assert tuple(bbox.min) == pytest.approx((-10, -10, 0), abs=1e-4)
+        assert tuple(bbox.max) == pytest.approx((10, 10, 20), abs=1e-4)
+
+    def test_ruled(self):
+        """Ruled, each span is straight between its two sections: the same
+        solid as OpenCASCADE's"""
+        sections = [
+            Circle(10),
+            Plane.XY.offset(10) * Rectangle(15, 12),
+            Plane.XY.offset(20) * Circle(8),
+        ]
+        solid = loft(sections, ruled=True)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        assert solid.volume == pytest.approx(4368.3076, rel=1e-6)
+        assert solid.area == pytest.approx(1622.3578, rel=1e-6)
+
+    def test_circle_to_rounded_rectangles(self):
+        sections = [
+            Plane.XY.offset(-10) * Circle(23),
+            Plane.XY.offset(-22) * RectangleRounded(44, 54, 14),
+            Plane.XY.offset(-34) * RectangleRounded(50, 72, 10),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        bbox = solid.bounding_box()
+        assert tuple(bbox.min) == pytest.approx((-25, -36, -34), abs=1e-4)
+        assert tuple(bbox.max) == pytest.approx((25, 36, -10), abs=1e-4)
+        # symmetric: no twist moves the centre off the axis
+        assert tuple(solid.center())[:2] == pytest.approx((0, 0), abs=1e-6)
+
+    def test_polygons(self):
+        sections = [
+            RegularPolygon(10, 6),
+            Plane.XY.offset(10) * Rectangle(14, 14),
+            Plane.XY.offset(20) * RegularPolygon(8, 3),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        # OpenCASCADE: 3769.98
+        assert solid.volume == pytest.approx(3769.98, rel=2e-3)
+
+    def test_four_sections_with_ellipse(self):
+        sections = [
+            Ellipse(20, 12),
+            Plane.XY.offset(15) * RectangleRounded(30, 20, 4),
+            Plane.XY.offset(25) * Circle(9),
+            Plane.XY.offset(30) * RectangleRounded(20, 30, 6),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+
+    def test_tilted_sections(self):
+        sections = [
+            Circle(10),
+            Plane.XY.offset(10).rotated((15, 0, 0)) * Rectangle(15, 12),
+            Plane.XY.offset(22).rotated((-10, 5, 0)) * RegularPolygon(8, 5),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        # OpenCASCADE: 4152.65
+        assert solid.volume == pytest.approx(4152.65, rel=2e-3)
+
+
+class TestToVertex:
+    def test_sections_to_vertex(self):
+        sections = [
+            Circle(10),
+            Plane.XY.offset(10) * Rectangle(15, 12),
+            Plane.XY.offset(20) * Circle(8),
+        ]
+        solid = loft(sections + [Vertex(0, 0, 30)])
+        _assert_valid(solid)
+        _assert_through(solid, sections)
+        assert solid.bounding_box().max.Z == pytest.approx(30)
+        # OpenCASCADE: 5236.99
+        assert solid.volume == pytest.approx(5236.99, rel=5e-3)
+
+    def test_vertex_first(self):
+        sections = [Circle(10), Plane.XY.offset(10) * Rectangle(15, 12)]
+        solid = loft([Vertex(0, 0, -10)] + sections + [Plane.XY.offset(20) * Circle(8)])
+        _assert_valid(solid)
+        assert solid.bounding_box().min.Z == pytest.approx(-10)
+        # OpenCASCADE: 6208.98
+        assert solid.volume == pytest.approx(6208.98, rel=5e-3)
+
+    def test_ruled_to_vertex(self):
+        """Ruled, the last span is a pyramid on the divided section"""
+        solid = loft(
+            [Circle(10), Plane.XY.offset(10) * Rectangle(15, 12), Vertex(0, 0, 30)],
+            ruled=True,
+        )
+        _assert_valid(solid)
+        assert solid.volume == pytest.approx(3653.255, rel=1e-6)
+
+
+def test_refuses_walls_it_cannot_orient():
+    """A loft whose long thin walls the kernel can't orient is refused, not
+    built inside out"""
+    with pytest.raises(KernelGapError):
+        loft(
+            [
+                RegularPolygon(10, 6),
+                Plane.XY.offset(5) * RegularPolygon(8, 3),
+                Vertex(0, 0, 30),
+            ]
+        )
