@@ -374,7 +374,17 @@ class Compound(Mixin3D[Group]):
         # Outline single line text
         # offset_2d distance is radius, treat single_line_width as diameter/overall height
         if system_font.single_stroke and single_line_width > 0:
-            outline = [e.offset_2d(single_line_width / 2) for e in text_flat.edges()]
+            try:
+                outline = [
+                    e.offset_2d(single_line_width / 2) for e in text_flat.edges()
+                ]
+            except (RuntimeError, ValueError) as err:
+                # the kernel's offset of an open curve tighter than the width
+                # comes back in pieces, where OCCT trims the loops it makes
+                raise gap(
+                    "offset-2d",
+                    f"outlining strokes {single_line_width} wide",
+                ) from err
             outline = [_make_face(o.edges()) for o in outline]
             # The outlines of neighbouring strokes overlap. They are fused without
             # the fuzzy tolerance that Compound's + applies, as with it the kernel
