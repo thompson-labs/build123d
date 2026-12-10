@@ -71,6 +71,11 @@ def edge_parameter_at_length(edge: Any, distance: float) -> float:
     if distance <= 0.0 or distance >= length:
         # outside the edge: carry on along the interval in proportion
         return edge_parameter(edge, distance / length)
+    on_circle = _circle_parameter(edge, distance, True)
+    if on_circle is not None:
+        # by angle, as a point at the same distance is found: a trim there
+        # ends where that point is
+        return on_circle
     curve = edge if isinstance(edge, kernel.Curve) else edge.to_curve()
     if kernel.has_constant_speed(edge):
         # the parameter is proportional to length
