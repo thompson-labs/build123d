@@ -780,6 +780,18 @@ class TestBuildSketchObjects(unittest.TestCase):
         test = trace(line, 4)
         self.assertEqual(len(test.faces()), 1)
 
+    def test_overlapping_rings_keep_whole_arcs(self):
+        """Where rings of a grid cross, every boundary piece is an arc, even
+        one cut short beside its circle's start"""
+        with BuildSketch() as rings:
+            for count in [(2, 2), (1, 2), (2, 1), (1, 1)]:
+                with GridLocations(1, 1, *count):
+                    Circle(0.5)
+                    Circle(0.49, mode=Mode.SUBTRACT)
+        kinds = [e.geom_type for e in rings.sketch.edges()]
+        self.assertEqual(kinds.count(GeomType.CIRCLE), 33)
+        self.assertEqual(len(kinds), 33)
+
     def test_trace_straight_line_lies_flat(self):
         """A straight path's band lies on Plane.XY, as the pen is drawn"""
         with BuildSketch() as test:

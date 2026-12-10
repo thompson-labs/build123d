@@ -1181,8 +1181,34 @@ def _circle_of(curve: sc.Curve) -> tuple[np.ndarray, np.ndarray, float] | None:
     return np.asarray(found.origin), np.asarray(found.axis), float(found.radius)
 
 
+def _on_circle(
+    curve: sc.Curve, circle: tuple[np.ndarray, np.ndarray, float]
+) -> bool:
+    """Is ``curve`` a piece of ``circle`` too short to be read as one: an arc
+    stored as a spline whose bend the type recognition can't see"""
+    if curve.curve_type(kernel.GEOM_TYPE_TOLERANCE).source == "label":
+        return False  # stored as what it reads as
+    centre, axis, radius = circle
+    start, end = curve.interval
+    for parameter in (start, (start + end) / 2, end):
+        offset = np.asarray(curve.point_at(parameter), dtype=float) - centre
+        if abs(float(offset @ axis)) > 1e-9:
+            return False
+        if abs(float(np.linalg.norm(offset)) - radius) > 1e-9:
+            return False
+    # an arc runs square to its radius, as a chord does not
+    tangent = np.asarray(curve.derivative_at(start), dtype=float)
+    offset = np.asarray(curve.start_point, dtype=float) - centre
+    size = float(np.linalg.norm(tangent))
+    return size > 0 and abs(float(tangent @ offset)) <= 1e-9 * size * radius
+
+
 def _same_circle(one: sc.Curve, other: sc.Curve) -> bool:
     a, b = _circle_of(one), _circle_of(other)
+    if a is None and b is not None:
+        return _on_circle(one, b)
+    if b is None and a is not None:
+        return _on_circle(other, a)
     return (
         a is not None
         and b is not None
@@ -1190,6 +1216,11 @@ def _same_circle(one: sc.Curve, other: sc.Curve) -> bool:
         and abs(a[2] - b[2]) < 1e-6
         and abs(abs(float(a[1] @ b[1])) - 1) < 1e-9
     )
+
+
+def _chord(curve: sc.Curve) -> float:
+    """The distance between the ends of a curve"""
+    return float(np.linalg.norm(np.subtract(curve.end_point, curve.start_point)))
 
 
 def _same_line(one: sc.Curve, other: sc.Curve) -> bool:
@@ -1229,7 +1260,13 @@ def _joined_pair(
         # two arcs making up the whole circle stay as they are
         if np.linalg.norm(np.subtract(other.end_point, one.start_point)) <= 1e-7:
             return None
-        return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
+        # through a point well inside the joined arc: the shared end may lie
+        # close to either outer end
+        longer = one if _chord(one) >= _chord(other) else other
+        low, high = longer.interval
+        return sc.Curve.arc_through(
+            one.start_point, longer.point_at((low + high) / 2), other.end_point
+        )
     return None
 
 
