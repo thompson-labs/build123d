@@ -422,6 +422,13 @@ class Mixin3D(Shape[TOPODS]):
         except KernelGapError:
             raise
         except KernelError as err:
+            if "corner_edges_not_computed" in str(err):
+                # the kernel's blend can't build the corner where chamfers
+                # along edges that meet at an angle join; OCCT does
+                raise gap(
+                    "blend-corner",
+                    "a chamfer of edges whose corner the kernel cannot join",
+                ) from err
             raise ValueError(
                 "Failed creating a chamfer, try a smaller length value(s)"
             ) from err
