@@ -15,3 +15,27 @@
 # A types difference is accepted only when the geometry is the same and the
 # kernel cannot recognise the type; the reason names the gap. Every reason
 # must be something a reviewer can check. Keep the tables sorted by path.
+
+["docs/how_to/debugging_examples.py"]
+fields = ["counts"]
+reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so a line of 8 edges meeting end to end counts 16 vertices where the fused OCCT compound counts 8"
+
+["docs/how_to/topology_selection/filter_axisplane.py"]
+fields = ["counts", "edge_types"]
+reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean joins runs of them into longer B-splines (fewer edges) and reads the rest as BEZIER, the kernel keeps every Bézier, has no Bézier type, reads them as BSPLINE and reads the ones within 1e-4 of a circle as CIRCLE; areas agree"
+
+["docs/tutorials/dimensioned_drawing.py"]
+fields = ["counts"]
+reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 14-edge outline counts 28 vertices where the fused OCCT compound counts 14"
+
+["docs/tutorials/drawing_outlines.py"]
+fields = ["counts"]
+reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 8-edge outline counts 16 vertices where the fused OCCT compound counts 8"
+
+["examples/clock.py"]
+fields = ["counts", "edge_types"]
+reason = "curve-type and shared-vertices: the numerals' quadratic Bézier edges are joined into longer B-splines by OCCT's clean and kept one by one here, read as BSPLINE (no Bézier type) or, within 1e-4 of a circle, as CIRCLE; the BuildLine outline's free edges share no vertices (8 not 4); areas agree"
+
+["examples/clock_algebra.py"]
+fields = ["counts", "edge_types"]
+reason = "curve-type: the numerals' quadratic Bézier edges are joined into longer B-splines by OCCT's clean and kept one by one here, read as BSPLINE (no Bézier type) or, within 1e-4 of a circle, as CIRCLE; areas agree"
