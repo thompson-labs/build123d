@@ -170,6 +170,8 @@ message ends with the gap's id in brackets, which is also
       - writing shapes into a face's parameter space, and parameter-space copies the kernel does not provide
     * - ``loft-matching``
       - a loft through more than two sections with different numbers of edges
+    * - ``sweep-fold``
+      - a sweep whose section reaches past the radius of the path's tightest bend, so that its wall folds through itself (OCCT builds such a body without noticing)
     * - ``extrude-until``, ``draft``, ``thicken``, ``unfold``
       - extrusions stopped by a target they reach round; drafts of faces the kernel cannot offset; sheets whose walls meet once thickened; unfolding anything but planes and cylinders
     * - ``seam-vertex``, ``merge-faces``, ``heal``, ``to-splines``, ``convexity``

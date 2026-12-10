@@ -287,6 +287,7 @@ scoreboard's `accepted.toml`:
 | `bezier-type` | the kernel keeps no Bezier kind: a Bezier edge reads `BSPLINE` |
 | `intersection-conic` | a plane and cylinder meet in a polynomial spline, read as `BSPLINE` (or as a circle when the arc is short and flat enough) where upstream has an ellipse |
 | `fillet-tight-arc` | a fillet along a corner arc of smaller radius than the fillet, which the kernel's blend refuses |
+| `sweep-fold` | a sweep whose section reaches past the radius of the path's tightest bend: the wall on the inside of the bend runs backwards and folds through itself. OCCT builds it without noticing; the kernel's check of its body refuses it |
 | `draft` | a draft whose faces the kernel cannot offset (its own `KernelGapError`, passed on) |
 
 ### Gaps and workarounds found by the documentation scripts
@@ -314,12 +315,17 @@ Where the kernel refuses and the port can do the job itself:
 
 A boolean whose kernel error is the kernel's own fault rather than a
 refusal of its input (`error_class` `defect`, or the failure kinds
-`NotOneFoot` and `Status`; `shape_core._kernel_fault`) raises
+`NotOneFoot` and `Status`; `shape_core._kernel_fault`), or a result that
+fails the kernel's own validity check (`NotSolidBecause`) made from operands
+that pass it (`shape_core._invalid_result_of_valid`), raises
 `kernel.gap("boolean", ...)` with the kernel's account of the failure, and
 `extrude(until=...)` raises `gap("extrude-until", ...)` for such a failure
 in its boolean with the target. Other boolean failures stay `ValueError`,
-as above. `Solid.fillet` raises `gap("blend-corner", ...)` when the
-kernel cannot join a corner (`corner_edges_not_computed`), and
+as above. `Solid.fillet` asks the kernel for `turn="mitre_first"`: rounds
+that meet at a sharp edge they do not round are mitred where the mitre
+builds, and otherwise turned round the edge (the rim of a D-shaped hole),
+as OCCT builds them. It raises `gap("blend-corner", ...)` when the
+kernel still cannot join a corner (`corner_edges_not_computed`), and
 `gap("fillet-size", ...)` when the kernel refuses a round along edges that
 close into smooth loops although the radius fits every face beside them
 (within each face's curvature radius and its width, twice its area over

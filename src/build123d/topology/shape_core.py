@@ -4887,7 +4887,7 @@ def _boolean(
     except KernelGapError:
         raise
     except kernel.KernelError as err:
-        if _kernel_fault(err):
+        if _kernel_fault(err) or _invalid_result_of_valid(err, args + tools):
             raise gap(
                 "boolean",
                 f"the {operation} of these shapes, which the kernel failed on: "
@@ -4902,6 +4902,17 @@ def _boolean(
 #: point classification that found no nearest point on a surface, a bare
 #: status code from deep in the boolean
 _FAULT_KINDS = frozenset({"NotOneFoot", "Status"})
+
+
+def _invalid_result_of_valid(err: Exception, values: list[Any]) -> bool:
+    """Did the kernel make a body that fails its own validity check out of
+    operands that pass it: the boolean's fault, not its input's"""
+    if getattr(err, "kind", None) != "NotSolidBecause":
+        return False
+    try:
+        return all(_is_valid(value) for value in values)
+    except kernel.KernelError:
+        return False
 
 
 def _kernel_fault(err: Exception) -> bool:
