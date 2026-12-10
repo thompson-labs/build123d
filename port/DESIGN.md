@@ -309,6 +309,22 @@ Where the kernel refuses and the port can do the job itself:
   visible line (marked uncertain) is drawn hidden, joined to the rest of its
   line, as upstream draws it.
 
+### Kernel faults named as gaps
+
+A boolean whose kernel error is the kernel's own fault rather than a
+refusal of its input (`error_class` `defect`, or the failure kinds
+`NotOneFoot` and `Status`; `shape_core._kernel_fault`) raises
+`kernel.gap("boolean", ...)` with the kernel's account of the failure, and
+`extrude(until=...)` raises `gap("extrude-until", ...)` for such a failure
+in its boolean with the target. Other boolean failures stay `ValueError`,
+as above. `Solid.fillet` raises `gap("blend-corner", ...)` when the
+kernel cannot join a corner (`corner_edges_not_computed`), and
+`gap("fillet-size", ...)` when the kernel refuses a round along edges that
+close into smooth loops although the radius fits every face beside them
+(within each face's curvature radius and its width, twice its area over
+its perimeter; `three_d._round_fits_smooth_loops`). A radius too large for
+the faces stays a `ValueError`.
+
 ## 8. Test markers
 
 The markers are registered in `pyproject.toml` and handled by
@@ -419,6 +435,21 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 - Pieces of a hidden-line drawing shorter than 1e-5 are left out
   (`_hidden_lines._SHORTEST`): they are where lines meet, and the kernel
   cannot read the type of a curve that short.
+
+### Interpolated splines
+
+`Edge.make_spline` builds the curve OpenCASCADE's `GeomAPI_Interpolate`
+builds, solving for its poles in Python (`one_d._interpolated`) and
+handing them to `Curve.bspline`: the parameters are the chord lengths
+unless given; two points give a line and three the parabola through them;
+more give a cubic with a knot at every point whose end derivatives are
+those of the cubic through the four points at each end. Tangents make a
+cubic whose interior knots are doubled where a tangent is given, and
+scaled tangents follow OpenCASCADE's `ScaleTangents` (the derivative of a
+parabola through three of the points, measured by the sum of absolute
+coordinates). An end left without a tangent in a list of tangents takes
+the derivative OpenCASCADE would build for it. Periodic interpolation
+raises `gap("spline-interpolation")`.
 
 ## 11. Files, meshes and pickles
 
