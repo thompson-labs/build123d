@@ -288,6 +288,27 @@ scoreboard's `accepted.toml`:
 | `fillet-tight-arc` | a fillet along a corner arc of smaller radius than the fillet, which the kernel's blend refuses |
 | `draft` | a draft whose faces the kernel cannot offset (its own `KernelGapError`, passed on) |
 
+### Gaps and workarounds found by the documentation scripts
+
+| id | what |
+|---|---|
+| `blend-corner` | a chamfer of edges meeting at an angle whose corner the kernel's blend cannot build (`corner_edges_not_computed`); OCCT builds it |
+| `occt-adaptor` | `Edge.geom_adaptor()`, an OpenCASCADE curve adaptor, which the tutorials' picture scripts use to read a drawn edge's poles |
+
+Where the kernel refuses and the port can do the job itself:
+
+- A 2D chamfer whose cuts at both ends of a line take all of it: the kernel
+  refuses it (`the chamfer takes a whole curve`); for a loop of lines the
+  port cuts the corners itself (`_sheets.straight_chamfer`).
+- Sewing: the kernel can close a gap a little wider than the tolerance it is
+  given (faces 1e-5 apart at 1e-6). `Shell(faces)` checks every corner of
+  the faces against the sewn result and refuses a gap wider than its
+  tolerance, as upstream does.
+- Hidden lines: a piece too short for the kernel to measure or classify
+  (a few microns) is dropped; a piece of a hidden line that falls on a
+  visible line (marked uncertain) is drawn hidden, joined to the rest of its
+  line, as upstream draws it.
+
 ## 8. Test markers
 
 The markers are registered in `pyproject.toml` and handled by
