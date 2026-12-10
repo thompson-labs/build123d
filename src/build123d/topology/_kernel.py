@@ -1222,9 +1222,10 @@ def _fitted_cone(
             - float(sphere.radius)
         ).max()
     # a cone's normals all make one angle with its axis, which is square to
-    # their spread; the spread must be two-dimensional to fix the axis
+    # their spread; the spread must be two-dimensional to fix the axis (a
+    # short arc of a chamfer turns its normals only a few degrees)
     _, spread, frame = np.linalg.svd(normals - normals.mean(axis=0))
-    if spread[1] < 1e-3 * np.sqrt(len(normals)):
+    if spread[1] < 1e-6 * np.sqrt(len(normals)) or spread[2] > 1e-3 * spread[1]:
         return None
     axis = frame[2]
     # each generator runs through the apex, square to the normal along it

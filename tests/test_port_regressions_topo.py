@@ -56,6 +56,18 @@ class TestNarrowChamferCone:
         # the two chamfer faces upstream makes, 58.351 each
         assert sum(f.area for f in cones) == pytest.approx(2 * 58.351, rel=1e-4)
 
+    def test_chamfer_along_a_short_round_is_a_cone(self):
+        """A chamfer along the narrow round of a shallow corner turns its
+        normals only a few degrees: still a cone"""
+        outline = [(-10, -3.5), (0, 0), (9.1, 5), (9.1, -12), (-10, -12)]
+        face = make_face(Polyline(*[(x, 0, z) for x, z in outline], close=True))
+        plate = extrude(face, amount=2, dir=(0, 1, 0))
+        plate = fillet(plate.edges().filter_by(Axis.Y), 2.0)
+        top = plate.faces().sort_by(Axis.Y)[-1]
+        plate = chamfer(top.edges(), 0.8)
+        assert not plate.faces().filter_by(GeomType.BSPLINE)
+        assert len(plate.faces().filter_by(GeomType.CONE)) == 5
+
 
 class TestShallowCornerFillet:
     def test_fillet_at_a_shallow_corner_is_a_cylinder(self):
