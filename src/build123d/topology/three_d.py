@@ -3269,11 +3269,12 @@ def _skinned_divided_loft(
         raise ValueError("loft failed: the walls of the loft did not join up")
     if filled and (body.volume() <= 0 or not body.check("basic").valid):
         # the kernel orients a sewn solid, and checks it, by rays it fires
-        # through it, which can miss a long thin wall they graze
+        # through it, which can miss a long thin wall they graze; and long
+        # walls to a point can need a wider tolerance than the body's
         raise gap(
             "loft-matching",
             "a loft through sections with different numbers of edges that "
-            "the kernel can't orient",
+            "the kernel can't orient or check",
         )
     return body
 
@@ -3390,6 +3391,11 @@ def _own_cubic_knots(curve: kernel.Curve) -> tuple[list[tuple[float, int]], bool
     return found_knots, record["kind"] == "spline" and 1 <= degree <= 3
 
 
+# the most knots a wall's pieces are put on together; beyond it they are
+# fitted on even spans
+_MOST_SHARED_KNOTS = 48
+
+
 def _common_spline_space(
     pieces: list[kernel.Curve],
     ends: list[tuple[np.ndarray, np.ndarray]],
@@ -3401,7 +3407,7 @@ def _common_spline_space(
 
     A piece a cubic spline on the knots holds exactly is fitted exactly;
     any other is approximated on more and more even spans until it is
-    within ``tolerance``.
+    within ``tolerance`` (or, on the most spans, ten times it).
 
     Raises:
         KernelGapError: a piece that can't be fitted closely enough
@@ -3420,7 +3426,19 @@ def _common_spline_space(
                 fixed[k] = m
             else:
                 fixed[close] = max(fixed[close], m)
-    spans = 0 if all(exact for _knots, exact in own) else 8
+    exact = all(is_exact for _knots, is_exact in own)
+    if len(fixed) > _MOST_SHARED_KNOTS:
+        # pieces whose knots fall apart (splines through different points):
+        # on knots spread as theirs are, twice as many as the most of one
+        # piece, rather than on every knot of each
+        every = sorted(k for own_knots, _ in own for k, _m in own_knots)
+        most = max(len(own_knots) for own_knots, _ in own)
+        spread = np.quantile(every, (np.arange(2 * most) + 0.5) / (2 * most))
+        sharp = {k: m for k, m in fixed.items() if m > 1}
+        fixed = {float(k): 1 for k in spread}
+        fixed.update(sharp)
+        exact = False
+    spans = 0 if exact else 8
     while spans <= 512:
         inner = dict(fixed)
         for j in range(1, spans):
@@ -3454,6 +3472,8 @@ def _common_spline_space(
             )
         if worst <= tolerance:
             return knots, fitted
+        if spans == 512 and worst <= 10 * tolerance:
+            return knots, fitted  # as close as these spans come
         spans = max(8, spans * 2)
     raise gap(
         "loft-matching",
