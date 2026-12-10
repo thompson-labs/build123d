@@ -47,10 +47,6 @@ reason = "intersection-conic: where the counterbores and the bow meet the plates
 fields = ["edge_length", "edge_types"]
 reason = "intersection-conic: where the counterbores and the bow meet the plates, a plane meets a cylinder; the kernel stores the 12 elliptical arcs upstream has as polynomial splines (BSPLINE), and in `stand` reads the 4 short ones (3.198 long) as circles, which they match within the recognition tolerance. Where the counterbores are cut, `Plane(seat)` takes its x direction from the seat's 6 degree side line, (0, 0.1045, 0.9945), where upstream has the sketch's (0, 1, 0), so the counterbores are turned about their axes and the seam line of each R0.625 bore, which ends on the sloping face, is 0.49984 long for 0.48494: edge length +0.0298 in `stand` (2 bores), +0.757 in `part` (x25.4). Counts, areas and volumes agree."
 
-["docs/challenges/ttt/ttt-ppp0101_algebra.py"]
-fields = ["counts", "edge_types"]
-reason = "SlotOverall offsets its centre line of two collinear segments; upstream keeps each straight side as the two lines the segments give (6 edges), the kernel's offset joins them (4 edges, as the builder version has upstream too). Area and bounding box agree."
-
 [["docs/challenges/ttt/ttt-ppp0102.py"]]
 fields = ["edge_types", "face_types"]
 reason = "surface-kind: the handle (an ellipse swept round a circle) and the dome (a revolved elliptical arc) are surfaces of revolution, REVOLUTION in stock; the kernel has no revolution kind for them and they read BSPLINE (the dome 2251.037 in both; the handle 714.178, stock 714.028, trimmed by the fillets below). The two short edges across the handle fillets, arcs of the rolling ball (r 1), are CIRCLE here and B-splines in stock."
@@ -92,8 +88,8 @@ fields = ["edge_types", "face_types"]
 reason = "The sleeve is lofted between openings whose straight sides are parallel: upstream stores its 4 flat side faces and their 8 straight edges as B-splines, the kernel's loft gives planes and lines (PLANE 6 to 10, LINE 20 to 28). Counts, lengths, areas and volume agree."
 
 ["docs/challenges/ttt/ttt-ppp0105_algebra.py"]
-fields = ["counts", "edge_types"]
-reason = "The sleeve's 8 straight edges between parallel opening sides are B-splines upstream and lines here (LINE 20 to 28); the openings' SlotOverall sides, two collinear lines each upstream, are one line each (4 edges for 6). Counts of the part, lengths, areas and volume agree."
+fields = ["edge_types"]
+reason = "The sleeve's 8 straight edges between parallel opening sides are B-splines upstream and lines here (LINE 20 to 28). Counts, lengths, areas and volume agree."
 
 ["docs/challenges/ttt/ttt-ppp0109_algebra.py"]
 fields = ["counts", "edge_types"]
@@ -146,10 +142,6 @@ reason = "OCCT's default linear properties integrate a single-span spline with t
 ["docs/how_to/constraints.py".expected]
 "global:m2" = { edge_length = 3.221184086046235, center_of_mass = [1.2592826417090581, -1.004105757967403, 0.0] }
 "global:comb" = { edge_length = 22.788555637234158 }
-
-["docs/how_to/debugging_examples.py"]
-fields = ["counts"]
-reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so a line of 8 edges meeting end to end counts 16 vertices where the fused OCCT compound counts 8"
 
 ["docs/how_to/offsetting_faces.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
@@ -251,14 +243,6 @@ reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of 
 "global:length_dimension" = { area = 18.303138092 }
 "global:sheet" = { area = 484.943250735, center_of_mass = [15.638611434, -17.535540789, 0.0] }
 "global:width_dimension" = { area = 12.01257602 }
-
-["docs/tutorials/dimensioned_drawing.py"]
-fields = ["counts"]
-reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 14-edge outline counts 28 vertices where the fused OCCT compound counts 14"
-
-["docs/tutorials/drawing_outlines.py"]
-fields = ["counts"]
-reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so the 8-edge outline counts 16 vertices where the fused OCCT compound counts 8"
 
 ["docs/tutorials/key_cap.py"]
 fields = ["edge_types"]
@@ -362,12 +346,12 @@ reason = "Stock's Compound.center() picks the integration by the kinds of the co
 "show[0]:compound" = { center_of_mass = [13.848043502, 3.447191478, 1.12800293] }
 
 ["examples/clock.py"]
-fields = ["counts", "edge_types"]
-reason = "curve-type and shared-vertices: the numerals' quadratic Bézier edges are joined into longer B-splines by OCCT's clean and kept one by one here, read as BSPLINE (no Bézier type) or, within 1e-4 of a circle, as CIRCLE; the BuildLine outline's free edges share no vertices (8 not 4); areas agree"
+fields = ["edge_types"]
+reason = "curve-type: the numerals' 6 quadratic Bézier edges that OCCT's clean leaves on their own are read as BSPLINE here, as the kernel keeps no Bézier type (BSPLINE 32 for BEZIER 6 and BSPLINE 26); counts and areas agree"
 
 ["examples/clock_algebra.py"]
-fields = ["counts", "edge_types"]
-reason = "curve-type: the numerals' quadratic Bézier edges are joined into longer B-splines by OCCT's clean and kept one by one here, read as BSPLINE (no Bézier type) or, within 1e-4 of a circle, as CIRCLE; areas agree"
+fields = ["edge_types"]
+reason = "curve-type: the numerals' 6 quadratic Bézier edges that OCCT's clean leaves on their own are read as BSPLINE here, as the kernel keeps no Bézier type (BSPLINE 32 for BEZIER 6 and BSPLINE 26); counts and areas agree"
 
 ["examples/din_rail.py"]
 fields = ["edge_types", "face_types"]
