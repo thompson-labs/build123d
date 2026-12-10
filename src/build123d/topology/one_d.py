@@ -361,7 +361,19 @@ def _branches(curves: Sequence[kernel.Curve], tolerance: float = TOLERANCE) -> b
                 break
         else:
             groups.append([index])
-    return any(len(group) > 2 for group in groups)
+    if not any(len(group) > 2 for group in groups):
+        return False
+    # one network: every curve reached from the first through shared ends
+    reached = {0}
+    changed = True
+    while changed:
+        changed = False
+        for group in groups:
+            curves_here = {index // 2 for index in group}
+            if curves_here & reached and not curves_here <= reached:
+                reached |= curves_here
+                changed = True
+    return len(reached) == len(curves)
 
 
 def _split_curve(
