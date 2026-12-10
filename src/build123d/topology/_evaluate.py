@@ -175,7 +175,47 @@ def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bo
     raise AssertionError("unreachable")
 
 
+def _round_circle(
+    value: Any, where: float, by_length: bool
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """The point and first derivative at a position beyond the ends of a
+    single circular edge, carried on round its circle as a circle's own
+    parameter goes (a circle is stored as a rational spline, which runs off
+    the circle beyond its interval); None for any other position or value"""
+    parts = segments(value)
+    if len(parts) != 1:
+        return None
+    edge = parts[0][0]
+    total = edge_length(edge)
+    distance = where if by_length else where * total
+    if total <= 0.0 or 0.0 <= distance <= total:
+        return None
+    found = kernel.curve_type(edge)
+    if found.kind != "circle" or not found.radius:
+        return None
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    axis /= np.linalg.norm(axis)
+    end = edge.interval[0] if distance < 0.0 else edge.interval[1]
+    beyond = distance if distance < 0.0 else distance - total
+    base = edge_point(edge, end) - centre
+    tangent = edge_derivative(edge, end)
+    turn = 1.0 if np.dot(np.cross(axis, base), tangent) > 0.0 else -1.0
+    angle = turn * beyond / found.radius
+    rotated = (
+        base * np.cos(angle)
+        + np.cross(axis, base) * np.sin(angle)
+        + axis * np.dot(axis, base) * (1.0 - np.cos(angle))
+    )
+    direction = turn * np.cross(axis, rotated)
+    direction /= np.linalg.norm(direction)
+    return centre + rotated, direction * np.linalg.norm(tangent)
+
+
 def position(value: Any, where: float, by_length: bool = False) -> np.ndarray:
+    beyond = _round_circle(value, where, by_length)
+    if beyond is not None:
+        return beyond[0]
     edge, parameter, _ = locate(value, where, by_length)
     return edge_point(edge, parameter)
 
@@ -183,6 +223,10 @@ def position(value: Any, where: float, by_length: bool = False) -> np.ndarray:
 def derivative(
     value: Any, where: float, by_length: bool = False, order: int = 1
 ) -> np.ndarray:
+    if order == 1:
+        beyond = _round_circle(value, where, by_length)
+        if beyond is not None:
+            return beyond[1]
     edge, parameter, forward = locate(value, where, by_length)
     found = edge_derivative(edge, parameter, order)
     return found if forward or order % 2 == 0 else -found
