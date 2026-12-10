@@ -1357,7 +1357,7 @@ class Solid(Mixin3D[Body]):
                         [0, 0, 1, direction.Z],
                     ]
                 )
-                sections = [near_curves, [c.moved(shift) for c in far_curves]]
+                sections = [near_curves, [kernel.moved(c, shift) for c in far_curves]]
                 if len(far_curves) != len(near_curves):
                     # sides the offset merged or added: matched by angle
                     sections = _compatible_sections(sections)

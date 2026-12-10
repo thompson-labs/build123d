@@ -2172,5 +2172,16 @@ class TestFaceCylinderType(unittest.TestCase):
         self.assertNotEqual(face.geom_type, GeomType.CYLINDER)
 
 
+class TestFaceExtrudeEllipticalArc(unittest.TestCase):
+    def test_extrude_elliptical_arc(self):
+        arc = Edge.make_ellipse(45, 30, start_angle=310, end_angle=230)
+        face = Face.extrude(arc, (0, 0, 50))
+        self.assertAlmostEqual(face.area, arc.length * 50, delta=1e-3 * face.area)
+        bbox = face.bounding_box()
+        self.assertAlmostEqual(bbox.min.X, -45, 5)
+        self.assertAlmostEqual(bbox.max.X, 45, 5)
+        self.assertAlmostEqual(bbox.max.Z, 50, 5)
+
+
 if __name__ == "__main__":
     unittest.main()
