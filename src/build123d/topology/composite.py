@@ -96,6 +96,36 @@ from .utils import tuplify
 from .zero_d import Vertex
 
 
+def _touching_groups(faces: list[Face]) -> list[list[Face]]:
+    """The faces in groups whose bounding boxes overlap, each group in the
+    order of ``faces``"""
+    boxes = [face.bounding_box(optimal=False) for face in faces]
+    owner = list(range(len(faces)))
+
+    def root(index: int) -> int:
+        while owner[index] != index:
+            owner[index] = owner[owner[index]]
+            index = owner[index]
+        return index
+
+    for i, first in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            second = boxes[j]
+            if (
+                first.min.X <= second.max.X + TOLERANCE
+                and second.min.X <= first.max.X + TOLERANCE
+                and first.min.Y <= second.max.Y + TOLERANCE
+                and second.min.Y <= first.max.Y + TOLERANCE
+                and first.min.Z <= second.max.Z + TOLERANCE
+                and second.min.Z <= first.max.Z + TOLERANCE
+            ):
+                owner[root(j)] = root(i)
+    groups: dict[int, list[Face]] = {}
+    for index, face in enumerate(faces):
+        groups.setdefault(root(index), []).append(face)
+    return list(groups.values())
+
+
 class Compound(Mixin3D[Group]):
     """A Compound in build123d is a topological entity representing a collection of
     geometric shapes grouped together within a single structure. It serves as a
@@ -389,11 +419,16 @@ class Compound(Mixin3D[Group]):
             # The outlines of neighbouring strokes overlap. They are fused without
             # the fuzzy tolerance that Compound's + applies, as with it the kernel
             # leaves some of them overlapping instead of merging them.
-            if len(outline) > 1:
-                merged = outline[0].fuse(*outline[1:])
-                text_flat = Compound(merged.get_top_level_shapes())
-            else:
-                text_flat = Compound(outline)
+            # Strokes that cannot touch are fused apart: the kernel fuses the
+            # few faces of one letter where it may fail on a whole line.
+            pieces: list[Shape] = []
+            for group in _touching_groups(outline):
+                if len(group) > 1:
+                    merged = group[0].fuse(*group[1:])
+                    pieces.extend(merged.get_top_level_shapes())
+                else:
+                    pieces.extend(group)
+            text_flat = Compound(pieces)
             if any([not f.is_valid for f in text_flat.get_top_level_shapes()]):
                 raise ValueError(
                     "single_line_width "
