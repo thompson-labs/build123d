@@ -4787,7 +4787,14 @@ def _closest_point(value: Any, point: tuple) -> tuple[tuple, float]:
     if isinstance(value, kernel.FaceView):
         # a face view's own closest point is its surface's, trim or no trim;
         # the face as a sheet of its own keeps to its boundary
-        found, distance = value.to_sheet().closest_point(point)
+        try:
+            sheet = value.to_sheet()
+        except KernelGapError:
+            # the only face of a closed body (a sphere) has no boundary to
+            # keep to: its surface's closest point is the face's
+            found, _uv, distance = value.closest_point(point)
+            return tuple(found), distance
+        found, distance = sheet.closest_point(point)
         return tuple(found), distance
     if isinstance(value, (kernel.EdgeView, kernel.Curve)):
         found, _t, distance = value.closest_point(point)

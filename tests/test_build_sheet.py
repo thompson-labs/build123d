@@ -3069,10 +3069,6 @@ class TestMiter(unittest.TestCase):
             miter(rim.vertices(), 30)
         self.assertAlmostEqual(builder.bends()[0].area, before, 6)
 
-    @pytest.mark.kernel_gap(
-        "section", reason="intersects coplanar faces of the flat pattern that "
-        "touch along an edge"
-    )
     def test_mitered_bends_let_hole_flanges_meet(self):
         """Cut through the bends and four flanges folded into a hole come to a
         point at each corner, so the flat pattern no longer overlaps itself and
