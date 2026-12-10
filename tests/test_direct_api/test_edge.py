@@ -1396,5 +1396,28 @@ class TestEdgeParamAt(unittest.TestCase):
         self.assertAlmostEqual(p1.Y, expected_end.Y, places=5)
 
 
+class TestEdgeEllipseType(unittest.TestCase):
+    """An ellipse stays an ELLIPSE through mirroring and scaling"""
+
+    def test_mirrored_ellipse(self):
+        face = Face(Wire.make_ellipse(5, 2)).moved(Pos(3, 4)).mirror(Plane.XZ)
+        (edge,) = face.edges()
+        self.assertEqual(edge.geom_type, GeomType.ELLIPSE)
+        self.assertAlmostEqual(edge.arc_center.Y, -4, 5)
+
+    def test_scaled_ellipse(self):
+        face = Face(Wire.make_ellipse(5, 2)).scale(2)
+        (edge,) = face.edges()
+        self.assertEqual(edge.geom_type, GeomType.ELLIPSE)
+        self.assertAlmostEqual(edge.arc_center.X, 0, 5)
+
+    def test_bezier_is_not_an_ellipse(self):
+        """A cubic close to an elliptical arc is still read as a spline"""
+        edge = Edge.make_bezier((0, 0), (1, 2), (3, 2), (4, 0))
+        self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
+        edge = Edge.make_bezier((0, 0), (1, 2), (3, 2), (4, 0)).mirror(Plane.XZ)
+        self.assertNotEqual(edge.geom_type, GeomType.ELLIPSE)
+
+
 if __name__ == "__main__":
     unittest.main()
