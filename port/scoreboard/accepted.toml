@@ -1,0 +1,17 @@
+# Reviewed differences of representation between the port and stock
+# build123d, read by compare.py. A script listed here whose only differences
+# are in the named fields scores `differs_valid` instead of `differs`.
+#
+# One table per script, keyed by its path as the scoreboard names it:
+#
+#   ["docs/how_to/faq.py"]
+#   fields = ["counts", "edge_types"]
+#   reason = "the kernel stores no seam edge on a periodic face, so a cylinder has 2 fewer edges"
+#
+# `fields` may name only `counts` (faces, wires, edges, vertices: solid and
+# shell counts must still agree), `face_types`, `edge_types` and
+# `edge_length` (only for a difference caused by seam edges). Volume, area,
+# bounding box, centre of mass, validity and emptiness are never accepted.
+# A types difference is accepted only when the geometry is the same and the
+# kernel cannot recognise the type; the reason names the gap. Every reason
+# must be something a reviewer can check. Keep the tables sorted by path.

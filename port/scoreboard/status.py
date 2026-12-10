@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
-from compare import OUTCOMES  # noqa: E402
+from compare import OUTCOMES, table_reason  # noqa: E402
 
 #: Packages that tie build123d to OpenCASCADE.
 OCCT_PACKAGES = ("OCP", "ocpsvg", "ocp_gordon")
@@ -227,8 +227,7 @@ def script_tables(report: dict | None) -> list[str]:
     if not_matching:
         lines += ["| Script | Outcome | Reason |", "|---|---|---|"]
         for p, r in not_matching.items():
-            reason = (r.get("reason") or "").replace("|", "\\|").replace("\n", " ")[:160]
-            lines.append(f"| `{p}` | {r['outcome']} | {reason} |")
+            lines.append(f"| `{p}` | {r['outcome']} | {table_reason(r)} |")
         lines.append("")
     if report.get("slow_over_10x"):
         lines += ["More than 10x slower than stock:", ""]
@@ -279,7 +278,11 @@ def render(fork_tests, stock_tests, scoreboard) -> str:
     if scoreboard:
         s = scoreboard["summary"]
         scored = sum(v for k, v in s.items() if k not in ("skipped", "no_reference"))
-        lines.append(f"- Model scripts matching stock: {s.get('match', 0)} of {scored}")
+        lines.append(
+            f"- Model scripts matching stock: {s.get('match', 0)} of {scored}, "
+            f"and {s.get('differs_valid', 0)} more that differ only in "
+            "accepted ways (`port/scoreboard/accepted.toml`)"
+        )
     else:
         lines.append("- Model scripts: not run")
     lines.append("")
