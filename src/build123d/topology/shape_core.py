@@ -2387,9 +2387,9 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 except KernelGapError:
                     raise
                 except kernel.KernelError as err:
-                    raise ValueError(
-                        f"The split of this shape failed: {_kernel_failure(err)}"
-                    ) from err
+                    # the same error, for callers that catch it, in words
+                    err.args = (_kernel_failure(err),)
+                    raise
                 found.extend(pieces)
                 steps.update(record._flattened())
             return found
