@@ -2572,12 +2572,70 @@ def _sweep(
         # screw motion, which the kernel builds exactly
         body = _build("sweep", ValueError, sc.screw_sweep, profile, *screw)
     else:
-        body = _build(
-            "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
-        )
+        body = None
+        if frame == "follow" and make_solid:
+            body = _sweep_piece_by_piece(loops, curves)
+        if body is None:
+            body = _build(
+                "sweep",
+                ValueError,
+                sc.sweep,
+                profile,
+                curves,
+                frame=frame,
+                cap=make_solid,
+            )
     if make_solid:
         return _as_solid(body, "sweep")
     return Shell(body)
+
+
+def _sweep_piece_by_piece(
+    loops: list[list[kernel.Curve]], curves: list[kernel.Curve]
+) -> Body | None:
+    """A capped sweep along an open path of several curves, one of them not
+    a line or a circle, made a curve at a time and fused, so that each path
+    curve sweeps its own walls, as upstream's sweep does; None where the path
+    is not of that kind or a piece cannot be made.
+
+    The kernel sweeps such a path as one curve joined from its pieces, which
+    gives one wall across an arc and the spline beside it. Each piece is
+    swept from the far cap of the one before, which is where the section
+    the kernel carries along the whole path would be.
+    """
+    if len(curves) < 2 or _close(curves[-1].end_point, curves[0].start_point):
+        return None
+    if all(kernel.curve_type(c).kind in ("line", "circle") for c in curves):
+        return None  # the kernel sweeps lines and arcs piece by piece itself
+    edge_count = sum(len(loop) for loop in loops)
+    section = loops
+    bodies = []
+    try:
+        for curve in curves:
+            piece = sc.sweep(
+                [c for loop in section for c in loop], [curve], frame="follow"
+            )
+            bodies.append(piece)
+            end = Vector(*curve.end_point)
+            caps = []
+            for face in piece.faces():
+                face_loops = _face_loops(face)
+                if sum(len(loop) for loop in face_loops) != edge_count:
+                    continue
+                if sc.plane_of([c for loop in face_loops for c in loop]) is None:
+                    continue
+                found = _loop_frame(face_loops[0])
+                if found is not None:
+                    caps.append(((Vector(*found[0]) - end).length, face_loops))
+            if len(caps) < 2:
+                return None
+            section = min(caps, key=lambda cap: cap[0])[1]
+        whole = sc.fuse(bodies[0], *bodies[1:])
+    except KernelError:
+        return None
+    if len(kernel.lumps(whole)) != 1:
+        return None
+    return whole
 
 
 def _helix_motion(

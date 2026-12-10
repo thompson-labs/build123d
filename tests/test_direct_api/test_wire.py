@@ -212,7 +212,6 @@ class TestWire(unittest.TestCase):
     #     fixed_wire = wire.fix_degenerate_edges(1e-6)
     #     self.assertEqual(len(fixed_wire.edges()), 2)
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="a spline with tangents of a given magnitude")
     def test_trim(self):
         e0 = Edge.make_line((0, 0), (1, 0))
         e1 = Edge.make_line((2, 0), (1, 0))

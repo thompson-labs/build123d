@@ -99,9 +99,36 @@ reason = "The sleeve's 8 straight edges between parallel opening sides are B-spl
 fields = ["counts", "edge_types"]
 reason = "The brace is split along the left side of its rectangle; upstream's split keeps that side in three collinear lines (10.612, 53.776, 10.612), the kernel's in one 75 mm line (5 edges for 7). Area and bounding box agree."
 
+[["docs/how_to/build_line.py"]]
+fields = ["edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so the club's Bezier edges (b0 to b3, 4 in half, 6 in club and club_face) read BSPLINE. sweep-section-type: in pipe, where the swept spline wall meets the cylinder at (29, 30, 0), stock leaves the section circle (radius 1, length 6.283185) as a B-spline, the port reads it as the circle it is (CIRCLE 4 to 5, BSPLINE 2 to 1); pipe's faces (TORUS, BSPLINE, CYLINDER, 2 PLANE), edges, lengths and volume (252.2394 / 252.2426) agree."
+
+[["docs/how_to/build_line.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass"]
+evidence = "club_face is bounded by a line and Bezier curves with integer control points, so Green's theorem integrates it exactly in rational arithmetic (power-basis polynomials, Python fractions): area 357239/5 = 71447.8, centroid y = -1/(2A) * (closed integral of y^2 dx) = -7.612158740200472. Stock with SurfaceProperties eps 1e-9 gives area 71447.79999999999, centroid y -7.612158740200485; the port 71447.80000000002, -7.612158740200459."
+reason = "OCCT's default surface integration over a face bounded by these Bezier and B-spline edges is coarse: stock measures area 71458.36040851026 and centroid y -7.58180348311197."
+
+["docs/how_to/build_line.py".expected]
+"global:club_face" = { area = 71447.8, center_of_mass = [0.0, -7.612158740200472, 0.0] }
+
 ["docs/how_to/build_part.py"]
 fields = ["edge_types"]
 reason = "the funnel's five rulings where its walls meet are straight: stock keeps them as B-spline isolines of the ruled walls, the port reads them as lines; the faces, counts, volume and lengths agree"
+
+[["docs/how_to/constraints.py"]]
+fields = ["edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so connector (a BlendCurve, a Bezier upstream) reads BSPLINE. parabola-type: the kernel stores a parabola as a polynomial quadratic span, which cannot be told from a Bezier or a 3-point spline, so p1 (a ParabolicCenterArc) reads BSPLINE; its length and box agree."
+
+[["docs/how_to/constraints.py"]]
+kind = "stock-defect"
+fields = ["edge_length", "center_of_mass"]
+evidence = "m2 is the quadratic B-spline OCCT interpolates through (0.4,-0.6), (1,-1.6), (2,0) (poles reproduced exactly); Gauss quadrature in numpy of |C'(u)| and C(u)|C'(u)| over it gives length 3.221184086046235, centroid (1.2592826417090581, -1.004105757967403). Stock measured tightly: GCPnts length with tolerance 1e-10 gives 3.2211840860462293, LinearProperties on the edge split in 64 pieces gives centroid (1.2592826417090608, -1.0041057579674053). comb is 200 teeth along m1, connector and m2 scaled by curvature: in numpy, placed at exact arc lengths with exact curvature, its edges sum to 22.788555637234158; stock with tight length tolerances 22.788527894194132 (stock adds 1e-6 to the curvature's denominator); the port 22.78855547585797."
+reason = "OCCT's default linear properties integrate a single-span spline with too few points: stock measures m2 at 3.217883696748059 with centroid (1.2585088713417951, -1.0030909603482123), and places the comb's teeth by those lengths, so the comb measures 22.780638885449356."
+
+["docs/how_to/constraints.py".expected]
+"global:m2" = { edge_length = 3.221184086046235, center_of_mass = [1.2592826417090581, -1.004105757967403, 0.0] }
+"global:comb" = { edge_length = 22.788555637234158 }
 
 ["docs/how_to/debugging_examples.py"]
 fields = ["counts"]
@@ -122,6 +149,50 @@ reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean jo
 ["docs/how_to/topology_selection/group_properties_with_keys.py"]
 fields = ["counts", "edge_types", "face_types", "edge_length"]
 reason = "seam-vertex: the counterbore of two holes cuts a sliver of a cylinder (area 3.5) that crosses its surface's seam at angle 0, at (-17.5, -8) and (-17.5, 8); the kernel splits a face at its seam, so each is two faces with a 0.8775 long seam line between them and the circles and splines across the seam split; that is 2 faces, 10 edges, 8 vertices and 1.755 of edge length more, volume and area unchanged"
+
+[["docs/reference/objects_1d.py"]]
+fields = ["counts", "edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so the Bezier edges (bezier_curve, b0 to b3, 8 in club_outline, 6 in example_6) read BSPLINE. fitted-circle: in double_tangent, the 1.5526 long piece of the spline before the tangent point lies within 1e-4 of a circle, so the port's recognition reads it CIRCLE where stock has BSPLINE; lengths agree. In scene, both have the same 25 edges and 28 vertices; stock's fuse keeps three 2-edge wires of the triad's arrow heads (0.2535 long), the port returns all 25 edges loose (wires 3 to 0). visible's counts and types (13 edges for 22) differ only because stock views scene from the wrong point, as the stock-defect entry shows."
+
+[["docs/reference/objects_1d.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass", "bbox", "edge_length", "items"]
+evidence = "example_6 is the same club as build_line.py's: exact rational Green's theorem gives area 357239/5 = 71447.8 and centroid y -7.612158740200472; stock with eps 1e-9 gives 71447.8, -7.612158740200499. scene's centroid, integrated in numpy over the exact lines and arcs of its 25 edges, is (4.452468332761029, 0.861925941020134, 7.8227295406447235) (the port 4.452468332761164, 0.8619259410201549, 7.822729540644916); stock gives (0, 0, 0) with any tolerance. Stock's drawing_view of scene with look_at set to that true centroid gives 22 visible edges (LINE 14, BSPLINE 6, ELLIPSE 2), box (-2.74268, -1.26193) to (2.77761, 2.72323), length 22.5545, as the port does."
+reason = "Stock's area of example_6 comes from OCCT's coarse default surface integration (71458.36040851026, centroid y -7.581803483111982). scene is a compound of edges and wires, whose centre stock takes from volume properties, so it is the origin; drawing_view centres the view on it, so visible is the view of a camera looking at the wrong point (13 edges, box to (10, 5))."
+
+["docs/reference/objects_1d.py".expected]
+"global:example_6" = { area = 71447.8, center_of_mass = [0.0, -7.612158740200472, 0.0] }
+"global:scene" = { center_of_mass = [4.452468332761029, 0.861925941020134, 7.8227295406447235] }
+
+[["docs/reference/objects_1d_blend_curve.py"]]
+fields = ["edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so l3 (a BlendCurve, a Bezier upstream) reads BSPLINE."
+
+[["docs/reference/objects_1d_blend_curve.py"]]
+kind = "stock-defect"
+fields = ["edge_length", "center_of_mass"]
+evidence = "l2 is the quadratic B-spline OCCT interpolates through (0,-5), (-3,-8), (0,-11) (poles reproduced exactly); Gauss quadrature in numpy of |C'(u)| and C(u)|C'(u)| gives length 8.873657145267574, centroid (-1.7700593475690893, -8, 0). Stock measured tightly: GCPnts length with tolerance 1e-10 gives 8.873657145267583, LinearProperties on the edge split in 64 pieces gives centroid (-1.7700593475690896, -8, 0); the port 8.87365714526127, (-1.770059347569088, -8, 0)."
+reason = "OCCT's default linear properties integrate a single-span spline with too few points: stock measures l2 at 8.869639058593625 with centroid x -1.7688285168564393."
+
+["docs/reference/objects_1d_blend_curve.py".expected]
+"global:l2" = { edge_length = 8.873657145267574, center_of_mass = [-1.7700593475690893, -8.0, 0.0] }
+
+["docs/reference/objects_1d_constrained.py"]
+fields = ["counts"]
+reason = "The same edges and vertices, grouped into wires differently: arcs is 32 arcs (total length 53.98949) with 20 vertices and lines 14 lines (36.4472) with 9 vertices in both; where three or more edges meet at a vertex, the wire a run of edges joins depends on the order the edges are connected in, and stock makes 8 and 4 wires where the port makes 9 and 5."
+
+[["docs/reference/objects_1d_parabolic_hyperbolic.py"]]
+fields = ["edge_types"]
+reason = "parabola-type: the kernel stores a parabola as a polynomial quadratic span, which cannot be told from a Bezier or a 3-point spline, so parabolic_center_arc reads BSPLINE; the hyperbola is read as HYPERBOLA."
+
+[["docs/reference/objects_1d_parabolic_hyperbolic.py"]]
+kind = "stock-defect"
+fields = ["edge_length"]
+evidence = "parabolic_center_arc is the parabola (u^2/(4f), u) with focal length f = 0.25 for u from -pi/3 to pi/3 (start -60, size 120 degrees as parameters); its length in closed form, 2 * [u/2 sqrt(1 + 4u^2) + asinh(2u)/4] at u = pi/3, is 3.1729566417351456. Stock with GCPnts tolerance 1e-10 gives 3.172956641735145; the port 3.1729566417329282."
+reason = "OCCT's default linear properties integrate the parabola's single span with too few points: stock measures 3.1711856653148223."
+
+["docs/reference/objects_1d_parabolic_hyperbolic.py".expected]
+"global:parabolic_center_arc" = { edge_length = 3.1729566417351456 }
 
 [["docs/reference/objects_2d.py"]]
 fields = ["counts", "edge_types"]

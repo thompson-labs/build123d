@@ -111,7 +111,6 @@ class TestEdge(unittest.TestCase):
         with self.assertRaises(ValueError):
             Edge.make_line((0, 0, 0), (0, 0, 1)).arc_center
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="interpolation at given parameters")
     def test_spline_with_parameters(self):
         spline = Edge.make_spline(
             points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)], parameters=[0.0, 0.4, 1.0]
@@ -961,7 +960,6 @@ class TestEdgeIsSubsetOf(unittest.TestCase):
         self.assertFalse(line.is_subset_of(wavy))
         self.assertFalse(line.is_subset_of(wavy, deflection=0.01))
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="a periodic spline")
     def test_closed_spline(self):
         points = [(0, 0), (2, 1), (3, 3), (0, 4), (-2, 2)]
         loop = Edge.make_spline(points, periodic=True)
@@ -1063,7 +1061,9 @@ class TestEdgeMerge(unittest.TestCase):
             arc(0, 180), arc(180, 360), Edge.make_ellipse(5, 3, Plane.XZ)
         )
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="a periodic spline")
+    @pytest.mark.kernel_gap(
+        "curves", reason="pieces either side of where a closed spline starts are not merged"
+    )
     def test_splines(self):
         spline = Edge.make_spline([(0, 0), (1, 1), (3, 0), (4, 2), (6, 1)])
         whole = spline.trim(0.1, 0.8)

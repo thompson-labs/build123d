@@ -1179,6 +1179,14 @@ def _outlined_shadow(face: Face, plane: Plane, direction: Vector) -> list[Face]:
             )
         )
     except ValueError as error:
+        loose = Wire.combine(outline, tol=TOLERANCE)
+        if all(_sheets.binding_wire(w.wrapped).is_closed for w in loose):
+            # the pieces the face was split into along its silhouette meet
+            # only to within the kernel's fitting precision
+            raise gap(
+                "projection",
+                "the shadow of a curved face whose silhouette pieces do not meet exactly",
+            ) from error
         raise RuntimeError(f"Unable to cast the shadow of a face: {error}") from error
     if shadow.normal_at().dot(plane.z_dir) < 0:
         shadow = -shadow

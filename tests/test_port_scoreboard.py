@@ -363,3 +363,13 @@ def test_load_stock_defect(tmp_path):
     assert entries[1]["evidence"] == "pi r^2"
     report = compare.compare(_defect_run(12.7), _run(_seamless()), TOL, set(), {"examples/cyl.py": entries})
     assert report["scripts"]["examples/cyl.py"]["outcome"] == "differs"  # edge length, types
+
+
+def test_stock_defect_may_name_items(tmp_path):
+    """A list of shapes stock makes wrongly can differ in its length"""
+    path = _write(
+        tmp_path,
+        '["examples/cyl.py"]\nkind = "stock-defect"\nfields = ["items"]\nreason = "r"\n'
+        'evidence = "e"\n',
+    )
+    assert compare.load_accepted(path)["examples/cyl.py"][0]["fields"] == ["items"]

@@ -49,6 +49,7 @@ from __future__ import annotations
 import copy
 from enum import Enum
 import itertools
+import json
 import warnings
 from abc import ABC, abstractmethod
 from collections import deque
@@ -4492,22 +4493,40 @@ def _gauss_points(count: int = 24) -> tuple[np.ndarray, np.ndarray]:
     return np.polynomial.legendre.leggauss(count)
 
 
+def _curve_breaks(edge: Any, start: float, end: float) -> list[float]:
+    """The parameters from ``start`` to ``end`` where an edge's curve may lose
+    smoothness: the knots of its NURBS form inside the interval"""
+    try:
+        free = kernel.to_free(edge)
+        if tuple(free.interval) != (start, end):
+            return [start, end]
+        record = json.loads(free.to_nurbs().to_record_json())
+        knots = record["curve"].get("knots") or []
+    except (kernel.KernelError, ValueError, KeyError, TypeError, AttributeError):
+        return [start, end]
+    inner = sorted({float(k) for k in knots if start < k < end})
+    return [start, *inner, end]
+
+
 def _edge_properties(edge: Any) -> tuple[float, np.ndarray]:
-    """Length and centre of an edge's curve, integrated along its parameter"""
+    """Length and centre of an edge's curve, integrated along its parameter
+    span by span between its knots, where Gauss quadrature converges"""
     start, end = edge.interval
     nodes, weights = _gauss_points()
-    pieces = 8
+    breaks = _curve_breaks(edge, start, end)
+    pieces = max(1, -(-8 // (len(breaks) - 1)))
     length = 0.0
     moment = np.zeros(3)
-    step = (end - start) / pieces
-    for piece in range(pieces):
-        low = start + piece * step
-        for node, weight in zip(nodes, weights):
-            t = low + (node + 1.0) * step / 2.0
-            speed = float(np.linalg.norm(edge.derivative_at(t)))
-            w = weight * speed * step / 2.0
-            length += w
-            moment += w * np.asarray(edge.point_at(t))
+    for low_end, high_end in zip(breaks, breaks[1:]):
+        step = (high_end - low_end) / pieces
+        for piece in range(pieces):
+            low = low_end + piece * step
+            for node, weight in zip(nodes, weights):
+                t = low + (node + 1.0) * step / 2.0
+                speed = float(np.linalg.norm(edge.derivative_at(t)))
+                w = weight * speed * step / 2.0
+                length += w
+                moment += w * np.asarray(edge.point_at(t))
     return length, moment / length if length > 0 else np.asarray(edge.point_at(start))
 
 

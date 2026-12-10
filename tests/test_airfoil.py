@@ -23,7 +23,6 @@ def test_parse_naca4_variants(code, expected):
 # --- basic construction tests -----------------------------------------------
 
 
-@pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
 def test_airfoil_basic_construction():
     airfoil = Airfoil("2412", n_points=40)
     assert isinstance(airfoil, Airfoil)
@@ -47,7 +46,6 @@ def test_airfoil_finite_te_profile():
     assert len(list(airfoil.edges())) == 2
 
 
-@pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
 def test_airfoil_infinite_te_profile():
     """Infinite trailing edge (periodic spline)."""
     airfoil = Airfoil("2412", finite_te=False, n_points=40)
@@ -60,7 +58,6 @@ def test_airfoil_infinite_te_profile():
 # --- geometric / numerical validity -----------------------------------------
 
 
-@pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
 def test_camber_line_geometry_monotonic():
     """Camber x coordinates should increase monotonically along the chord."""
     af = Airfoil("2412", n_points=80)
@@ -68,7 +65,6 @@ def test_camber_line_geometry_monotonic():
     assert np.all(np.diff(x_coords) >= 0)
 
 
-@pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
 def test_airfoil_chord_limits():
     """Airfoil should be bounded between x=0 and x=1."""
     af = Airfoil("2412", n_points=100)
@@ -78,7 +74,6 @@ def test_airfoil_chord_limits():
     assert xs.max() <= 1.0 + 1e-9
 
 
-@pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
 def test_airfoil_thickness_scaling():
     """Check that airfoil thickness scales linearly with NACA last two digits."""
     af1 = Airfoil("0010", n_points=120)
@@ -101,7 +96,6 @@ def test_airfoil_thickness_scaling():
     assert (h1 / h2) == pytest.approx(0.5, rel=0.05)
 
 
-@pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
 def test_camber_line_is_centered():
     """Mean of upper and lower surfaces should approximate camber line."""
     af = Airfoil("2412", n_points=50)

@@ -1204,10 +1204,7 @@ class TestSweep(unittest.TestCase):
             sweep()
         self.assertAlmostEqual(test.part.volume, 40, 5)
 
-    @pytest.mark.kernel_gap(
-        "spline-interpolation",
-        reason="needs a spline with tangents of a given magnitude",
-    )
+    @pytest.mark.kernel_gap("sweep", reason="a sweep through several sections")
     def test_multi_section(self):
         segment_count = 6
         with BuildPart() as handle:

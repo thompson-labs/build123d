@@ -408,7 +408,7 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   network; edges that do not reach the branch are fused as separate edges
   (`one_d._branches`).
 - `clean()` joins neighbouring spline edges that run on without a turn
-  (tangents within 1e-9 rad) into one spline (`one_d._concatenated_splines`).
+  (tangents within 1e-12 rad, OCCT's angular precision) into one spline (`one_d._concatenated_splines`).
 - A position or tangent asked beyond the ends of a single circular edge
   carries on round its circle (`_evaluate._round_circle`): text laid on an
   arc that is shorter than the text runs past the arc's ends on the circle,
@@ -419,6 +419,36 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 - Pieces of a hidden-line drawing shorter than 1e-5 are left out
   (`_hidden_lines._SHORTEST`): they are where lines meet, and the kernel
   cannot read the type of a curve that short.
+
+### Splines: interpolation, measures and joins
+
+- `Edge.make_spline` interpolates as OCCT's `GeomAPI_Interpolate` does
+  (`_interpolate.interpolate`), so a spline through the same points has the
+  same poles and knots upstream has: chord-length parameters (a periodic
+  curve's closing back to its start), degree 1 through two points and 2
+  through three when no tangents are given, else cubic with a double knot at
+  each inner point given a tangent; a missing end tangent is the derivative
+  of the polynomial through the first or last four points, and tangents
+  scaled unless `scale=False` as OCCT scales them. A periodic spline is the
+  clamped curve that closes on itself with the same tangent at its start.
+- Lengths and centres of edges are integrated span by span between the
+  curve's knots (`shape_core._curve_breaks`), so a spline joined from
+  pieces is measured as exactly as its pieces.
+- Smooth spline joins: a face's loop (`_sheets.tidied_loop(...,
+  splines=True)`) and a closed wire whose first and last pieces are
+  splines meeting smoothly (`one_d._merged_neighbours`) join them into one
+  spline, as upstream's results have them.
+- A capped sweep along an open path of several curves, not all lines and
+  circles, is made a curve at a time and fused
+  (`three_d._sweep_piece_by_piece`): the kernel sweeps such a path as one
+  joined curve and gives one wall across an arc and the spline beside it,
+  upstream a wall per path curve.
+- A single rational quadratic span whose middle weight is above the
+  geometric mean of the end weights is a hyperbola, which is how the kernel
+  stores one; `kernel.curve_type` reads it as `HYPERBOLA`
+  (`_kernel._rational_hyperbola`). A parabola is a polynomial quadratic
+  span, indistinguishable from a Bezier or a spline through three points,
+  and reads `BSPLINE`: gap `parabola-type` in `accepted.toml`.
 
 ## 11. Files, meshes and pickles
 

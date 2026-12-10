@@ -72,9 +72,7 @@ PORT_TRIAGE = {
     "cast_bearing_unit": pytest.mark.kernel_gap(
         "draft", reason="the kernel cannot offset a face of the drafted housing"
     ),
-    "handle": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
-    ),
+    "handle": pytest.mark.kernel_gap("sweep", reason="a sweep through several sections"),
     # the example checks the volume OpenCASCADE gives its offset loft,
     # 1306.34; the exact offset of the loft (1310.18 for OpenCASCADE's, and
     # 1309.998 for this kernel's, which this kernel gives) is larger
@@ -82,11 +80,8 @@ PORT_TRIAGE = {
     "maker_coin": pytest.mark.kernel_gap(
         "fillet", reason="the kernel refuses the radius 2 fillet along the detents' edges"
     ),
-    "roller_coaster": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
-    ),
     "tea_cup": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
+        "offset-arc", reason="a shell whose walls have rounded corners (Kind.ARC)"
     ),
     "toy_truck": pytest.mark.kernel_gap(
         "fillet-tight-arc", reason="a fillet of radius 1 along a corner arc of 0.3"

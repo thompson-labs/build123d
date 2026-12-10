@@ -107,6 +107,7 @@ from .constrained_lines import (
 from . import _evaluate as _ev
 from . import _kernel as kernel
 from . import _hidden_lines
+from . import _interpolate
 from ._kernel import Chain, gap
 from .shape_core import (
     TOPODS,
@@ -242,6 +243,16 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
                 merged[-1] = joined
                 continue
         merged.append(edge)
+    if (
+        len(merged) > 1
+        and merged[-1].geom_type == merged[0].geom_type == GeomType.BSPLINE
+    ):
+        # a smooth run of splines through where a closed wire starts
+        joined_curve = _smooth_join(
+            _curve_of(merged[-1].wrapped), _curve_of(merged[0].wrapped)
+        )
+        if joined_curve is not None:
+            return [Edge(joined_curve)] + merged[1:-1]
     if len(merged) > 1 and _same_domain(merged[-1], merged[0]):
         # the last run closes up onto the first, as a whole circle does
         joined = merged[-1].merge(merged[0])
@@ -863,105 +874,6 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
         _on_curve(_xyz(inner.position_at(i / 128)), outer_curve, tolerance)
         for i in range(1, 128, 2)
     )
-
-
-def _bspline_basis(knots: np.ndarray, degree: int, x: float, derivative: int = 0):
-    """The values (or first derivatives) at ``x`` of every B-spline basis
-    function of a clamped knot vector, by Cox-de Boor's recursion"""
-    count = len(knots) - degree - 1
-    # the span holding x, the last non-empty one at the curve's end
-    span = int(np.searchsorted(knots, x, side="right")) - 1
-    span = min(max(span, degree), count - 1)
-    values = np.zeros(len(knots) - 1)
-    values[span] = 1.0
-    for k in range(1, degree + 1):
-        nxt = np.zeros(len(knots) - 1 - k)
-        for i in range(len(nxt)):
-            left = knots[i + k] - knots[i]
-            right = knots[i + k + 1] - knots[i + 1]
-            if derivative and k == degree:
-                term = (values[i] / left if left else 0.0) - (
-                    values[i + 1] / right if right else 0.0
-                )
-                nxt[i] = k * term
-                continue
-            a = (x - knots[i]) / left * values[i] if left else 0.0
-            b = (knots[i + k + 1] - x) / right * values[i + 1] if right else 0.0
-            nxt[i] = a + b
-        values = nxt
-    return values[:count]
-
-
-def _lagrange_derivative(params: np.ndarray, points: np.ndarray, at: float):
-    """The derivative at ``at`` of the polynomial through ``points`` at
-    ``params``"""
-    total = np.zeros(points.shape[1])
-    for j, pj in enumerate(params):
-        weight = 0.0
-        for m, pm in enumerate(params):
-            if m == j:
-                continue
-            term = 1.0 / (pj - pm)
-            for n_, pn in enumerate(params):
-                if n_ not in (j, m):
-                    term *= (at - pn) / (pj - pn)
-            weight += term
-        total += weight * points[j]
-    return total
-
-
-def _interpolated_as_occt(points: list) -> tuple[list, list] | None:
-    """The poles and knots of the spline OpenCASCADE's GeomAPI_Interpolate
-    puts through ``points`` with no tangents given: parameters at the
-    cumulative chord lengths; for two points a line, for three a quadratic
-    Bézier, for more a cubic with a simple knot at every parameter whose
-    end derivatives are those of the cubic through the first (last) four
-    points; None where two points coincide"""
-    pts = np.asarray(points, dtype=float)
-    count = len(pts)
-    chords = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-    if count < 2 or np.any(chords <= 1e-12):
-        return None
-    params = np.concatenate([[0.0], np.cumsum(chords)])
-    if count == 2:
-        return [tuple(p) for p in pts], [params[0]] * 2 + [params[-1]] * 2
-    if count == 3:
-        knots = np.array([params[0]] * 3 + [params[-1]] * 3)
-        degree, extra = 2, []
-    else:
-        knots = np.concatenate([[params[0]] * 3, params, [params[-1]] * 3])
-        degree = 3
-        extra = [
-            (params[0], _lagrange_derivative(params[:4], pts[:4], params[0])),
-            (params[-1], _lagrange_derivative(params[-4:], pts[-4:], params[-1])),
-        ]
-    size = len(knots) - degree - 1
-    rows = [_bspline_basis(knots, degree, u) for u in params]
-    rows += [_bspline_basis(knots, degree, u, derivative=1) for u, _ in extra]
-    rhs = np.vstack([pts] + [d[None, :] for _, d in extra])
-    try:
-        poles = np.linalg.solve(np.array(rows)[:, :size], rhs)
-    except np.linalg.LinAlgError:
-        return None
-    return [tuple(map(float, p)) for p in poles], [float(k) for k in knots]
-
-
-def _on_chord_lengths(curve: kernel.Curve, points: list[Vector]) -> kernel.Curve:
-    """An interpolated spline with its parameter running from 0 to the sum
-    of the distances between the points it passes through, as on
-    OpenCASCADE, rather than from 0 to 1; the curve is unchanged"""
-    total = sum((b - a).length for a, b in zip(points, points[1:]))
-    record = json.loads(curve.to_record_json())
-    knots = record["curve"].get("knots")
-    low, high = curve.interval
-    if not knots or total <= 0 or (low, high) != (0.0, 1.0):
-        return curve
-    record["curve"]["knots"] = [k * total for k in knots]
-    record["interval"] = [low * total, high * total]
-    try:
-        return kernel.Curve.from_record_json(json.dumps(record))
-    except (kernel.KernelError, ValueError):
-        return curve
 
 
 def _native_derivative(edge: Any, parameter: float, order: int) -> np.ndarray:
@@ -3669,23 +3581,16 @@ class Edge(Mixin1D[Any]):
         Returns:
             Edge: the spline
         """
-        del tol  # the kernel interpolates to its own tolerance
         point_vectors = [Vector(point) for point in points]
-        if len(point_vectors) < 2:
-            raise ValueError("B-spline interpolation needs at least two points")
-        if parameters is not None:
-            if len(parameters) != (len(point_vectors) + periodic):
-                raise ValueError(
-                    "There must be one parameter for each interpolation point "
-                    "(plus one if periodic), or none specified. Parameter count: "
-                    f"{len(parameters)}, point count: {len(point_vectors)}"
-                )
-            raise gap(
-                "spline-interpolation", "a spline interpolated at given parameters"
+        if parameters is not None and len(parameters) != (
+            len(point_vectors) + periodic
+        ):
+            raise ValueError(
+                "There must be one parameter for each interpolation point "
+                "(plus one if periodic), or none specified. Parameter count: "
+                f"{len(parameters)}, point count: {len(point_vectors)}"
             )
-        if periodic:
-            raise gap("spline-interpolation", "a periodic interpolated spline")
-        start_tangent = end_tangent = None
+        tangent_vectors = None
         if tangents:
             tangent_vectors = [None if v is None else Vector(v) for v in tangents]
             if len(tangent_vectors) != 2 and len(tangent_vectors) != len(
@@ -3696,36 +3601,23 @@ class Edge(Mixin1D[Any]):
                     f"or just two end point tangents. Tangent count: "
                     f"{len(tangent_vectors)}, point count: {len(point_vectors)}"
                 )
-            if len(tangent_vectors) > 2 and any(
-                v is not None for v in tangent_vectors[1:-1]
-            ):
-                raise gap(
-                    "spline-interpolation",
-                    "a spline interpolated with a tangent at every point",
-                )
-            if not scale:
-                raise gap(
-                    "spline-interpolation",
-                    "a spline interpolated with tangents of a given magnitude",
-                )
-            first, last = tangent_vectors[0], tangent_vectors[-1]
-            start_tangent = None if first is None else _xyz(first)
-            end_tangent = None if last is None else _xyz(last)
-        if start_tangent is None and end_tangent is None:
-            found = _interpolated_as_occt([_xyz(p) for p in point_vectors])
-            if found is not None:
-                return cls(_curve_or_value_error(kernel.Curve.bspline, *found, None))
-        degree = 3 if start_tangent or end_tangent else min(3, len(point_vectors) - 1)
         try:
-            curve, _deviation = kernel.Curve.interpolate(
+            poles, knots = _interpolate.interpolate(
                 [_xyz(p) for p in point_vectors],
-                degree=degree,
-                start_tangent=start_tangent,
-                end_tangent=end_tangent,
+                (
+                    None
+                    if tangent_vectors is None
+                    else [None if v is None else _xyz(v) for v in tangent_vectors]
+                ),
+                periodic=periodic,
+                parameters=parameters,
+                scale=scale,
+                tolerance=tol,
             )
-        except kernel.KernelError as exc:
+            curve = kernel.Curve.bspline(poles, knots)
+        except (_interpolate.InterpolationError, kernel.KernelError) as exc:
             raise ValueError("B-spline interpolation failed") from exc
-        return cls(_on_chord_lengths(curve, point_vectors))
+        return cls(curve)
 
     @classmethod
     def make_bspline(

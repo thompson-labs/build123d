@@ -148,7 +148,6 @@ class TestEdgeGeomEqualEllipse:
 class TestEdgeGeomEqualHyperbola:
     """Tests for Edge.geom_equal with HYPERBOLA type."""
 
-    @pytest.mark.kernel_gap("curve-type", reason="the kernel stores a hyperbola as a rational B-spline")
     def test_same_hyperbola(self):
         e1 = Edge.make_hyperbola(10, 5, start_angle=-45, end_angle=45)
         e2 = Edge.make_hyperbola(10, 5, start_angle=-45, end_angle=45)
@@ -337,7 +336,6 @@ class TestEdgeGeomEqualBSpline:
         e2 = s2.edge()
         assert e1.geom_equal(e2)
 
-    @pytest.mark.kernel_gap("spline-interpolation", reason="needs a periodic interpolated spline")
     def test_different_periodicity(self):
         """BSplines with different periodicity (periodic vs non-periodic)."""
         # Same control points, different periodicity

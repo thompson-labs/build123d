@@ -100,9 +100,6 @@ PORT_TRIAGE = {
     "reference/objects/text": pytest.mark.kernel_gap(
         "stroke-fuse", reason="the stroke outlines of a single line 'w' meet at a round end"
     ),
-    "reference/objects_1d_airfoil": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a periodic interpolated spline"
-    ),
     "tutorials/beyond_extrude": pytest.mark.kernel_gap(
         "occt-adaptor",
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
@@ -115,7 +112,7 @@ PORT_TRIAGE = {
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
     ),
     "tutorials/projection_chalice": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
+        "projection", reason="the shadow of the cup, split along its silhouette"
     ),
     "tutorials/spiral_ramp": pytest.mark.kernel_gap(
         "projection", reason="the shadow of a curved face"
@@ -127,7 +124,7 @@ PORT_TRIAGE = {
         "surface-constraints", reason="a surface through given points"
     ),
     "tutorials/surface_spitfire_wing": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a periodic interpolated spline"
+        "gordon-point", reason="a Gordon surface through a point (the wing tip)"
     ),
 }
 
