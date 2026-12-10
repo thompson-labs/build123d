@@ -103,3 +103,39 @@ class TestSmoothEdgeTest:
         judged = [_is_smooth(edge.wrapped) for edge in body.edges()]
         # the groove's lips are creases; the joins of its pieces are smooth
         assert not all(judged) and any(judged)
+
+
+class TestBooleanMakingAnInvalidBody:
+    """A boolean whose result fails the kernel's validity check, made from
+    operands that pass it, is the kernel's failure, not its input's: it
+    is a ``KernelGapError`` naming the boolean, not a ``ValueError`` an
+    author reads as a fault in their own shapes. The kernel's failure is
+    stood in for, as the shapes that provoke it are large."""
+
+    @staticmethod
+    def _failing(kind):
+        from build123d.topology import shape_core
+        from build123d.topology._kernel import KernelRefusalError
+
+        def boolean(*_args, **_kwargs):
+            error = KernelRefusalError(
+                "boolean: the body is not a closed solid facing out"
+            )
+            error.kind = kind
+            raise error
+
+        return shape_core, boolean
+
+    def test_invalid_result_of_valid_operands(self, monkeypatch):
+        shape_core, boolean = self._failing("NotSolidBecause")
+        monkeypatch.setattr(shape_core, "_kernel_boolean", boolean)
+        with pytest.raises(KernelGapError) as info:
+            Box(2, 2, 2) - Pos(1, 1, 1) * Box(2, 2, 2)
+        assert info.value.operation == "boolean"
+        assert "NotSolidBecause" in str(info.value)
+
+    def test_other_refusals_stay_value_errors(self, monkeypatch):
+        shape_core, boolean = self._failing("NoRoom")
+        monkeypatch.setattr(shape_core, "_kernel_boolean", boolean)
+        with pytest.raises(ValueError):
+            Box(2, 2, 2) - Pos(1, 1, 1) * Box(2, 2, 2)

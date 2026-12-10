@@ -315,7 +315,9 @@ Where the kernel refuses and the port can do the job itself:
 
 A boolean whose kernel error is the kernel's own fault rather than a
 refusal of its input (`error_class` `defect`, or the failure kinds
-`NotOneFoot` and `Status`; `shape_core._kernel_fault`) raises
+`NotOneFoot` and `Status`; `shape_core._kernel_fault`), or a result that
+fails the kernel's own validity check (`NotSolidBecause`) made from operands
+that pass it (`shape_core._invalid_result_of_valid`), raises
 `kernel.gap("boolean", ...)` with the kernel's account of the failure, and
 `extrude(until=...)` raises `gap("extrude-until", ...)` for such a failure
 in its boolean with the target. Other boolean failures stay `ValueError`,
