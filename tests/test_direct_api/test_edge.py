@@ -1466,5 +1466,114 @@ class TestFuseOfEdgesJoins(unittest.TestCase):
         )
 
 
+class TestSplineThroughPoints(unittest.TestCase):
+    """A spline through points with no tangents is the one OpenCASCADE's
+    GeomAPI_Interpolate makes: chord-length parameters and, at each end, the
+    derivative of the cubic through the first or last four points"""
+
+    points = [(0, 0), (1, 1), (3, 0), (4, 2), (6, 1)]
+
+    def test_through_the_points(self):
+        spline = Edge.make_spline(self.points)
+        for point in self.points:
+            self.assertLess(spline.distance_to(Vector(point)), 1e-9)
+
+    def test_end_tangents_and_length(self):
+        spline = Edge.make_spline(self.points)
+        # values from OpenCASCADE 7.9
+        self.assertLess(
+            (spline % 0 - Vector(0.2839236389011139, 0.9588468945943089)).length,
+            1e-12,
+        )
+        self.assertLess(
+            (spline % 1 - Vector(0.575493406174613, -0.8178064193007669)).length,
+            1e-12,
+        )
+        self.assertAlmostEqual(spline.length, 8.822795841738534, 7)
+
+
+class TestSplineJoins(unittest.TestCase):
+    """Splines join where their tangents agree within OpenCASCADE's angular
+    precision (1e-12 rad), and only there"""
+
+    @staticmethod
+    def halves():
+        """The two halves of a cubic Bézier, split at its middle"""
+        poles = [np.array(p, dtype=float) for p in [(0, 0), (1, 2), (3, 2), (4, 0)]]
+        rows = [poles]
+        while len(rows[-1]) > 1:
+            row = rows[-1]
+            rows.append([(row[i] + row[i + 1]) / 2 for i in range(len(row) - 1)])
+        left = [tuple(r[0]) for r in rows]
+        right = [tuple(r[-1]) for r in reversed(rows)]
+        return left, right
+
+    def turned(self, poles, angle):
+        x0, y0 = poles[0]
+        c, s = math.cos(angle), math.sin(angle)
+        return [poles[0]] + [
+            (x0 + (x - x0) * c - (y - y0) * s, y0 + (x - x0) * s + (y - y0) * c)
+            for x, y in poles[1:]
+        ]
+
+    def test_fuse_joins_smooth_pieces_only(self):
+        left, right = self.halves()
+        first = Edge.make_bezier(*left)
+        for angle, count in [(0, 1), (1e-13, 1), (1e-10, 2), (1e-7, 2)]:
+            with self.subTest(angle=angle):
+                second = Edge.make_bezier(*self.turned(right, angle))
+                self.assertEqual(len(first.fuse(second).clean().edges()), count)
+
+    def test_clean_face_joins_smooth_splines(self):
+        left, right = self.halves()
+        face = Face(
+            Wire(
+                [
+                    Edge.make_bezier(*left),
+                    Edge.make_bezier(*right),
+                    Edge.make_line(right[-1], left[0]),
+                ]
+            )
+        )
+        cleaned = face.clean()
+        self.assertEqual(
+            sorted(e.geom_type.name for e in cleaned.edges()), ["BSPLINE", "LINE"]
+        )
+        self.assertAlmostEqual(cleaned.area, face.area, 9)
+
+        kinked = self.turned(right, 1e-7)
+        face = Face(
+            Wire(
+                [
+                    Edge.make_bezier(*left),
+                    Edge.make_bezier(*kinked),
+                    Edge.make_line(kinked[-1], left[0]),
+                ]
+            )
+        )
+        self.assertEqual(len(face.clean().edges()), 3)
+
+
+class TestCirclePositions(unittest.TestCase):
+    """Points along a circle are found by angle, to the last bit"""
+
+    def test_half_way_round(self):
+        circle = Circle(45).edge()
+        point = circle @ 0.5
+        self.assertEqual(point.X, -45)
+        self.assertLess(abs(point.Y), 1e-13)
+
+    def test_arc(self):
+        arc = Edge.make_circle(2, start_angle=0, end_angle=90)
+        self.assertLess((arc @ 0.5 - Vector(math.sqrt(2), math.sqrt(2))).length, 1e-14)
+
+    def test_trim_ends_where_the_point_is(self):
+        arc = Edge.make_circle(40, Plane.XY.offset(0), 10, 130)
+        for fraction in (0.1, 0.3, 0.77):
+            with self.subTest(fraction=fraction):
+                self.assertLess((arc.trim(0, fraction) @ 1 - arc @ fraction).length, 1e-12)
+                self.assertLess((arc.trim(fraction, 1) @ 0 - arc @ fraction).length, 1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -632,5 +632,14 @@ def test_basic_drawing(design_date):
     assert len(drawing.faces()) > 110
 
 
+
+def test_drawing_lies_flat():
+    """Every face of the frame, ticks included, lies on Plane.XY"""
+    drawing = TechnicalDrawing(design_date=date(2023, 9, 17), sheet_number=1)
+    assert drawing.bounding_box().size.Z < 1e-6
+    for face in drawing.faces():
+        assert abs(abs(face.normal_at().Z) - 1) < 1e-9
+
+
 if __name__ == "__main__":
     unittest.main()
