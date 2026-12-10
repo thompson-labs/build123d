@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Generic, NamedTuple, TypeVar
 
 import numpy as np
 
-from build123d.build_enums import SheetSurface
+from build123d.build_enums import GeomType, SheetSurface
 from build123d.geometry import TOLERANCE, Location, Plane, Vector
 from build123d.topology import _kernel as kernel
 from build123d.topology import _sheets
@@ -240,6 +240,111 @@ def material_offsets(parameters: SheetMetalParameters) -> tuple[float, float]:
         parameters.k_factor * thickness,
         -(1 - parameters.k_factor) * thickness,
     )
+
+
+def side_faces_split(material: Any, sheet: Shell, thickness: float) -> Any:
+    """``material`` thickened from ``sheet`` with a side face per sheet face.
+
+    Where faces of the sheet meet at its rim, the side faces thickened from
+    their rim edges lie in one plane - a flat's side and the end of the bend
+    beside it - and thickening merges them into one face. They are split back
+    along the line through the material from each such meeting, so the
+    material has a side face for each rim edge, the way a thickened sheet is
+    usually given. ``material`` comes back unchanged if any split fails.
+    """
+    bodies = kernel.bodies(material.wrapped, "thicken")
+    faces = sheet.faces()
+    if len(bodies) != 1 or len(faces) < 2:
+        return material
+    body = bodies[0]
+    depth = abs(thickness)
+    tolerance = max(TOLERANCE, 1e-6 * depth)
+
+    def users(edge: Edge) -> list[Face]:
+        return [face for face in faces if any(edge.is_same(e) for e in face.edges())]
+
+    edges = sheet.edges()
+    rim_ends = [
+        vertex.center()
+        for edge in edges
+        if len(users(edge)) == 1
+        for vertex in edge.vertices()
+    ]
+
+    def at_rim(point: Vector) -> bool:
+        return any((point - end).length <= tolerance for end in rim_ends)
+
+    def is_vertex(point: Vector, of: Any) -> bool:
+        return any(
+            (Vector(*vertex.point) - point).length <= tolerance
+            for vertex in of.vertices()
+        )
+
+    def joined(start: Vector, end: Vector, of: Any) -> bool:
+        for edge in of.edges():
+            ends = [Vector(*vertex.point) for vertex in edge.vertices()]
+            if len(ends) == 2 and any(
+                (ends[0] - a).length <= tolerance and (ends[1] - b).length <= tolerance
+                for a, b in ((start, end), (end, start))
+            ):
+                return True
+        return False
+
+    result = body
+    for edge in edges:
+        neighbours = users(edge)
+        if len(neighbours) != 2 or edge.geom_type != GeomType.LINE:
+            continue
+        start, end = edge.position_at(0), edge.position_at(1)
+        normal = neighbours[0].normal_at(start)
+        rims, splits = [], []
+        for point in (start, end):
+            across = [point + normal * depth, point - normal * depth]
+            # the far end is a corner of the material, along a line on its
+            # side (a hem's other leg may have a corner the other way)
+            across = [
+                other
+                for other in across
+                if is_vertex(other, result)
+                and result.classify_point(tuple((point + other) / 2)) == "on"
+            ]
+            on_rim = at_rim(point) and len(across) == 1
+            rims.append(across[0] - point if on_rim else None)
+            splits.append(on_rim and not joined(point, across[0], result))
+        if not any(splits):
+            continue
+        # the strip of the plane through the edge and across the material
+        # that the edge sweeps: it meets the material's top and bottom along
+        # whole edges, and its side faces across them at the rim
+        through = next(way for way in rims if way is not None).normalized()
+        span, margin = edge.length, 0.1 * depth
+        plane = Plane(origin=start, x_dir=through, z_dir=through.cross(end - start))
+        corners = [
+            tuple(plane.from_local_coords((x, y)))
+            for x, y in (
+                (-margin, 0.0),
+                (depth + margin, 0.0),
+                (depth + margin, span),
+                (-margin, span),
+            )
+        ]
+        try:
+            tool = sc.planar_face(
+                [sc.Curve.line(corners[i], corners[(i + 1) % 4]) for i in range(4)]
+            )
+            result, _done = sc.imprint(result, tool)
+        except sc.KernelError:
+            return material
+    if result is body:
+        return material
+    volume = body.volume()
+    if (
+        result.kind != "solid"
+        or not result.check().valid
+        or abs(result.volume() - volume) > 1e-9 * max(1.0, volume)
+    ):
+        return material
+    return material.__class__(result)
 
 
 def surface_offset(parameters: SheetMetalParameters, positive_bend: bool) -> float:

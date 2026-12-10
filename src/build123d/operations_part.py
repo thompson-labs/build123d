@@ -37,7 +37,11 @@ from typing_extensions import deprecated
 from build123d.build_enums import GeomType, Hit, Mode, Until, Kind, Side
 from build123d.build_part import BuildPart
 from build123d.geometry import Axis, Plane, Vector, VectorLike
-from build123d.sheet_utils import SheetMetalParameters, material_offsets
+from build123d.sheet_utils import (
+    SheetMetalParameters,
+    material_offsets,
+    side_faces_split,
+)
 from build123d.topology import (
     ShapeHistory,
     Compound,
@@ -853,7 +857,7 @@ def _thickened(sheet: Shell, depth: float) -> Solid:
     can't be thickened whole.
     """
     try:
-        return Solid.thicken(sheet, depth)
+        return side_faces_split(Solid.thicken(sheet, depth), sheet, depth)
     except RuntimeError as err:  # including the kernel's gaps
         faces = sheet.faces()
         if len(faces) < 2:
@@ -865,7 +869,7 @@ def _thickened(sheet: Shell, depth: float) -> Solid:
             raise err from None
         if len(solids) != 1:
             raise err
-        return solids[0]
+        return side_faces_split(solids[0], sheet, depth)
 
 
 def _thicken_sheet(sheet: Shell, sheet_parameters: SheetMetalParameters) -> Part:
