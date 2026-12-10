@@ -374,10 +374,12 @@ class Mixin3D(Shape[TOPODS]):
                 edges_here = _tangent_chains(edges_here)
                 function, arguments = sc.blend, (body, edges_here, size)
                 options: dict = {"kind": kind}
-                if kind == "chamfer":
+                if kind == "chamfer" and _has_closed_corner(edges_here):
                     # where every edge at a corner is chamfered, cut the corner
                     # off with a facet (a triangle at three edges), as OCCT does,
-                    # rather than run the chamfer planes on to a point
+                    # rather than run the chamfer planes on to a point. Only
+                    # asked where there is such a corner: it costs the kernel
+                    # time on every chamfer
                     options["chamfer_corner"] = "facet"
             else:
                 sides = []
@@ -2223,6 +2225,18 @@ class DraftAngleError(RuntimeError):
 
 
 Shape.register_shape_constructor("Solid", Solid)
+
+
+def _has_closed_corner(edges: list) -> bool:
+    """Whether some vertex of these edges has three or more edges, all of
+    them among these"""
+    chosen = {edge.index for edge in edges}
+    for edge in edges:
+        for vertex in edge.vertices():
+            around = {e.index for e in vertex.edges()}
+            if len(around) >= 3 and around <= chosen:
+                return True
+    return False
 
 
 def _placed_part(body: Body, plane: Plane) -> Body:
