@@ -1048,31 +1048,57 @@ def _ellipse_arc(edge: Edge, found: Any) -> kernel.Curve | None:
     return whole.trimmed(t0, t0 + (t1 - t0) % period)
 
 
-def _fitted_conic(edge: Edge, tolerance: float) -> kernel.Curve | None:
+# How _fitted_conic made its answer, by (edge value, tolerance): merging
+# edges asks for the analytic form of each edge once per edge it is compared
+# with. The maker runs again for each asker, which is cheap next to the fit,
+# so each gets a curve of its own, built as the first one was.
+_FITTED_CONICS: dict[tuple[Any, float], Callable[[], kernel.Curve] | None] = {}
+_MOST_FITTED = 2048
+
+
+def _fitted_conic_of(edge: Edge, tolerance: float) -> kernel.Curve | None:
+    """:func:`_fitted_conic`, remembered for the most recent edge values"""
+    key = (edge.wrapped, tolerance)
+    try:
+        maker = _FITTED_CONICS[key]
+    except KeyError:
+        curve, maker = _fitted_conic(edge, tolerance)
+        if len(_FITTED_CONICS) >= _MOST_FITTED:
+            _FITTED_CONICS.clear()
+        _FITTED_CONICS[key] = maker
+        return curve
+    except TypeError:  # a value that is not hashable
+        return _fitted_conic(edge, tolerance)[0]
+    return None if maker is None else maker()
+
+
+def _fitted_conic(
+    edge: Edge, tolerance: float
+) -> tuple[kernel.Curve | None, Callable[[], kernel.Curve] | None]:
     """The arc of a circle or an ellipse an edge lies on, found by fitting a
     conic to points along it, if every point of each lies within
-    ``tolerance`` of the other"""
+    ``tolerance`` of the other; with the function that made it"""
     count = 40
     points = np.array([_xyz(edge.position_at(i / count)) for i in range(count + 1)])
     centroid = points.mean(axis=0)
     _u, sizes, axes = np.linalg.svd(points - centroid)
     scale = float(sizes[0]) / np.sqrt(len(points))
     if scale <= 0 or sizes[1] <= 1e-9 * sizes[0]:
-        return None  # a point or a line
+        return None, None  # a point or a line
     normal = axes[2]
     if np.max(np.abs((points - centroid) @ normal)) > tolerance:
-        return None  # not flat
+        return None, None  # not flat
     flat = (points - centroid) @ axes[:2].T / scale
     x, y = flat[:, 0], flat[:, 1]
     design = np.column_stack([x * x, x * y, y * y, x, y, np.ones_like(x)])
     a, b, c, d, e, f = np.linalg.svd(design)[2][-1]
     if b * b - 4 * a * c >= 0:
-        return None  # a parabola or a hyperbola
+        return None, None  # a parabola or a hyperbola
     x0, y0 = np.linalg.solve([[2 * a, b], [b, 2 * c]], [-d, -e])
     constant = a * x0 * x0 + b * x0 * y0 + c * y0 * y0 + d * x0 + e * y0 + f
     values, vectors = np.linalg.eigh(np.array([[a, b / 2], [b / 2, c]]))
     if constant == 0 or np.any(-constant / values <= 0):
-        return None
+        return None, None
     radii = np.sqrt(-constant / values) * scale  # eigh sorts: major radius first
     center = centroid + scale * (x0 * axes[0] + y0 * axes[1])
     major_dir = vectors[0, 0] * axes[0] + vectors[1, 0] * axes[1]
@@ -1119,10 +1145,10 @@ def _fitted_conic(edge: Edge, tolerance: float) -> kernel.Curve | None:
         try:
             curve = candidate()
             if curve is not None and fits(curve):
-                return curve
+                return curve, candidate
         except kernel.KernelError:
             continue
-    return None
+    return None, None
 
 
 def _with_ends(
@@ -4335,7 +4361,7 @@ class Edge(Mixin1D[Any]):
         elif found.kind == "ellipse" and found.origin is not None:
             curve = _ellipse_arc(self, found)
         else:
-            curve = _fitted_conic(self, tolerance)
+            curve = _fitted_conic_of(self, tolerance)
         if curve is None:
             return self
         return self._copied(lambda _: curve, keep_history=False)
