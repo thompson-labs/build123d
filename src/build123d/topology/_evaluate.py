@@ -55,12 +55,15 @@ _MOST_LENGTHS = 8192
 
 
 def edge_length(edge: Any) -> float:
-    """Length of an edge view or curve"""
+    """Length of an edge view or curve; for a line between two vertices, the
+    distance between them, which the line's parameter range gives only to
+    within its rounding (the sides of an equilateral triangle could then
+    measure differently)"""
     try:
         return _LENGTHS[edge]
     except (KeyError, TypeError):
         pass
-    found = float(edge.length())
+    found = _measured_length(edge)
     try:
         if len(_LENGTHS) >= _MOST_LENGTHS:
             _LENGTHS.clear()
@@ -68,6 +71,16 @@ def edge_length(edge: Any) -> float:
     except TypeError:  # not hashable
         pass
     return found
+
+
+def _measured_length(edge: Any) -> float:
+    if isinstance(edge, kernel.EdgeView):
+        found = edge.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+        if found.source == "label" and found.kind == "line":
+            ends = edge.vertices()
+            if len(ends) == 2:
+                return math.dist(ends[0].point, ends[1].point)
+    return float(edge.length())
 
 
 def edge_parameter(edge: Any, fraction: float) -> float:
@@ -204,21 +217,7 @@ def segments(value: Any) -> list[tuple[Any, bool]]:
 
 def length(value: Any) -> float:
     """Length of an edge or wire value"""
-    return sum(_measured_length(e) for e, _ in segments(value))
-
-
-def _measured_length(edge: Any) -> float:
-    """The length of an edge: for a line between two vertices, the distance
-    between them, which the line's parameter range gives only to within its
-    rounding (the sides of an equilateral triangle could then measure
-    differently)"""
-    if isinstance(edge, kernel.EdgeView):
-        found = edge.curve_type(kernel.GEOM_TYPE_TOLERANCE)
-        if found.source == "label" and found.kind == "line":
-            ends = edge.vertices()
-            if len(ends) == 2:
-                return math.dist(ends[0].point, ends[1].point)
-    return edge_length(edge)
+    return sum(edge_length(e) for e, _ in segments(value))
 
 
 def locate(value: Any, position: float, by_length: bool) -> tuple[Any, float, bool]:
