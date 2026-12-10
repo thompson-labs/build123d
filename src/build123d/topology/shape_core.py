@@ -1334,7 +1334,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """Return hash code"""
         if self.is_empty:
             return hash(type(self))
-        return hash(kernel.same_key(self.wrapped))
+        return hash(kernel.identity_key(self.wrapped))
 
     @overload
     def __rmul__(self, other: Plane | Location) -> Self: ...
@@ -5096,6 +5096,8 @@ def _kernel_boolean(
     if records is not None:
         for was, now in zip(found, placed):
             history.add_same(was, now)
+            if isinstance(was, Body) and isinstance(now, Body):
+                kernel.carry_renamed(was, now)
     return placed
 
 

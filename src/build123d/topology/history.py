@@ -265,20 +265,26 @@ class ShapeHistory:
                     if relation in ("face", "offset_of")
                 )
             edge_origins[old] = between
+        kept: list[tuple[Any, Any]] = []
+        merged: list[Any] = []
         for lump, faces, edges in lumps:
             own_faces = lump.faces()
             own_edges = lump.edges()
             contributing: dict[int, list[str]] = {}
             for new, old in enumerate(faces):
-                step[_key(own_faces[new])] = sources(
-                    face_origins[old], face_changes[old], "face"
-                )
+                found = sources(face_origins[old], face_changes[old], "face")
+                step[_key(own_faces[new])] = found
+                if len(found) == 1 and found[0][1] == KEPT:
+                    kept.append((own_faces[new], found[0][0]))
+                elif sum(how != GENERATED for _source, how in found) > 1:
+                    merged.append(own_faces[new])
                 for operand, _relation, _index in face_origins[old]:
                     contributing.setdefault(operand, []).append(face_changes[old])
             for new, old in enumerate(edges):
-                step[_key(own_edges[new])] = sources(
-                    edge_origins[old], edge_changes[old], "edge"
-                )
+                found = sources(edge_origins[old], edge_changes[old], "edge")
+                step[_key(own_edges[new])] = found
+                if len(found) == 1 and found[0][1] == KEPT:
+                    kept.append((own_edges[new], found[0][0]))
             # a solid is carried through when it is one operand's, unchanged;
             # any other solid of the result is a new one
             solid_sources: list[tuple[Any, str]] = []
@@ -290,7 +296,15 @@ class ShapeHistory:
                     and len(changes) == len(operand_faces[operand])
                 ):
                     solid_sources.append((operands[operand], KEPT))
+                    kept.append((lump, operands[operand]))
+                    if operands[operand].solid_count() == 1:
+                        shells = operands[operand].shells()
+                        if len(shells) == len(lump.shells()):
+                            kept.extend(zip(lump.shells(), shells))
             step[_key(lump)] = solid_sources
+        # what the operation left alone is, as on OpenCASCADE, the same
+        # sub-shape in the result: equal, hashing alike and `is_same`
+        kernel.carry_identity(_around_merges(kept, merged))
         return cls([step], before, brought)
 
     @classmethod
@@ -921,6 +935,7 @@ def traced_rebuild(body: Body, result: Body, tolerance: float = 1e-6) -> ShapeHi
     curves, read from the geometry: each face or edge of the result comes
     from those of ``body`` that lie on it"""
     step: Step = {_key(result): [(body, MODIFIED)]}
+    kept: list[tuple[Any, Any]] = []
     for kind in ("faces", "edges"):
         olds = getattr(body, kind)()
         news = getattr(result, kind)()
@@ -962,7 +977,47 @@ def traced_rebuild(body: Body, result: Body, tolerance: float = 1e-6) -> ShapeHi
                 same = False
             how = KEPT if same else MODIFIED
             step[_key(new)] = [(olds[i], how) for i in sources]
+            if same:
+                kept.append((new, olds[sources[0]]))
+    kernel.carry_identity(_away_from_merges(kept))
     return ShapeHistory([step])
+
+
+def _around_merges(
+    kept: list[tuple[Any, Any]], merged: Sequence[Any]
+) -> list[tuple[Any, Any]]:
+    """The kept faces and edges of an operation's result that stay the same
+    sub-shapes where the kernel merged faces lying on one surface, as
+    upstream's boolean leaves them to UnifySameDomain: that rebuilds the
+    boundary of each face it merges and every face along that boundary"""
+    if not merged:
+        return kept
+    rebuilt = {edge for face in merged for edge in face.edges()}
+    return [
+        (new, old)
+        for new, old in kept
+        if new not in rebuilt
+        and not (isinstance(new, sc.Face) and any(e in rebuilt for e in new.edges()))
+    ]
+
+
+def _away_from_merges(kept: list[tuple[Any, Any]]) -> list[tuple[Any, Any]]:
+    """The kept faces and edges of a rebuild that stay the same sub-shapes:
+    as OpenCASCADE's UnifySameDomain rebuilds the boundary of every face it
+    merges, and every face along that boundary, an edge is the same only
+    where all its faces are kept, and a face only where all its edges are"""
+    faces = {f for f, _source in kept if isinstance(f, sc.Face)}
+    edges = {
+        e
+        for e, _source in kept
+        if isinstance(e, sc.Edge) and all(f in faces for f in e.faces())
+    }
+    return [
+        (new, old)
+        for new, old in kept
+        if new in edges
+        or (isinstance(new, sc.Face) and all(e in edges for e in new.edges()))
+    ]
 
 
 def sewn_record(

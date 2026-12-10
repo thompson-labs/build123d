@@ -124,10 +124,49 @@ item under the same placement.
 - `Chain`: tuple equality of its edges.
 
 `Shape.__eq__`, `is_same` and `is_equal` all use it, and `Shape.__hash__` is
-`hash(kernel.same_key(wrapped))`, consistent with it. `copy.copy(shape)`
+`hash(kernel.identity_key(wrapped))`, consistent with it. `copy.copy(shape)`
 keeps the same value (the copy is equal); `copy.deepcopy(shape)` gives a new
 value with new identity (`shape_core._distinct_copy`). Pickling keeps the
 value (bodies pickle with their pending placement).
+
+**Identity carried through operations.** Upstream, a sub-shape an operation
+leaves alone is the same TShape in its result, so a face, edge or vertex
+collected before a fillet still finds its counterpart in the result by
+`is_same`, `==`, `in` or a set or dict. A result here is a new body, so
+`kernel.same` compares `kernel.identity_key`s: a view's is (its body's
+token, kind, index), unless the operation that made the body recorded it as
+kept, when it is the key of the sub-shape it was kept from
+(`kernel.carry_identity`). Identity is given once, when the result is made,
+before anything can hash it, and never changes; tokens are small objects, so
+a key does not hold a body. A solid (and its shell) kept whole carries its
+identity too; a wire is the same as another when its edges are.
+
+- `ShapeHistory.from_kernel` carries every face and edge the kernel's record
+  calls kept, from one source (booleans, fillet, chamfer, split), and each
+  solid kept face for face. Vertices have no record: an end of a kept edge
+  is the vertex at the same place at that end of the edge it was kept from.
+- Where the kernel merged faces on one surface, the boundary of each merged
+  face and every face along it are not carried, as upstream's
+  UnifySameDomain rebuilds them; `traced_rebuild` (`clean`, the tidying
+  after a boolean) carries an edge only where all its faces are kept and a
+  face only where all its edges are.
+- A body renamed in place (`_sheets.like_first`) takes over the identity of
+  the one it renames (`kernel.carry_renamed`).
+- A moved or located body is a new body, so nothing in it is the same as
+  before, as upstream (a TShape at another location is not `IsSame`).
+- `fillet` and `chamfer` take an edge (and a chamfer's face) of an earlier
+  shape that was carried into this one as this one's.
+- Not carried: operations the kernel keeps no record of (`shell` and
+  `offset` with openings, whose untouched faces upstream keeps; sewing), a
+  blend whose record the kernel fails to make, and a vertex none of whose
+  edges is kept. A solid made anew (extrude, revolve, loft, sweep) is new
+  upstream too; added to or cut from a part, it goes through a boolean,
+  which carries the part's untouched sub-shapes. Code that looks for such a sub-shape finds
+  nothing, as it would upstream for a rebuilt one.
+- `same_key` stays the key of a sub-shape within its own body: the records
+  of operations, `kernel.entities`' de-duplication and the like use it, so a
+  compound holding a shape and a filleted copy of it lists both copies of
+  their shared faces (upstream lists each once).
 
 ## 5. GeomType from recognition
 
@@ -247,6 +286,7 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `surface-constraints`, `surface-from-points`, `gordon-point`, `gordon-rational`, `face-on-surface` | surface filling and fitting; Gordon surfaces from points or rational curves; a loop round a periodic surface |
 | `offset-2d`, `offset-profile` | offsets of open wires and curved faces; planar profiles whose offset changes topology |
 | `fillet-whole-curve` | a 2D round that takes a whole curve |
+| `fillet-fading-crease` | a fillet the kernel refuses as too small for an edge whose faces meet almost tangentially somewhere along it, while the crease is clear elsewhere (OCCT rounds it, narrowing out) |
 | `conical-projection`, `silhouette`, `unfold`, `occt-object` | as named |
 | `seam-vertex`, `merge-faces` | a circle's seam vertex kept through a fuse; flat spline faces that `clean()` cannot merge |
 | `extrude-until` | an extrusion stopped by a target it reaches round (walls from the target's outline needed) |

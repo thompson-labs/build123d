@@ -374,10 +374,6 @@ class AlgebraTests(unittest.TestCase):
 
     # Part
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="the edges a fuse leaves unchanged are new edges of the result, so they are not subtracted",
-    )
     def test_part_plus(self):
         box = Box(1, 2, 3)
         cylinder = Cylinder(0.2, 5)
@@ -403,10 +399,6 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.5, -1.0, -2.5), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.5, 1.0, 2.5), 6)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
-    )
     def test_part_minus(self):
         box = Box(1, 2, 3)
         cylinder = Cylinder(0.2, 5)
@@ -489,10 +481,6 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.6, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.6, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
-    )
     def test_sketch_minus(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.2)
@@ -511,10 +499,6 @@ class AlgebraTests(unittest.TestCase):
         self.assertTupleAlmostEquals(result.bounding_box().min, (-0.5, -1.0, 0.0), 6)
         self.assertTupleAlmostEquals(result.bounding_box().max, (0.5, 1.0, 0.0), 6)
 
-    @pytest.mark.kernel_gap(
-        "history",
-        reason="the edges a cut leaves unchanged are new edges of the result, so they are not subtracted",
-    )
     def test_sketch_minus_2(self):
         rect = Rectangle(1, 2)
         circle = Circle(0.7)
