@@ -251,9 +251,6 @@ class DimensionLineTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             DimensionLine(Face.make_rect(100, 100), draft=metric)
 
-    @pytest.mark.kernel_gap(
-        "section", reason="the arrows touch the sketch: where coplanar faces meet"
-    )
     def test_builder_mode(self):
         with BuildSketch() as s1:
             Rectangle(100, 100)
