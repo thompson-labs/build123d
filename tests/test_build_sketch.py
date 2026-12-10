@@ -114,7 +114,7 @@ class TestBuildSketch(unittest.TestCase):
             Rectangle(10, 10)
         self.assertEqual(test._obj_name, "sketch")
 
-    @pytest.mark.kernel_gap("history", reason="needs Select.LAST")
+    @pytest.mark.kernel_gap("history", reason="the kernel keeps no history of vertices")
     def test_select_vertices(self):
         """Test vertices()"""
         with BuildSketch() as test:

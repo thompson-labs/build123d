@@ -110,6 +110,7 @@ from build123d.pack_utils import _pack2d
 from . import _kernel as kernel
 from . import _sheets
 from ._kernel import Body, Chain, Group, KernelGapError, Point, gap, sc
+from .history import ShapeHistory, merged_faces, recorded_boolean, recorded_operation
 
 if TYPE_CHECKING:  # pragma: no cover
     from build123d.build_part import BuildPart  # pylint: disable=R0801
@@ -399,17 +400,47 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 self.color = color
 
     def _made_by(self, history: Any) -> Self:
-        """Note the record of how this shape was made, for ``Select.LAST``/``NEW``.
-
-        The kernel does not report one yet, so this keeps None.
-        """
+        """Note the record of how this shape was made, for ``Select.LAST``/``NEW``."""
         self._history = history
-        self._history_at = None
+        # the value the record speaks of: a relocated copy sharing the record
+        # maps its sub-shapes back to this one's
+        self._history_at = self.wrapped
         return self
 
     def _history_here(self) -> Any:
-        """The record of how this shape was made: none on this kernel yet"""
-        return self._history
+        """The record, brought to where the shape is now.
+
+        A relocated shape shares the record of the shape it was placed from,
+        which names the sub-shapes where that shape was. Selection maps its
+        queries back there; an operation that extends the record needs a copy
+        of the record chained forward to here instead.
+        """
+        if self._history is None or self.wrapped is None:
+            return self._history
+        recorded_at = self._history_at
+        if recorded_at is None or recorded_at is self.wrapped:
+            return self._history
+        moved = ShapeHistory(
+            before=self._history.before, brought=self._history.brought
+        ).merge(self._history)
+        for was, now in zip(_held_bodies(recorded_at), _held_bodies(self.wrapped)):
+            moved.add_same(was, now)
+        return moved
+
+    def _recorded_keys(self, shapes: Iterable[Shape]) -> list[Any]:
+        """The sub-shapes as the record names them: where they were when this
+        shape's record was made, if it has been relocated since"""
+        values = [s.wrapped for s in shapes]
+        recorded_at = self._history_at
+        if recorded_at is None or recorded_at is self.wrapped or not values:
+            return values
+        kind = kernel.kind_of(values[0])
+        here = kernel.entities(self.wrapped, kind)
+        there = kernel.entities(recorded_at, kind)
+        if len(here) != len(there):
+            return values
+        back = {kernel.same_key(now): was for now, was in zip(here, there)}
+        return [back.get(kernel.same_key(v), v) for v in values]
 
     @property
     def convexity(self) -> Convexity:
@@ -1417,9 +1448,17 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             return self
         # The kernel's booleans and blends merge faces on one surface as they
-        # go, so their results are clean already; faces made apart (a mesh's
-        # facets, say) are merged here
-        self.wrapped = _merged_faces(self.wrapped)
+        # go; what other builders leave (an extrusion of collinear edges) is
+        # merged here
+        records: list[ShapeHistory] = []
+        value = _cleaned(self.wrapped, records)
+        if value is self.wrapped:
+            return self
+        record = self._history_here()
+        self.wrapped = value
+        for unified in records:
+            record = unified if record is None else record.merge(unified)
+        self._made_by(record)
         return self
 
     def closest_points(self, other: Shape | VectorLike) -> tuple[Vector, Vector]:
@@ -1553,11 +1592,16 @@ class Shape(NodeMixin, Generic[TOPODS]):
             raise ValueError(
                 f"Invalid input, must be one of {[s.name for s in Select]}"
             )
-        raise gap(
-            "history",
-            f"Select.{select.name}, which needs the kernel's record of what an "
-            "operation made",
-        )
+        if self._history is None:
+            raise ValueError(
+                f"Select.{select.name} needs a record of how this shape was made, "
+                "and this one has none - it is the result of no recorded operation"
+            )
+        record = self._history
+        keys = self._recorded_keys(shapes)
+        if select == Select.LAST:
+            return ShapeList(s for s, key in zip(shapes, keys) if record.is_last(key))
+        return ShapeList(s for s, key in zip(shapes, keys) if record.is_new(key))
 
     def entities(self, topo_type: Shapes) -> list[Any]:
         """Return all of the kernel sub-shapes of the given type"""
@@ -2296,8 +2340,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
                 "Several tools leave the pieces with no top or bottom; use keep=Keep.ALL"
             )
 
-        if any(not isinstance(t, Plane) for t in tools) or len(tools) > 1:
-            raise gap("split", "splitting by a face, a shell or several tools")
+        if len(tools) > 1:
+            raise gap("split", "splitting by several tools")
+        if not isinstance(tools[0], Plane):
+            if self._dim != 3:
+                raise gap("split", f"splitting a {type(self).__name__} by a surface")
+            return self._split_by_sheet(tools[0], keep)
         if self._dim == 1:
             # edges and wires are cut where they cross the plane
             return self._split_by_plane(tools[0], keep)  # type: ignore[attr-defined]
@@ -2326,24 +2374,30 @@ class Shape(NodeMixin, Generic[TOPODS]):
             ),
         )
 
+        # the record of what the split did to this shape's faces and edges
+        steps: dict = {}
+
         def side(tool: Body) -> list[Body]:
-            return [
-                piece
-                for value in values
-                for piece in kernel.result_values(
-                    _kernel_call(sc.intersect, value, tool)
+            found = []
+            for value in values:
+                pieces, record = _kernel_call(
+                    recorded_operation, "intersect", value, [tool], True
                 )
-            ]
+                found.extend(pieces)
+                steps.update(record._flattened())
+            return found
 
         tops = side(top_tool) if keep != Keep.BOTTOM else []
         bottoms = side(bottom_tool) if keep != Keep.TOP else []
+        history = ShapeHistory([steps], before=[self.wrapped])
         split_side = getattr(self, "_split_side", None)
         if split_side is not None:  # a shell's pieces are sewn back into shells
             tops, bottoms = split_side(tops), split_side(bottoms)
+            history = None
         if keep == Keep.ALL:
-            return ShapeList(self._pieces(tops + bottoms, None))
-        top = self._one_or_list(self._pieces(tops, None))
-        bottom = self._one_or_list(self._pieces(bottoms, None))
+            return ShapeList(self._pieces(tops + bottoms, history))
+        top = self._one_or_list(self._pieces(tops, history))
+        bottom = self._one_or_list(self._pieces(bottoms, history))
         if keep == Keep.BOTH:
             return (top, bottom)
         if keep == Keep.TOP:
@@ -2353,6 +2407,54 @@ class Shape(NodeMixin, Generic[TOPODS]):
         # Keep.ALL returned earlier and INSIDE/OUTSIDE were rejected above, so
         # this is unreachable until a Keep value is added
         raise ValueError(f"Unsupported Keep value {keep}")  # pragma: no cover
+
+    def _split_by_sheet(self, tool: Shape, keep: Keep):
+        """Split solids by a face or shell, the top being the side its (first)
+        face's normal points to"""
+        sheets = kernel.bodies(tool.wrapped, "split")
+        if len(sheets) != 1:
+            raise gap("split", "splitting by several separate faces")
+        sheet = sheets[0]
+        normal_face = sheet.faces()[0]
+        steps: dict = {}
+        tops: list[Body] = []
+        bottoms: list[Body] = []
+        for body in kernel.bodies(self.wrapped, "split"):
+            sides = sc.split_by_sheet(body, sheet, 0, history=True)
+            if sides is None:
+                raise gap("split", "splitting by a surface that does not cut through")
+            (behind, behind_record), (front, front_record) = sides
+            whole = _mass_properties(body)
+            if all(
+                abs(_mass_properties(side)["volume"] - whole["volume"])
+                <= 1e-9 * max(1.0, whole["volume"])
+                for side in (behind, front)
+            ):
+                # missed: the whole body is on one side
+                center = whole["center"]
+                point, (u, v), _distance = normal_face.closest_point(center)
+                ahead = np.dot(np.subtract(center, point), normal_face.normal_at(u, v))
+                (tops if ahead > 0 else bottoms).append(body)
+                continue
+            for side, record, found in (
+                (behind, behind_record, bottoms),
+                (front, front_record, tops),
+            ):
+                lumps = kernel.lumps_with_indices(side)
+                found.extend(lump for lump, _faces, _edges in lumps)
+                steps.update(
+                    ShapeHistory.from_kernel(
+                        record, [body, sheet], side, lumps
+                    )._flattened()
+                )
+        history = ShapeHistory([steps], before=[self.wrapped])
+        if keep == Keep.ALL:
+            return ShapeList(self._pieces(tops + bottoms, history))
+        top = self._one_or_list(self._pieces(tops, history))
+        bottom = self._one_or_list(self._pieces(bottoms, history))
+        if keep == Keep.BOTH:
+            return (top, bottom)
+        return top if keep == Keep.TOP else bottom
 
     def _pieces(self, parts: Iterable[Any], history: Any) -> list[Shape]:
         """Kernel shapes an operation on this shape made, as shapes of this
@@ -2707,13 +2809,22 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if operation == "intersect" and (not tool or not arg):
             return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
 
+        # The arguments were there before and the tools are brought in. An
+        # empty record means every input sub-shape came through untouched,
+        # which is what the shortcuts here produce
+        history = ShapeHistory(before=arg, brought=tool)
         values: list[Any]
         if operation in ("cut", "fuse") and not tool:
             values = arg
         elif operation == "fuse" and not arg:
             values = tool
         else:
-            values = _boolean(arg, tool, operation)
+            records: list[ShapeHistory] = []
+            values = _boolean(arg, tool, operation, records)
+            if not records and all(kernel.dimension(v) == 1 for v in arg + tool):
+                records.append(ShapeHistory.of_curves(arg + tool, values))
+            for record in records:
+                history.merge(record)
 
         if not values:
             return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
@@ -2721,13 +2832,14 @@ class Shape(NodeMixin, Generic[TOPODS]):
             results = ShapeList(highest_order[0].cast(v) for v in values)
             for result in results:
                 base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+                result._made_by(history)
             result = Shape.make_composite(results, highest_order[1])
             base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-            return result
+            return result._made_by(history)
         value = values[0] if len(values) == 1 else kernel.Group(values)
         result = highest_order[0].cast(value)
         base.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
-        return result
+        return result._made_by(history)
 
     def _bool_op_list(
         self,
@@ -2753,7 +2865,10 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if result.is_empty:
             return ShapeList()
         if isinstance(result.wrapped, Group):
-            return result.get_top_level_shapes()
+            pieces = result.get_top_level_shapes()
+            for piece in pieces:
+                piece._made_by(result._history)  # the same operation made them all
+            return pieces
         return ShapeList([result])
 
     def _ocp_section(
@@ -4613,23 +4728,57 @@ def _closest_point(value: Any, point: tuple) -> tuple[tuple, float]:
     raise gap("distance", f"the distance to a {kernel.kind_of(value).lower()}")
 
 
-def _boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+def _boolean(
+    args: list[Any], tools: list[Any], operation: str, records: list | None = None
+) -> list[Any]:
     """The kernel's boolean of argument and tool values, as the values of its
     result: one body per solid, none for an empty result
+
+    The record of what it did to the operands' sub-shapes, when the kernel
+    keeps one, is appended to ``records`` if given.
 
     Raises:
         ValueError: the kernel could not do it, with the kernel's error as
             the cause
     """
     try:
-        return _kernel_boolean(args, tools, operation)
+        return _kernel_boolean(args, tools, operation, records)
     except KernelGapError:
         raise
     except kernel.KernelError as err:
         raise ValueError(f"The {operation} of these shapes failed: {err}") from err
 
 
-def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
+def _cleaned(value: Any, records: list) -> Any:
+    """A value with the faces of its solids that lie on one surface merged,
+    or the value itself when nothing merges; the records of the merges are
+    appended to ``records``"""
+    if isinstance(value, Body):
+        found = merged_faces(value)
+        if found is not None:
+            records.append(found[1])
+            value = found[0]
+        # a planar face's edges on one line or circle are made one, as
+        # OCCT's UnifySameDomain joins them
+        return _sheets.tidied_sheet(value)
+    if isinstance(value, Group) and value.placement is None:
+        items = [_cleaned(item, records) for item in value.items]
+        if all(a is b for a, b in zip(items, value.items)):
+            return value
+        return Group(items)
+    return value
+
+
+def _held_bodies(value: Any) -> list[Body]:
+    """The bodies in a value, placed, in order; none for other values"""
+    if isinstance(value, Group):
+        return [b for item in value.placed_items() for b in _held_bodies(item)]
+    return [value] if isinstance(value, Body) else []
+
+
+def _kernel_boolean(
+    args: list[Any], tools: list[Any], operation: str, records: list | None = None
+) -> list[Any]:
     if all(kernel.dimension(v) == 1 for v in args + tools):
         # edges and wires: split where they meet, on the curves themselves
         from .one_d import _curve_boolean  # pylint: disable=import-outside-toplevel
@@ -4655,9 +4804,17 @@ def _kernel_boolean(args: list[Any], tools: list[Any], operation: str) -> list[A
         return _curve_solid_boolean(tools, args, operation)
     arg_bodies = [b for v in args for b in kernel.bodies(v, operation)]
     tool_bodies = [b for v in tools for b in kernel.bodies(v, operation)]
-    found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
+    if records is None:
+        found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
+    else:
+        found, history = recorded_boolean(arg_bodies, tool_bodies, operation)
+        records.append(history)
     # planar faces keep the parameterisation of the face they came from
-    return _sheets.like_first(found, arg_bodies + tool_bodies)
+    placed = _sheets.like_first(found, arg_bodies + tool_bodies)
+    if records is not None:
+        for was, now in zip(found, placed):
+            history.add_same(was, now)
+    return placed
 
 
 def _kernel_boolean_of(
@@ -5026,21 +5183,3 @@ class _TopologyHooks(TopologyHooks):
 
 set_topology_hooks(_TopologyHooks())
 
-
-def _merged_faces(value: Any) -> Any:
-    """A value with the faces of each of its bodies that lie on one surface
-    merged across the edges between them"""
-    if isinstance(value, kernel.Group):
-        items = tuple(_merged_faces(item) for item in value.items)
-        if all(a is b for a, b in zip(items, value.items)):
-            return value
-        return kernel.Group(items, value.placement)
-    if isinstance(value, Body) and value.kind in ("solid", "sheet"):
-        if len(value.faces()) >= 2:
-            try:
-                value = sc.merge_faces(value)
-            except kernel.KernelError:
-                pass
-        # a planar face's edges on one line or circle are made one
-        return _sheets.tidied_sheet(value)
-    return value

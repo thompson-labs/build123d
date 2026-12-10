@@ -88,6 +88,7 @@ from build123d.geometry import (
 
 from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
+from .history import ShapeHistory
 from . import _kernel as kernel
 from . import _hidden_lines
 from ._kernel import (
@@ -123,18 +124,55 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 def _is_smooth(edge: Any) -> bool:
-    """Do the two faces at an edge meet tangentially (no crease)"""
+    """Do the two faces at an edge meet tangentially (no crease), all along
+    it, within the half degree at which the kernel's blends take faces as
+    tangent"""
     faces = list(dict.fromkeys(edge.faces()))
     if len(faces) != 2:
         return False
     start, end = edge.interval
-    point = edge.point_at((start + end) / 2)
-    normals = []
-    for face in faces:
-        _, (u, v), _ = face.closest_point(point)
-        normals.append(face.normal_at(u, v))
-    cosine = sum(a * b for a, b in zip(*normals))
-    return cosine > 1 - 1e-6
+    for fraction in (0.25, 0.5, 0.75):
+        point = edge.point_at(start + (end - start) * fraction)
+        normals = []
+        for face in faces:
+            _, (u, v), _ = face.closest_point(point)
+            normals.append(face.normal_at(u, v))
+        cosine = sum(a * b for a, b in zip(*normals))
+        if cosine < math.cos(math.radians(0.5)):
+            return False
+    return True
+
+
+def _tangent_chains(edges: list) -> list:
+    """The edges with those running on from them tangentially: as upstream's
+    blends do, a blend follows an edge on through each vertex where another
+    crease continues it smoothly (the straight sides of a slot from one of
+    its rounded ends, say)"""
+    chosen = list(dict.fromkeys(edges))
+    pending = list(chosen)
+    parallel = math.cos(math.radians(0.5))
+    while pending:
+        edge = pending.pop()
+        for vertex in edge.vertices():
+            corner = Vector(*vertex.point)
+            here = min(
+                edge.interval, key=lambda t: (Vector(*edge.point_at(t)) - corner).length
+            )
+            tangent = Vector(*edge.tangent_at(here))
+            for other in vertex.edges():
+                if other in chosen or len(set(other.faces())) < 2 or _is_smooth(other):
+                    continue
+                there = min(
+                    other.interval,
+                    key=lambda t: (Vector(*other.point_at(t)) - corner).length,
+                )
+                onward = Vector(*other.tangent_at(there))
+                if tangent.length == 0 or onward.length == 0:
+                    continue
+                if abs(tangent.normalized().dot(onward.normalized())) > parallel:
+                    chosen.append(other)
+                    pending.append(other)
+    return chosen
 
 
 class Mixin3D(Shape[TOPODS]):
@@ -222,10 +260,20 @@ class Mixin3D(Shape[TOPODS]):
         return cast("Part", Shape.make_composite([Solid(v) for v in values], 3))
 
     def _blend(
-        self, operation: str, edge_list: Iterable[Edge], size: float
+        self,
+        operation: str,
+        edge_list: Iterable[Edge],
+        size: float,
+        records: list | None = None,
+        size2: float | None = None,
+        face: Face | None = None,
     ) -> list[Body]:
         """The bodies of self with ``edge_list`` filleted or chamfered by the
-        kernel, each edge on the body it belongs to"""
+        kernel, each edge on the body it belongs to; the record of what it did
+        is appended to ``records`` if given
+
+        A chamfer with ``size2`` is ``size`` back along ``face`` (or the first
+        face of each edge) and ``size2`` along the other face."""
         edges = list(edge_list)
         own = kernel.bodies(self.wrapped, operation)
         by_body: dict[int, list] = {}
@@ -240,11 +288,48 @@ class Mixin3D(Shape[TOPODS]):
                 # faces meet tangentially have no crease to blend
                 continue
             by_body.setdefault(id(view.body), []).append(view)
-        function = sc.fillet if operation == "fillet" else sc.chamfer
-        return [
-            function(body, by_body[id(body)], size) if id(body) in by_body else body
-            for body in own
-        ]
+        kind = "round" if operation == "fillet" else "chamfer"
+        blended = []
+        side_by_side: dict = {}
+        for body in own:
+            if id(body) not in by_body:
+                blended.append(body)
+                continue
+            edges_here = by_body[id(body)]
+            if size2 is None:
+                edges_here = _tangent_chains(edges_here)
+                function, arguments = sc.blend, (body, edges_here, size)
+                options: dict = {"kind": kind}
+            else:
+                sides = []
+                for view in edges_here:
+                    side = view.faces()[0] if face is None else face.wrapped
+                    if side not in view.faces():
+                        raise ValueError("Some edges are not part of the face")
+                    sides.append(side)
+                function, arguments = sc.chamfer_sides, (body, edges_here, sides, size)
+                options = {"distance2": size2}
+            record = None
+            if records is not None:
+                try:
+                    result, record = function(*arguments, history=True, **options)
+                except KernelGapError:
+                    raise
+                except KernelError:
+                    # the kernel can fail to record a blend it can build
+                    record = None
+            if record is None:
+                result = function(*arguments, **options)
+            blended.append(result)
+            if record is not None:
+                side_by_side.update(
+                    ShapeHistory.from_kernel(
+                        record, [body], result, blended=edges_here
+                    )._flattened()
+                )
+        if records is not None:
+            records.append(ShapeHistory([side_by_side], before=[self.wrapped]))
+        return blended
 
     # ---- Instance Methods ----
 
@@ -300,10 +385,19 @@ class Mixin3D(Shape[TOPODS]):
             if any(edge for edge in edge_list if edge not in face.edges()):
                 raise ValueError("Some edges are not part of the face")
 
-        if length2 is not None and length2 != length:
-            raise gap("asymmetric-chamfer", "a chamfer with two different lengths")
+        asymmetric = length2 is not None and length2 != length
         try:
-            new_shape = self._make_3d_result(self._blend("chamfer", edge_list, length))
+            records: list[ShapeHistory] = []
+            new_shape = self._make_3d_result(
+                self._blend(
+                    "chamfer",
+                    edge_list,
+                    length,
+                    records,
+                    size2=length2 if asymmetric else None,
+                    face=face if asymmetric else None,
+                )
+            )
             if not new_shape.is_valid:
                 raise KernelError("the chamfered shape is not valid")
         except KernelGapError:
@@ -313,7 +407,7 @@ class Mixin3D(Shape[TOPODS]):
                 "Failed creating a chamfer, try a smaller length value(s)"
             ) from err
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
-        return new_shape
+        return new_shape._made_by(records[0] if records else None)
 
     def dprism(
         self,
@@ -341,7 +435,34 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             Solid: prismatic feature
         """
-        raise gap("dprism", "a prismatic feature (dprism)")
+        del basis  # the profiles are extruded along their own normals
+        if isinstance(bounds[0], Wire):
+            sorted_profiles = sort_wires_by_build_order(bounds)
+            faces = [Face(p[0], p[1:]) for p in sorted_profiles]
+        else:
+            faces = list(bounds)
+
+        reach = 2 * _max_dimension(self, *faces)
+        shape: Shape = self
+        for face in faces:
+            normal = face.normal_at(face.center())
+            length = reach if (thru_all or depth is None) else depth
+            if up_to_face is not None:
+                length = reach
+            prism = Solid.extrude_taper(face, normal * length, taper)
+            if up_to_face is not None:
+                # what lies before the limit, seen from the profile
+                pieces = prism.split(up_to_face, keep=Keep.ALL)
+                start = face.center()
+                kept = [p for p in pieces if p.distance(Vertex(start)) < TOLERANCE]
+                if not kept:
+                    raise ValueError("the profile does not reach the limit face")
+                prism = kept[0]
+            shape = shape.fuse(prism) if additive else shape.cut(prism)
+
+        result = self.__class__(shape.wrapped)
+        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
 
     def fillet(self, radius: float, edge_list: Iterable[Edge]) -> Solid | Part:
         """Fillet
@@ -359,7 +480,10 @@ class Mixin3D(Shape[TOPODS]):
             Solid | Part: Filleted solid or 3D composite
         """
         try:
-            new_shape = self._make_3d_result(self._blend("fillet", edge_list, radius))
+            records: list[ShapeHistory] = []
+            new_shape = self._make_3d_result(
+                self._blend("fillet", edge_list, radius, records)
+            )
             if not new_shape.is_valid:
                 raise KernelError("the filleted shape is not valid")
         except KernelGapError:
@@ -371,7 +495,7 @@ class Mixin3D(Shape[TOPODS]):
                 f" radius"
             ) from err
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
-        return new_shape
+        return new_shape._made_by(records[0] if records else None)
 
     def hollow(
         self,
@@ -1060,6 +1184,7 @@ class Solid(Mixin3D[Body]):
         if normal.length < TOLERANCE:
             raise ValueError("Can't extrude by a zero length vector")
         loops = _section_loops(section, inner_wires)
+        _refuse_seams(loops, "sweep")
         _origin, plane_normal = _profile_plane(loops, "extrude")
         if abs(abs(plane_normal.dot(normal.normalized())) - 1) > TOLERANCE:
             raise gap(
@@ -1130,6 +1255,7 @@ class Solid(Mixin3D[Body]):
         # A hole's walls lean the other way to the outside's with flip_inner,
         # so that the material narrows everywhere
         hole_taper = -taper if flip_inner else taper
+        body: Body | None = None
         if abs(pull.dot(normal)) > 1 - TOLERANCE:
             # the kernel drafts the walls of the extrusion, keeping planes
             # and cones
@@ -1146,13 +1272,21 @@ class Solid(Mixin3D[Body]):
 
             try:
                 outside = tapered(loops[0], taper)
+                # a taper that closes the profile ends the kernel's extrusion
+                # at the apex or ridge where it does, short of the distance
+                reached = max(
+                    (Vector(*v.point) - _origin).dot(pull) for v in outside.vertices()
+                )
+                if reached < direction.length - TOLERANCE:
+                    raise RuntimeError(failure)
                 holes = [tapered(loop, hole_taper) for loop in loops[1:]]
                 body = sc.cut(outside, *holes) if holes else outside
-            except (RuntimeError, KernelError) as err:
-                if isinstance(err, KernelGapError):
-                    raise
-                raise RuntimeError(failure) from err
-        else:
+            except (RuntimeError, KernelError):
+                # the draft cannot build every taper that a loft can
+                body = None
+            if body is not None and not body.check().valid:
+                body = None
+        if body is None:
             # a loft from each loop to its offset at the far end
             offset = direction.length * math.tan(math.radians(taper))
 
@@ -1164,6 +1298,28 @@ class Solid(Mixin3D[Body]):
                 )
                 if len(far) != 1:
                     raise RuntimeError(failure)
+                near_curves, far_curves = list(wire.curves), list(far[0].curves)
+                # an offset that closes the loop up comes back turned round
+                center = np.asarray(tuple(_origin), dtype=float)
+                axis = np.asarray(tuple(normal), dtype=float)
+                if (
+                    _winding(near_curves, center, axis)
+                    * _winding(far_curves, center, axis)
+                    <= 0
+                ):
+                    raise RuntimeError(failure)
+                if len(far_curves) == len(near_curves):
+                    for near_curve, far_curve in zip(near_curves, far_curves):
+                        # a side the offset turned round has closed up
+                        a, b = near_curve.interval
+                        c, d = far_curve.interval
+                        if (
+                            Vector(*near_curve.tangent_at((a + b) / 2)).dot(
+                                Vector(*far_curve.tangent_at((c + d) / 2))
+                            )
+                            <= 0
+                        ):
+                            raise RuntimeError(failure)
                 shift = kernel.as_matrix(
                     [
                         [1, 0, 0, direction.X],
@@ -1171,14 +1327,17 @@ class Solid(Mixin3D[Body]):
                         [0, 0, 1, direction.Z],
                     ]
                 )
-                return sc.loft(
-                    [list(wire.curves), [c.moved(shift) for c in far[0].curves]],
-                    ruled=True,
-                )
+                sections = [near_curves, [c.moved(shift) for c in far_curves]]
+                if len(far_curves) != len(near_curves):
+                    # sides the offset merged or added: matched by angle
+                    sections = _compatible_sections(sections)
+                return sc.loft(sections, ruled=True)
 
             try:
                 outside = lofted(loops[0], 1.0)
-                holes = [lofted(loop, 1.0 if not flip_inner else -1.0) for loop in loops[1:]]
+                holes = [
+                    lofted(loop, 1.0 if not flip_inner else -1.0) for loop in loops[1:]
+                ]
                 body = sc.cut(outside, *holes) if holes else outside
             except KernelGapError:
                 raise
@@ -1337,7 +1496,9 @@ class Solid(Mixin3D[Body]):
         if not isinstance(base, sc.Face) or base.body is not body:
             raise ValueError("the profile must be a face of the extrusion")
         targets = [
-            b for b in kernel.bodies(target.wrapped, "extrude until") if b.kind == "solid"
+            b
+            for b in kernel.bodies(target.wrapped, "extrude until")
+            if b.kind == "solid"
         ]
         if not targets:
             raise ValueError("No target object provided")
@@ -1758,6 +1919,8 @@ class Solid(Mixin3D[Body]):
             Solid: swept object
         """
         profiles = list(profiles)
+        for profile in profiles:
+            _refuse_seams(_section_loops(profile), "sweep")
         if len(profiles) == 1:
             profile = profiles[0]
             return cls.sweep(
@@ -1857,6 +2020,17 @@ class Solid(Mixin3D[Body]):
                 )
             views.append(view)
         pull = neutral_plane.z_dir
+        for face in faces:
+            if (
+                face.geom_type == GeomType.PLANE
+                and abs(face.normal_at().dot(pull)) > 1 - 1e-9
+            ):
+                # a face square to the pull has no side to tilt
+                raise DraftAngleError(
+                    "Draft could not be added to a face: it faces along the pull "
+                    "direction.",
+                    face=face,
+                )
         try:
             drafted = sc.draft(
                 body,
@@ -2008,7 +2182,61 @@ def _free_curves(value: Any) -> list[kernel.Curve]:
 def _face_loops(value: Any) -> list[list[kernel.Curve]]:
     """The loops of a face value, outer loop first, as free curves"""
     view = kernel.face_view(value)
-    return [[edge.to_curve() for edge in loop] for loop in view.loops()]
+    return [_chained([edge.to_curve() for edge in loop]) for loop in view.loops()]
+
+
+def _refuse_seams(loops: list[list[kernel.Curve]], operation: str) -> None:
+    """Refuse a profile bounded by a seam: a curve the loop runs along and
+    back, as the boundary of a sphere or cone face does
+
+    Raises:
+        ValueError: a loop has a seam
+    """
+    for loop in loops:
+        ends = []
+        for curve in loop:
+            low, high = curve.interval
+            ends.append(
+                (
+                    Vector(*curve.start_point),
+                    Vector(*curve.end_point),
+                    Vector(*curve.point_at((low + high) / 2)),
+                )
+            )
+        for i, (start, end, middle) in enumerate(ends):
+            for other_start, other_end, other_middle in ends[i + 1 :]:
+                if (
+                    (start - other_end).length < TOLERANCE
+                    and (end - other_start).length < TOLERANCE
+                    and (middle - other_middle).length < TOLERANCE
+                ):
+                    raise ValueError(
+                        f"A {operation} profile can't be bounded by a seam or a "
+                        "degenerate edge, as the boundary of a sphere or cone "
+                        "face is"
+                    )
+
+
+def _chained(curves: list[kernel.Curve]) -> list[kernel.Curve]:
+    """A loop's curves each turned to run on from the one before, as the
+    loop of a reversed face lists its edges in its own order but the edges
+    keep their direction"""
+    if len(curves) < 2:
+        return curves
+
+    def near(a: Any, b: Any) -> bool:
+        return (Vector(*a) - Vector(*b)).length < TOLERANCE
+
+    first, second = curves[0], curves[1]
+    joined = near(first.end_point, second.start_point) or near(
+        first.end_point, second.end_point
+    )
+    chain = [first if joined else first.reversed()]
+    for curve in curves[1:]:
+        chain.append(
+            curve if near(chain[-1].end_point, curve.start_point) else curve.reversed()
+        )
+    return chain
 
 
 def _section_loops(
@@ -2124,7 +2352,8 @@ def _frenet_axis(curves: list[kernel.Curve]) -> Vector | None:
                 break
     if axis is None:
         return None
-    if all(abs(n.dot(axis)) < 1e-6 for n in normals):
+    # within what the kernel's helices, stored as splines, keep to
+    if all(abs(n.dot(axis)) < 1e-4 for n in normals):
         return axis
     return None
 
@@ -2213,12 +2442,16 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
     if ruled:
         raise gap("loft", "a ruled loft through several sections to a vertex")
     # the rows placed along the loft by the distances between their centres
-    centres = [np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections]
+    centres = [
+        np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections
+    ]
     centres.append(np.asarray(apex, dtype=float))
     steps = [float(np.linalg.norm(b - a)) for a, b in zip(centres, centres[1:])]
     total = sum(steps)
     if total <= 0:
-        raise ValueError("the sections and the vertex of a loft can't all be at one place")
+        raise ValueError(
+            "the sections and the vertex of a loft can't all be at one place"
+        )
     params = [sum(steps[:i]) / total for i in range(len(centres))]
     return _build(
         "loft",
@@ -2240,6 +2473,7 @@ def _sweep(
     transition: Transition,
 ) -> Solid | Shell:
     """The kernel's sweep of a profile's loops along a path"""
+    _refuse_seams(loops, "sweep")
     curves = _path_curves(path)
     if _path_corners(curves):
         raise gap(
@@ -2251,7 +2485,10 @@ def _sweep(
         frame = Solid._set_sweep_mode(None, path, mode)
         # a fixed frame along a direction sweeps sections square to it
         _origin, normal = _profile_plane(loops, "sweep")
-        if isinstance(mode, Vector) and abs(abs(normal.dot(mode.normalized())) - 1) > 1e-6:
+        if (
+            isinstance(mode, Vector)
+            and abs(abs(normal.dot(mode.normalized())) - 1) > 1e-6
+        ):
             raise gap(
                 "sweep",
                 "a sweep in a fixed frame whose direction is not square to the section",
@@ -2260,15 +2497,150 @@ def _sweep(
         axis = _frenet_axis(curves)
         if axis is not None:
             frame = tuple(axis)
-        elif any(Vector(*c.curvature_at(sum(c.interval) / 2)).length > 1e-9 for c in curves):
-            raise gap("sweep", "a sweep in Frenet mode along a path that is not a helix")
+        elif any(
+            Vector(*c.curvature_at(sum(c.interval) / 2)).length > 1e-9 for c in curves
+        ):
+            raise gap(
+                "sweep", "a sweep in Frenet mode along a path that is not a helix"
+            )
+    if frame == "follow" or isinstance(frame, tuple):
+        loops, curves = _section_at_path_start(loops, curves, frame)
     profile = [c for loop in loops for c in loop]
-    body = _build(
-        "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
-    )
+    screw = _helix_motion(curves, frame) if is_frenet and make_solid else None
+    if screw is not None:
+        # along a helix the Frenet frame turns with the helix: the sweep is a
+        # screw motion, which the kernel builds exactly
+        body = _build("sweep", ValueError, sc.screw_sweep, profile, *screw)
+    else:
+        body = _build(
+            "sweep", ValueError, sc.sweep, profile, curves, frame=frame, cap=make_solid
+        )
     if make_solid:
         return _as_solid(body, "sweep")
     return Shell(body)
+
+
+def _helix_motion(
+    curves: list[kernel.Curve], frame: Any
+) -> tuple[tuple, tuple, float, float] | None:
+    """The screw motion (origin, axis, pitch, turns) that carries a point
+    along the path, if the path is a helix about ``frame``'s direction"""
+    if not isinstance(frame, tuple):
+        return None
+    axis = np.asarray(frame, dtype=float)
+    axis /= np.linalg.norm(axis)
+    x_dir = np.cross(axis, (1.0, 0.0, 0.0))
+    if np.linalg.norm(x_dir) < 0.1:
+        x_dir = np.cross(axis, (0.0, 1.0, 0.0))
+    x_dir /= np.linalg.norm(x_dir)
+    y_dir = np.cross(axis, x_dir)
+    points = np.array(
+        [p for c in curves for p in _curve_samples(c, 512)]
+        + [np.asarray(curves[-1].end_point, dtype=float)]
+    )
+    u, v, height = points @ x_dir, points @ y_dir, points @ axis
+    # the circle the path winds round, fitted to its plan
+    fit = np.linalg.lstsq(np.c_[u, v, np.ones_like(u)], -(u**2 + v**2), rcond=None)
+    d, e, f = fit[0]
+    cu, cv = -d / 2, -e / 2
+    squared = cu**2 + cv**2 - f
+    if squared <= 0:
+        return None
+    radius = math.sqrt(squared)
+    tolerance = 1e-6 * max(1.0, radius)
+    if np.abs(np.hypot(u - cu, v - cv) - radius).max() > tolerance:
+        return None
+    angle = np.unwrap(np.arctan2(v - cv, u - cu))
+    turns = (angle[-1] - angle[0]) / (2 * math.pi)
+    rise, base = np.polyfit(angle, height, 1)
+    if abs(turns) < 1e-6 or abs(rise) * 2 * math.pi < tolerance:
+        return None  # a planar arc, not a helix
+    if np.abs(height - (base + rise * angle)).max() > tolerance:
+        return None
+    pitch = rise * 2 * math.pi
+    if turns < 0:
+        # the kernel turns about its axis one way: wind the other way about
+        # the reversed axis, rising by the same pitch along it
+        axis, turns = -axis, -turns
+    origin = cu * x_dir + cv * y_dir
+    return tuple(origin), tuple(axis), float(pitch), float(turns)
+
+
+def _section_at_path_start(
+    loops: list[list[kernel.Curve]], curves: list[kernel.Curve], frame: Any
+) -> tuple[list[list[kernel.Curve]], list[kernel.Curve]]:
+    """A section and path the kernel sweeps from the path's start, for a
+    section placed part way along the path.
+
+    The kernel carries the section in the frame it has at the path's start.
+    Upstream instead finds where the section lies on the path (where the
+    path crosses its plane, else the nearest point) and sweeps the whole path
+    through it. A closed path is started there; along an open path the
+    section is first carried back to the start, by sweeping it along the
+    path's first part run backwards and taking the far cap.
+    """
+    origin, normal = _profile_plane(loops, "sweep")
+    found = _loop_frame(loops[0])
+    center = Vector(*found[0]) if found is not None else origin
+    x_dir = normal.cross(Vector(1, 0, 0))
+    if x_dir.length < 0.1:
+        x_dir = normal.cross(Vector(0, 1, 0))
+    x_dir = x_dir.normalized()
+    y_dir = normal.cross(x_dir)
+    places = []
+    for i, curve in enumerate(curves):
+        _, points, _ = curve.plane_intersections(
+            tuple(origin), tuple(x_dir), tuple(y_dir)
+        )
+        for u, v in points:
+            point = origin + x_dir * u + y_dir * v
+            _, t, _ = curve.closest_point(tuple(point))
+            places.append(((point - center).length, i, t))
+    if not places:
+        for i, curve in enumerate(curves):
+            _, t, distance = curve.closest_point(tuple(center))
+            places.append((distance, i, t))
+    _, index, t = min(places)
+    curve = curves[index]
+    high = curve.interval[1]
+    at = curve.point_at(t)
+    if _close(at, curve.end_point):
+        index, t = index + 1, None
+        if index == len(curves):
+            index, t = len(curves) - 1, high
+    elif _close(at, curve.start_point):
+        t = None
+    if t is None:
+        head, tail = [], [curves[index]]
+    elif t >= high:
+        head, tail = [curves[index]], []
+    else:
+        first, second = curve.split_at(t)
+        head, tail = [first], [second]
+    before, after = curves[:index] + head, tail + curves[index + 1 :]
+    if not before:
+        return loops, curves
+    closed = _close(curves[-1].end_point, curves[0].start_point)
+    if closed:
+        return loops, after + before
+    back = [c.reversed() for c in reversed(before)]
+    profile = [c for loop in loops for c in loop]
+    carried = _build("sweep", ValueError, sc.sweep, profile, back, frame=frame)
+    caps = []
+    edge_count = sum(len(loop) for loop in loops)
+    for face in carried.faces():
+        face_loops = _face_loops(face)
+        if sum(len(loop) for loop in face_loops) != edge_count:
+            continue
+        if sc.plane_of([c for loop in face_loops for c in loop]) is None:
+            continue
+        found = _loop_frame(face_loops[0])
+        if found is None:
+            continue
+        caps.append(((Vector(*found[0]) - center).length, face_loops))
+    if len(caps) < 2:
+        raise gap("sweep", "a sweep of a section placed part way along the path")
+    return max(caps, key=lambda cap: cap[0])[1], curves
 
 
 # ---- making loft sections compatible ----
@@ -2310,7 +2682,9 @@ def _reversed_loop(loop: list[kernel.Curve]) -> list[kernel.Curve]:
     return [c.reversed() for c in reversed(loop)]
 
 
-def _polar_angle(point: Any, center: np.ndarray, x_dir: np.ndarray, y_dir: np.ndarray) -> float:
+def _polar_angle(
+    point: Any, center: np.ndarray, x_dir: np.ndarray, y_dir: np.ndarray
+) -> float:
     offset = np.asarray(point, dtype=float) - center
     return math.atan2(float(offset.dot(y_dir)), float(offset.dot(x_dir)))
 
@@ -2353,7 +2727,9 @@ def _split_at_angles(
                     base = unwrapped[i]
                     for _ in range(60):
                         middle = (low + high) / 2
-                        theta = _polar_angle(curve.point_at(middle), center, x_dir, y_dir)
+                        theta = _polar_angle(
+                            curve.point_at(middle), center, x_dir, y_dir
+                        )
                         theta = base + ((theta - base + math.pi) % two_pi - math.pi)
                         if theta < value:
                             low = middle
@@ -2376,7 +2752,13 @@ def _split_at_angles(
     # start at the piece beginning at the first angle
     first = angles[0]
     starts = [
-        abs(((_polar_angle(c.start_point, center, x_dir, y_dir) - first + math.pi) % two_pi) - math.pi)
+        abs(
+            (
+                (_polar_angle(c.start_point, center, x_dir, y_dir) - first + math.pi)
+                % two_pi
+            )
+            - math.pi
+        )
         for _, c in pieces
     ]
     begin = int(np.argmin(starts))
@@ -2384,7 +2766,9 @@ def _split_at_angles(
     return curves[begin:] + curves[:begin]
 
 
-def _compatible_sections(sections: list[list[kernel.Curve]]) -> list[list[kernel.Curve]]:
+def _compatible_sections(
+    sections: list[list[kernel.Curve]],
+) -> list[list[kernel.Curve]]:
     """Loft sections made to run the same way round and start together,
     with the same number of curves where that is possible"""
     frames = [_loop_frame(s) for s in sections]

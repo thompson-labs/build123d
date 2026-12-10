@@ -172,8 +172,11 @@ a `Solid`, several a `Part` (`three_d._make_3d_result`). Booleans
 - cut: each argument minus all tools;
 - intersect: the fusion of the arguments common with the fusion of the tools.
 
-The kernel merges coplanar faces itself, so `clean()` is a no-op and fuse's
-`glue` and `tol` are ignored. Known differences from OCCT that tests meet:
+The kernel's booleans and blends merge coplanar faces themselves, and fuse's
+`glue` and `tol` are ignored. `clean()` merges what other builders leave
+(an extrusion of collinear edges) with the kernel's `merge_faces`, for
+solids and sheets (section 13 has its record, section 11 what else it
+joins). Known differences from OCCT that tests meet:
 
 - the order of sub-shapes (a box's vertices, edges and faces come out in
   another order; `filter_by` keeps it);
@@ -246,6 +249,8 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `fillet-whole-curve` | a 2D round that takes a whole curve |
 | `conical-projection`, `silhouette`, `unfold`, `occt-object` | as named |
 | `seam-vertex`, `merge-faces` | a circle's seam vertex kept through a fuse; flat spline faces that `clean()` cannot merge |
+| `extrude-until` | an extrusion stopped by a target it reaches round (walls from the target's outline needed) |
+| `project` | projecting a face onto a shape |
 
 Add new ids freely; keep them short and lower-case with hyphens.
 
@@ -300,7 +305,7 @@ def test_fuse_faces(self): ...   # the assertion was changed and must pass
 - Raise `kernel.gap(id, what)` for what the kernel cannot do, at the start
   of the method, before any partial work.
 
-## Addition: edges and wires
+## 10. Edges and wires
 
 Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 `objects_curve.py`) relies on, beyond the sections above.
@@ -337,7 +342,7 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   points, lines and circles analytically; other curve types raise
   `kernel_gap("tangent-constructions")`.
 
-## 10. Files, meshes and pickles
+## 11. Files, meshes and pickles
 
 - Meshing goes through `build123d._meshing`: `mesh_bodies` / `mesh_value`
   give per-body `BodyMesh` buffers (positions, normals, uvs, triangles and
@@ -364,7 +369,7 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   ellipses by their recognised centre and axes, anything else as the exact
   NURBS of `curve.to_nurbs()`.
 
-## 11. Faces, shells and sketches
+## 12. Faces, shells and sketches
 
 - **Planar faces** are built by `_sheets.planar_face(outer, inners, frame)`
   on an explicit frame (`plane_frame(plane)`), so a face made on a Plane is
@@ -402,3 +407,45 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   splines and rational splines map control point by control point, and a
   circle or ellipse maps to the ellipse of its projected conjugate
   semi-diameters (`_sheets.projected_curve`).
+
+## 13. Shape history (`Select.LAST` / `Select.NEW`)
+
+`topology/history.py` keeps what an operation did to its inputs' sub-shapes
+as the kernel reports it (`sc.boolean(..., history=True)`,
+`sc.blend(..., history=True)`, `sc.split_by_sheet(..., history=True)`).
+
+- A `ShapeHistory` is a list of steps. A step maps each face, edge and
+  solid of a result, by `kernel.same_key`, to the input sub-shapes it came
+  from, each `kept`, `modified` or `generated`. Steps chain with `merge`;
+  records of operations side by side (the pieces of a cut) are merged into
+  one step. `before` and `brought` name the inputs that were there and that
+  the operation brought in, as upstream.
+- `ShapeHistory.from_kernel(record, operands, result, lumps)` reads a kernel
+  `History`. Its indices are on the operation's result body; pass
+  `kernel.lumps_with_indices(result)` (or the one-face sheets of a boolean of
+  faces) to speak of the bodies that are wrapped. Relations: `face`,
+  `offset_of` and `edge` are the same kind (kept or modified as the change
+  says); `along_edge` is generated. Two inferences fill what the kernel
+  leaves out: an edge with no origin (where two faces meet) is generated
+  from the input faces of the faces it bounds, and a blend face with no
+  origin is generated from the nearest blended edge.
+- A solid is kept only when all its faces are kept from one operand, face
+  for face; any other result solid is new, as upstream's fused solid is.
+- Booleans (`Shape._bool_op`), `fillet`, `chamfer`, `split` (plane, face or
+  shell) and `clean` attach records with `_made_by`. Booleans of edges and
+  wires, and `clean`, are recorded from geometry (`ShapeHistory.of_curves`,
+  `history.merged_faces`): the kernel keeps no record of those.
+- `_made_by` stores the wrapped value the record speaks of in
+  `_history_at`. A relocated copy that shares the record maps its
+  sub-shapes back there by position (`Shape._recorded_keys`) before asking
+  the record.
+- Vertices have no history in the kernel: selecting vertices by
+  `Select.LAST`/`NEW` raises `gap("history")`. A wire's edges are made anew
+  each time they are read, so no record can name them either.
+- The records of OpenCASCADE algorithms (`from_boolean`, `from_algorithm`,
+  `from_sewing`, `from_unify`, `from_relocation`) raise `gap("history")`.
+
+`_kernel.lumps_with_indices(body)` gives a body's lumps with, for each, the
+record indices in `body` of its faces and edges (the numbering
+`_record_of_shells` uses), which is what a history indexed on `body` needs.
+

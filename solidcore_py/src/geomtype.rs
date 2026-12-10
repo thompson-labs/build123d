@@ -312,6 +312,9 @@ pub(crate) fn face_type(topo: &Topo, index: usize, tol: f64) -> KResult<SurfaceT
             return Ok(t);
         }
         Err(Error::Datum(DatumRefusal::NotAnalytic { .. })) => {}
+        // a procedural surface (a sweep's) the datum reader can't take: read
+        // from its storage below like any other unlabelled surface
+        Err(Error::Argument) if matches!(f.surface, Surface::Sweep { .. }) => {}
         Err(e) => return Err(failure("surface_type", e)),
     }
     t.kind = stored_kind(&f.surface);

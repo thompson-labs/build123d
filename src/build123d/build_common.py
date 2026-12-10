@@ -57,7 +57,6 @@ from math import cos, pi, sqrt
 from types import FrameType
 from typing import Any, Generic, SupportsIndex, Type, TypeVar, cast, overload
 
-from OCP.Standard import Standard_ConstructionError
 from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial, resolve as resolve_material
@@ -632,7 +631,7 @@ class Builder(ABC, Generic[ShapeT]):
                                 x_dir=(1, 0, 0),
                                 z_dir=new_face.normal_at(),
                             )
-                        except (TypeError, ValueError, Standard_ConstructionError):
+                        except (TypeError, ValueError):
                             plane = Plane(origin=(0, 0, 0), z_dir=new_face.normal_at())
 
                         new_face = plane.to_local_coords(new_face)

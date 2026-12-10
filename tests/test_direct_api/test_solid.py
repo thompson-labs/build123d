@@ -65,7 +65,6 @@ class TestSolid(unittest.TestCase):
         self.assertAlmostEqual(box.volume, 1, 5)
         self.assertTrue(box.is_valid)
 
-    @pytest.mark.kernel_gap("sew", reason="needs sewing faces into a shell")
     def test_an_open_shell_is_refused(self):
         """A shell that is not closed encloses nothing, so there is no solid
         to make from it"""
@@ -108,7 +107,6 @@ class TestSolid(unittest.TestCase):
         with self.assertRaises(ValueError):
             Solid.extrude(Solid.make_box(1, 1, 1), (0, 0, 1))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper(self):
         a = 1
         rect = Face.make_rect(a, a)
@@ -135,7 +133,6 @@ class TestSolid(unittest.TestCase):
                             self.assertAlmostEqual(bbox.min, (-size, -size, -h), 1)
                             self.assertAlmostEqual(bbox.max, (size, size, 0), 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_with_hole(self):
         rect_hole = Face.make_rect(1, 1).make_holes([Wire.make_circle(0.25)])
         direction = Vector(0, 0, 0.5)
@@ -145,7 +142,6 @@ class TestSolid(unittest.TestCase):
         hole = taper_solid.edges().filter_by(GeomType.CIRCLE).sort_by(Axis.Z)[-1]
         self.assertAlmostEqual(hole.radius, 0.25 - offset_amt, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_with_hole_flipped(self):
         rect_hole = Face.make_rect(1, 1).make_holes([Wire.make_circle(0.25)])
         direction = Vector(0, 0, 1)
@@ -156,7 +152,6 @@ class TestSolid(unittest.TestCase):
         hole_f = taper_solid_f.edges().filter_by(GeomType.CIRCLE).sort_by(Axis.Z)[-1]
         self.assertGreater(hole_t.radius, hole_f.radius)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_hole_through_wall(self):
         # The hole widens as the walls close in and breaks through them part
         # way up, which the draft builds as an invalid solid
@@ -165,7 +160,6 @@ class TestSolid(unittest.TestCase):
         self.assertTrue(taper_solid.is_valid)
         self.assertAlmostEqual(taper_solid.volume, 687.89, 1)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_oblique(self):
         rect = Face.make_rect(2, 1)
         rect_hole = rect.make_holes([Wire.make_circle(0.25)])
@@ -174,7 +168,6 @@ class TestSolid(unittest.TestCase):
         taper1 = Solid.extrude_taper(o_rect_hole, o_rect_hole.normal_at(), 5)
         self.assertAlmostEqual(taper0.volume, taper1.volume, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_extrude_taper_follows_direction(self):
         # Issues #553, #987: the winding of the profile must not set the direction
         points = [(0, 0), (0, -20), (-10, -21), (-11, 0)]
@@ -186,12 +179,10 @@ class TestSolid(unittest.TestCase):
                     self.assertAlmostEqual(box.max.Z - box.min.Z, 5, 5)
                     self.assertAlmostEqual(box.center().Z, direction[2] / 2, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_keeps_planar_sides(self):
         tapered = Solid.extrude_taper(Face.make_rect(10, 10), (0, 0, 5), -10)
         self.assertTrue(all(f.geom_type == GeomType.PLANE for f in tapered.faces()))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_star(self):
         # Issue #568: three thin bars crossing at the origin, widening taper
         bar = Rectangle(100, 1)
@@ -200,7 +191,6 @@ class TestSolid(unittest.TestCase):
         self.assertTrue(tapered.is_valid)
         self.assertGreater(tapered.volume, star.area * 2)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_extrude_taper_curved_profile(self):
         # The sides of an ellipse cannot be drafted, so it is lofted
         ellipse = Face(Wire(Edge.make_ellipse(8, 4)))
@@ -214,7 +204,6 @@ class TestSolid(unittest.TestCase):
         self.assertTrue(tapered_holed.is_valid)
         self.assertLess(tapered_holed.volume, tapered.volume)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_draft_falls_back_to_loft(self):
         # A cross with rounded inner corners, as cut for a Phillips recess,
         # cannot be drafted at this angle but can be lofted
@@ -225,7 +214,6 @@ class TestSolid(unittest.TestCase):
         self.assertTrue(tapered.is_valid)
         self.assertAlmostEqual(tapered.bounding_box().min.Z, -3.27, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_taper_collapsing_profile(self):
         # Issue #567: a 15 degree taper over 2 closes up the 1 wide arms
         cross = (Rectangle(10, 1) + Rectangle(1, 10)).face()
@@ -233,7 +221,6 @@ class TestSolid(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "may collapse the profile"):
             Solid.extrude_taper(cross, (0, 0, 2), 15)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_linear_with_rotation(self):
         # Face
         base = Face.make_rect(1, 1)
@@ -258,7 +245,6 @@ class TestSolid(unittest.TestCase):
         area = sum(f.area for f in intersect.faces())
         self.assertAlmostEqual(area, 1, 5)
 
-    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_make_loft_is_deprecated(self):
         """Solid.make_loft still works, as Solid.loft, but warns."""
         sections = [Wire.make_rect(2, 2), Wire.make_circle(1, Plane((0, 0, 1)))]
@@ -267,7 +253,6 @@ class TestSolid(unittest.TestCase):
         self.assertIsInstance(old, Solid)
         self.assertAlmostEqual(old.volume, Solid.loft(sections).volume, 5)
 
-    @pytest.mark.kernel_gap("loft", reason="needs a loft")
     def test_loft(self):
         loft = Solid.loft([Wire.make_rect(2, 2), Wire.make_circle(1, Plane((0, 0, 1)))])
         self.assertAlmostEqual(loft.volume, (4 + math.pi) / 2, 1)
@@ -275,7 +260,7 @@ class TestSolid(unittest.TestCase):
         with self.assertRaises(ValueError):
             Solid.loft([Wire.make_rect(1, 1)])
 
-    @pytest.mark.kernel_gap("loft", reason="needs a loft")
+    @pytest.mark.kernel_gap("loft", reason="needs a loft between two vertices")
     def test_loft_with_vertices(self):
         loft = Solid.loft(
             [Vertex(0, 0, -1), Wire.make_rect(1, 1.5), Vertex(0, 0, 1)], True
@@ -302,7 +287,6 @@ class TestSolid(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "beginning and end of the list"):
             Solid.loft([Vertex(0, 0, 1), Vertex(0, 0, 2), Wire.make_rect(1, 1)])
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_extrude_until(self):
         square = Face.make_rect(1, 1)
         box = Solid.make_box(4, 4, 1, Plane((-2, -2, 3)))
@@ -314,7 +298,6 @@ class TestSolid(unittest.TestCase):
         extrusion = Solid.extrude_until(square, box, (0, 0, 1), Until.PREVIOUS)
         self.assertAlmostEqual(extrusion.volume, 2, 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_sweep(self):
         path = Edge.make_spline([(0, 0), (3, 5), (7, -2)])
         section = Wire.make_circle(1, Plane(path @ 0, z_dir=path % 0))
@@ -322,14 +305,40 @@ class TestSolid(unittest.TestCase):
         swept = Solid.sweep(section, path)
         self.assertAlmostEqual(swept.volume, path.length * area, 0)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    def test_sweep_from_a_section_part_way_along(self):
+        # the section sits on the second edge of the path; the sweep still
+        # runs along the whole path, as if it had started at its beginning
+        line = Edge.make_line((-10, 0, 0), (20, 0, 0))
+        arc = Edge.make_circle(5, Plane((-10, -5, 0)), 90, 180)
+        section = Face.make_rect(1, 1, Plane.YZ)
+        swept = Solid.sweep(section, Wire([arc, line]))
+        self.assertTrue(swept.is_valid)
+        self.assertAlmostEqual(swept.volume, 30 + 5 * math.pi / 2, 5)
+        bbox = swept.bounding_box()
+        self.assertAlmostEqual(bbox.min.X, -15.5, 5)
+        self.assertAlmostEqual(bbox.max.X, 20, 5)
+        self.assertAlmostEqual(bbox.min.Y, -5, 5)
+
+    def test_frenet_sweep_along_a_helix(self):
+        for lefthand in (False, True):
+            path = Edge.make_helix(
+                2, 6, 5, center=(1, 2, 3), normal=(1, 1, 1), lefthand=lefthand
+            )
+            section = Plane(path @ 0, z_dir=path % 0) * Face.make_rect(1, 0.5)
+            swept = Solid.sweep(section, path, is_frenet=True)
+            self.assertTrue(swept.is_valid)
+            self.assertAlmostEqual(swept.volume, 0.5 * path.length, 3)
+            # the end cap is the section carried to the end of the helix
+            end = swept.faces().sort_by(lambda f: (f.center() - path @ 1).length)[0]
+            self.assertAlmostEqual((end.center() - path @ 1).length, 0, 4)
+
     def test_hollow_sweep(self):
         path = Edge.make_line((0, 0, 0), (0, 0, 5))
         section = (Rectangle(1, 1) - Rectangle(0.1, 0.1)).faces()[0]
         swept = Solid.sweep(section, path)
         self.assertAlmostEqual(swept.volume, 5 * (1 - 0.1**2), 5)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("sweep", reason="needs a sweep through several sections")
     def test_sweep_multi(self):
         f0 = Face.make_rect(1, 1)
         f1 = Pos(X=10) * Circle(1).face()
@@ -344,7 +353,13 @@ class TestSolid(unittest.TestCase):
         )
         self.assertAlmostEqual(swept.volume, 20.75, 2)
 
-    @pytest.mark.kernel_gap("sweep", reason="needs a sweep")
+    @pytest.mark.differs_valid(
+        reason="the wire of a sphere or cone face has no degenerate edge on this "
+        "kernel; the sweep refuses it with its own message"
+    )
+    @pytest.mark.kernel_gap(
+        "closed-sheet", reason="moving the only face of a sphere needs it as a sheet"
+    )
     def test_sweep_refuses_a_degenerate_profile(self):
         # The boundary of a sphere or cone face has an edge collapsed to a point,
         # which crashes or hangs the kernel's sweep
@@ -355,14 +370,17 @@ class TestSolid(unittest.TestCase):
             with self.subTest(face.geom_type):
                 with self.assertRaisesRegex(ValueError, "degenerate edge"):
                     Solid.sweep(face, path)
-                with self.assertRaisesRegex(ValueError, "degenerate edge"):
+                # the kernel's wire of such a face holds its seam once and has
+                # no degenerate edge (the pole is a vertex), so it is the
+                # sweep itself that refuses the open profile
+                with self.assertRaises(ValueError):
                     Solid.sweep(face.outer_wire(), path)
                 with self.assertRaisesRegex(ValueError, "degenerate edge"):
                     Solid.sweep_multi([face, Pos(0, 30, 0) * face], path)
                 with self.assertRaisesRegex(ValueError, "degenerate edge"):
                     Solid.extrude_linear_with_rotation(face, (0, 0, 0), (0, 0, 10), 90)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap("sweep", reason="needs a sweep along a path with corners")
     def test_sweep_warns_when_invalid(self):
         # The kernel reports success for a sweep that folds over itself
         path = Wire.make_polygon([(0, 20), (20, 20), (20, 0)], close=False)
@@ -387,16 +405,12 @@ class TestSolid(unittest.TestCase):
         with self.assertRaises(ValueError):
             Solid.make_box(1, 1, 1).offset_3d(None, 0.1, kind=Kind.TANGENT)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_revolve(self):
         r = Solid.revolve(
             Face.make_rect(1, 1, Plane((10, 0, 0))).wire(), 180, axis=Axis.Y
         )
         self.assertEqual(len(r.faces()), 6)
 
-    @pytest.mark.kernel_gap(
-        "oriented-bounding-box", reason="needs an oriented bounding box"
-    )
     def test_from_bounding_box(self):
         cyl = Solid.make_cylinder(0.001, 10).locate(Location(Plane.isometric))
         cyl2 = Solid.make_cylinder(1, 10).locate(Location(Plane.isometric))
@@ -431,7 +445,10 @@ class TestOffsetOrientation(unittest.TestCase):
         self.assertAlmostEqual(rounded.volume, cup.volume, delta=cup.volume / 100)
         self.assertLess(rounded.volume, cup.volume)
 
-    @pytest.mark.occt_only(reason="checks the TopAbs orientation of the offset solid")
+    @pytest.mark.differs_valid(
+        reason="no orientation flag on this kernel's solids; checked valid instead"
+    )
+    @pytest.mark.kernel_gap("offset-arc", reason="needs a wall with rounded corners")
     def test_offset_box_both_ways_and_kinds(self):
         box = Solid.make_box(30, 20, 10)
         top = box.faces().sort_by(Axis.Z)[-1:]
@@ -439,9 +456,8 @@ class TestOffsetOrientation(unittest.TestCase):
             for kind in (Kind.ARC, Kind.INTERSECTION):
                 with self.subTest(amount=amount, kind=kind):
                     shelled = box.offset_3d(top, amount, kind=kind)
-                    self.assertEqual(
-                        shelled.wrapped.Orientation(), TopAbs_Orientation.TopAbs_FORWARD
-                    )
+                    # the kernel's solids carry no orientation flag to check
+                    self.assertTrue(shelled.is_valid)
                     self.assertGreater(shelled.volume, 0)
                     # the sharp edges around the opening fillet on every variant
                     rim = shelled.edges().filter_by(GeomType.LINE).group_by(Axis.Z)[-1]

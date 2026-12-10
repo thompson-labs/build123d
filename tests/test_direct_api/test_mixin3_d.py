@@ -93,7 +93,9 @@ class TestFilletFailures(unittest.TestCase):
                     fillet(plate.edges(), radius=3)
             self.assertEqual(str(caught.exception), self.plate_message)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.occt_only(
+        reason="checks OpenCASCADE's per-edge fillet diagnostics in the message"
+    )
     def test_tangent_chain(self):
         """Unselected tangent edges are counted, with a point on a curved selection."""
         rounded = extrude(RectangleRounded(20, 10, 3), 2)
@@ -226,17 +228,11 @@ class TestMixin3D(unittest.TestCase):
         chamfer_box = box.chamfer(0.1, None, box.edges().sort_by(Axis.Z)[-1:])
         self.assertAlmostEqual(chamfer_box.volume, 1 - 0.005, 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_chamfer_asym_length(self):
         box = Solid.make_box(1, 1, 1)
         chamfer_box = box.chamfer(0.1, 0.2, box.edges().sort_by(Axis.Z)[-1:])
         self.assertAlmostEqual(chamfer_box.volume, 1 - 0.01, 5)
 
-    @pytest.mark.kernel_gap(
-        "asymmetric-chamfer", reason="needs a chamfer with two different lengths"
-    )
     def test_chamfer_asym_length_with_face(self):
         box = Solid.make_box(1, 1, 1)
         face = box.faces().sort_by(Axis.Z)[0]
@@ -333,7 +329,6 @@ class TestMixin3D(unittest.TestCase):
     def test_is_inside(self):
         self.assertTrue(Solid.make_box(1, 1, 1).is_inside((0.5, 0.5, 0.5)))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_dprism(self):
         # face
         f = Face.make_rect(0.5, 0.5)
