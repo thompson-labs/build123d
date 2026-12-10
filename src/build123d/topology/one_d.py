@@ -241,35 +241,27 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
 
 
 def _closed_loops(chain, tolerance: float) -> list:
-    """Split a chain into wires that end where a loop closes
+    """Split a chain into wires that end where they close
 
-    A chain may run round a loop and on past the point where the loop closes (a
-    branch at that vertex). The loop is a wire of its own, as when edges are
-    connected one by one and a wire is finished once it closes.
+    A chain may run round a loop and on past the vertex where the loop
+    closes (a branch at that vertex). As when edges are connected one by one,
+    a wire is finished once an edge added to it brings it back to its start,
+    and the rest of the chain makes the next wire.
     """
     curves = chain.curves
-    if len(curves) < 2:
+    if len(curves) < 3:
         return [chain]
-    loops: list = []
-    current: list = []
-    points: list = []
+    loops: list = [[]]
+    start = None
     for curve in curves:
+        current = loops[-1]
         if not current:
-            points = [Vector(*curve.start_point)]
+            start = Vector(*curve.start_point)
         current.append(curve)
         end = Vector(*curve.end_point)
-        closes = next(
-            (i for i, point in enumerate(points) if (end - point).length <= tolerance),
-            None,
-        )
-        if closes is None:
-            points.append(end)
-            continue
-        loops.append(current[closes:])
-        current = current[:closes]
-        points = points[: closes + 1]
-    if current:
-        loops.append(current)
+        if len(current) > 1 and (end - start).length <= tolerance:
+            loops.append([])
+    loops = [loop for loop in loops if loop]
     if len(loops) == 1:
         return [chain]
     return [kernel.sc.Wire(loop, tolerance) for loop in loops]
