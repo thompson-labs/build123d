@@ -2865,6 +2865,13 @@ class Shell(Mixin2D[Any]):
             return parts
         return _sheets.split_sheet(_sheets.sew(parts))
 
+    def _pieces(self, parts: Iterable[Any], history: Any) -> list[Shape]:
+        """A shell's pieces are shells, a piece of one face too"""
+        pieces = [Shell(part)._made_by(history) for part in parts]
+        for piece in pieces:
+            self.copy_attributes_to(piece, ["wrapped", "_NodeMixin__children"])
+        return pieces
+
     def bends(self) -> ShapeList[Face]:
         """The cylindrical faces of this Shell.
 

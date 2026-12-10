@@ -630,6 +630,13 @@ class Compound(Mixin3D[Group]):
                 top = max(d for d in dims if d is not None)
                 if top == 3:
                     middle = Vector(*_mass_properties(single)["center"])
+                elif top == 2:  # the faces' centre, weighted by their area
+                    middle = Shape.combined_center(
+                        Shape.cast(face)
+                        for v in values
+                        if kernel.dimension(v) == top
+                        for face in kernel.entities(v, "Face")
+                    )
                 else:
                     middle = Shape.combined_center(
                         Shape.cast(v) for v in values if kernel.dimension(v) == top
