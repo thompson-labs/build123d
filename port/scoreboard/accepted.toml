@@ -47,6 +47,34 @@ reason = "intersection-conic: where the counterbores and the bow meet the plates
 fields = ["counts", "edge_types"]
 reason = "SlotOverall offsets its centre line of two collinear segments; upstream keeps each straight side as the two lines the segments give (6 edges), the kernel's offset joins them (4 edges, as the builder version has upstream too). Area and bounding box agree."
 
+[["docs/challenges/ttt/ttt-ppp0102.py"]]
+fields = ["edge_types", "face_types"]
+reason = "surface-kind: the handle (an ellipse swept round a circle) and the dome (a revolved elliptical arc) are surfaces of revolution, REVOLUTION in stock; the kernel has no revolution kind for them and they read BSPLINE (the dome 2251.037 in both; the handle 714.178, stock 714.028, trimmed by the fillets below). The two short edges across the handle fillets, arcs of the rolling ball (r 1), are CIRCLE here and B-splines in stock."
+
+[["docs/challenges/ttt/ttt-ppp0102.py"]]
+kind = "stock-defect"
+fields = ["edge_length"]
+evidence = "handle_section is a full ellipse with semi-axes 5 and 2: its perimeter, 4 x the integral of sqrt(25 sin^2 t + 4 cos^2 t) over a quarter (Gauss-Legendre in numpy), is 23.013113; OCCT's GCPnts length with tolerance 1e-10 gives the same. In the part the difference is the fillet (r 1) where the handle meets the cylinder r 24.5: a ball of r 1 touching both has its centre 25.5 from the z axis and 1 from the handle surface (the ellipse 2 x 5 revolved about the y-parallel axis through (-15, 0, 20)). Checked against that definition in numpy, the port's contact curves are within 3e-6 of it, stock's within only 5.4e-2, so stock's fillet edges (30.821, 26.689) and the handle's trimmed arcs (32.595) are off; the port's edges, summed as polylines of 4000 points in numpy, total 935.2995, its own measure. Part of the rest is where each puts the fillet face's seam, a ball arc of 1.333 here and 1.321 in stock."
+reason = "OCCT's default curve length is 0.28% long for a full ellipse (23.078), and its fillet between the cylinder and the swept handle is an approximation up to 0.054 off the rolling ball, so the part's edges add up to 935.192 instead of 935.299"
+
+["docs/challenges/ttt/ttt-ppp0102.py".expected]
+"global:handle_section" = { edge_length = 23.013113 }
+"global:part" = { edge_length = 935.2995 }
+
+[["docs/challenges/ttt/ttt-ppp0102_algebra.py"]]
+fields = ["edge_types", "face_types"]
+reason = "surface-kind: the handle (an ellipse swept round a circle) and the dome (a revolved elliptical arc) are surfaces of revolution, REVOLUTION in stock; the kernel has no revolution kind for them and they read BSPLINE (the dome 2251.037 in both; the handle 714.178, stock 714.028, trimmed by the fillets below). The two short edges across the handle fillets, arcs of the rolling ball (r 1), are CIRCLE here and B-splines in stock."
+
+[["docs/challenges/ttt/ttt-ppp0102_algebra.py"]]
+kind = "stock-defect"
+fields = ["edge_length"]
+evidence = "handle_section is a full ellipse with semi-axes 5 and 2: its perimeter, 4 x the integral of sqrt(25 sin^2 t + 4 cos^2 t) over a quarter (Gauss-Legendre in numpy), is 23.013113; OCCT's GCPnts length with tolerance 1e-10 gives the same. In the part the difference is the fillet (r 1) where the handle meets the cylinder r 24.5: a ball of r 1 touching both has its centre 25.5 from the z axis and 1 from the handle surface (the ellipse 2 x 5 revolved about the y-parallel axis through (-15, 0, 20)). Checked against that definition in numpy, the port's contact curves are within 3e-6 of it, stock's within only 5.4e-2, so stock's fillet edges (30.821, 26.689) and the handle's trimmed arcs (32.595) are off; the port's edges, summed as polylines of 4000 points in numpy, total 935.2995, its own measure. Part of the rest is where each puts the fillet face's seam, a ball arc of 1.333 here and 1.321 in stock."
+reason = "OCCT's default curve length is 0.28% long for a full ellipse (23.078), and its fillet between the cylinder and the swept handle is an approximation up to 0.054 off the rolling ball, so the part's edges add up to 935.192 instead of 935.299"
+
+["docs/challenges/ttt/ttt-ppp0102_algebra.py".expected]
+"global:handle_section" = { edge_length = 23.013113 }
+"global:part" = { edge_length = 935.2995 }
+
 ["docs/challenges/ttt/ttt-ppp0104.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
 reason = "seam-vertex: the kernel splits the bracket's torus fillet face at its seam (TORUS 1 to 2) and splits the boss circles at their seam points rather than where upstream does, so the seam lines on the boss differ (LINE 43 to 41, edge length -1.72). Volume, area and bounding box agree."
@@ -95,6 +123,15 @@ reason = "shared-vertices: the edges of a BuildLine are free curves that share n
 fields = ["edge_types"]
 reason = "8 edges where the offset walls meet the dished top are circular arcs of radius about 40: stock keeps them as the B-splines of the offset, the port reads them as circles within its recognition tolerance (lengths agree to 1e-4, as does every count, area and volume)"
 
+["docs/tutorials/lego_block.py"]
+kind = "stock-defect"
+fields = ["center_of_mass"]
+evidence = "`studs` is 12 equal discs (r 2.4) centred at x = -20, -12, -4, 4, 12, 20 and y = -4, 4 on the plane z = 9.6, so by symmetry its area centroid is (0, 0, 9.6); OCCT's own surface integration (BRepGProp.SurfaceProperties) gives (-1e-15, 0, 9.6) by default and (0, 0, 9.6) with eps 1e-9"
+reason = "stock's Compound.center() picks the integration from unwrapped_shapetype(), which is COMPOUND for a Sketch whose children are compounds, so it integrates the volume of 12 flat faces (2.6e-13) and divides by it: (0.6, 0, 9.6) is the noise of that ratio, not a centroid"
+
+["docs/tutorials/lego_block.py".expected]
+"global:studs" = { center_of_mass = [0.0, 0.0, 9.6] }
+
 ["docs/tutorials/sheet_metal_enclosure.py"]
 fields = ["face_types", "edge_types"]
 reason = "flat-pattern types: unfold lays each bend out exactly, as a PLANE bounded by LINE and CIRCLE edges, where OCCT maps the cylinder's parameter space into B-spline faces and edges lying in the XY plane; the thickened part matches, and the flat patterns' areas, edge lengths and bounding boxes agree"
@@ -119,6 +156,41 @@ reason = "curve-type and shared-vertices: the numerals' quadratic Bézier edges 
 fields = ["counts", "edge_types"]
 reason = "curve-type: the numerals' quadratic Bézier edges are joined into longer B-splines by OCCT's clean and kept one by one here, read as BSPLINE (no Bézier type) or, within 1e-4 of a circle, as CIRCLE; areas agree"
 
+["examples/heat_exchanger.py"]
+kind = "stock-defect"
+fields = ["counts", "edge_length", "edge_types", "face_types"]
+evidence = "edge by edge (type and length to 1e-4) the two shapes differ only in each of the 148 tubes: stock has the bore (r 2) and the outside (r 2.5) as two faces each, split by circles at z = 0 (and their seam lines in two pieces, 2 x 142 and 2 x 150, where the port has one 284 and one 300), the port one face each. The two halves lie on one cylinder: same axis line and radius, the lower half's frame mirrored (gp_Ax3 not direct). 296 faces, 592 edges and 296 vertices fewer, and 148 x 2 pi (2 + 2.5) = 4184.601 less edge length: 116441.632 - 4184.601 = 112257.030. Volume and area agree."
+reason = "stock's clean() (OCCT's ShapeUpgrade_UnifySameDomain) does not merge faces on the same cylinder when one carries a mirrored frame, as the halves do after mirror(about=Plane.XY); a second clean() in stock leaves all 1486 faces, so the circles at z = 0 bound nothing"
+
+["examples/heat_exchanger.py".expected]
+"global:heat_exchanger" = { edge_length = 112257.030 }
+
+[["examples/key_cap.py"]]
+fields = ["counts", "edge_types", "face_types"]
+reason = "In the part, stock stores the hollowed cavity (a non-uniform scale, which OCCT turns into B-splines throughout) as 4 B-spline faces and 68 B-spline edges that the port has as planes, lines (20), ellipses (16) and circles (32: where the sphere meets the drafted planes, read within the recognition tolerance, at most 4.9e-5 off a circle); matched by length, every edge and face agrees in count and size. The section at z = 4 gives the cavity's loop as one B-spline in stock (OCCT joins the 8 pieces into one curve) and as its 4 lines and 4 splines here (16 edges for 9), with the same edge length."
+
+[["examples/key_cap.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass"]
+evidence = "the section at z = 4 is the ring between the drafted, filleted outline (half-width 9 - 4 tan 15deg, corners the section of the r 1 rolling-ball cylinder between two planes drafted 15deg) and the cavity, the same outline at z = 4/0.85 scaled 0.925 in x and y. Integrated in numpy (each quadrant's boundary y(x) solved by bisection, Gauss-Legendre in x): 250.64183 - 204.31347 = 46.32836; the ring is symmetric in x and y, so its centroid is (0, 0, 4). OCCT's own integration with eps 1e-9 gives 46.32836 and (5e-13, 2e-15, 4)"
+reason = "OCCT's default surface integration (no tolerance) measures the ring 49.968 with its centroid at (-0.026, 0.577, 4): the coarse Gauss rule misjudges the face bounded by the cavity's single B-spline loop"
+
+["examples/key_cap.py".expected]
+"global:key_cap_section" = { area = 46.32836, center_of_mass = [0.0, 0.0, 4.0] }
+
+[["examples/key_cap_algebra.py"]]
+fields = ["counts", "edge_types", "face_types"]
+reason = "In the part, stock stores the hollowed cavity (a non-uniform scale, which OCCT turns into B-splines throughout) as 4 B-spline faces and 68 B-spline edges that the port has as planes, lines (20), ellipses (16) and circles (32: where the sphere meets the drafted planes, read within the recognition tolerance, at most 4.9e-5 off a circle); matched by length, every edge and face agrees in count and size. The section at z = 4 gives the cavity's loop as one B-spline in stock (OCCT joins the 8 pieces into one curve) and as its 4 lines and 4 splines here (16 edges for 9), with the same edge length."
+
+[["examples/key_cap_algebra.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass"]
+evidence = "the section at z = 4 is the ring between the drafted, filleted outline (half-width 9 - 4 tan 15deg, corners the section of the r 1 rolling-ball cylinder between two planes drafted 15deg) and the cavity, the same outline at z = 4/0.85 scaled 0.925 in x and y. Integrated in numpy (each quadrant's boundary y(x) solved by bisection, Gauss-Legendre in x): 250.64183 - 204.31347 = 46.32836; the ring is symmetric in x and y, so its centroid is (0, 0, 4). OCCT's own integration with eps 1e-9 gives 46.32836 and (5e-13, 2e-15, 4)"
+reason = "OCCT's default surface integration (no tolerance) measures the ring 49.968 with its centroid at (-0.026, 0.577, 4): the coarse Gauss rule misjudges the face bounded by the cavity's single B-spline loop"
+
+["examples/key_cap_algebra.py".expected]
+"global:key_cap_section" = { area = 46.32836, center_of_mass = [0.0, 0.0, 4.0] }
+
 ["examples/pegboard_j_hook.py"]
 fields = ["counts", "edge_length", "edge_types", "face_types"]
 reason = "seam-vertex, shared-vertices: the two splits leave each tube face running across its seam, where the kernel splits it (9 more faces: CYLINDER 11 to 17, TORUS 6 to 9) with seam edges 6, 6, 6.775, 8, 10 and 18.075 long and seam arcs 1.167, 7.629 and 41.968 long (edge length +105.61), and splits 11 circles and 2 splines at their seam vertices; the path's BuildLine edges share no vertices (14 for 8). Volume, area and bounding box agree."
@@ -130,6 +202,14 @@ reason = "bezier-type: the kernel keeps no Bezier kind, so the 18 Bezier edges o
 ["examples/python_logo_algebra.py"]
 fields = ["edge_types"]
 reason = "bezier-type: the kernel keeps no Bezier kind, so the 18 Bezier edges of the two snakes read BSPLINE. Counts, lengths, areas and bounding boxes agree."
+
+["examples/spring.py"]
+fields = ["edge_length", "edge_types"]
+reason = "seam position: the tube is a circle (r 0.3) swept along a helix (r 2, pitch 1, height 10); a circular section makes the same surface whatever the sweep frame's twist, but the seam edge follows the frame, and it winds round the tube at a different rate here (130.630 long, stock 129.324; both lie on the tube, within 2e-5 of 0.3 from the helix, and both run from radius 1.7 to 2.3). The two end circles (1.885) are CIRCLE here and B-splines in stock. Volume and area agree."
+
+["examples/spring_algebra.py"]
+fields = ["edge_length", "edge_types"]
+reason = "seam position: the tube is a circle (r 0.3) swept along a helix (r 2, pitch 1, height 10); a circular section makes the same surface whatever the sweep frame's twist, but the seam edge follows the frame, and it winds round the tube at a different rate here (130.630 long, stock 129.324; both lie on the tube, within 2e-5 of 0.3 from the helix, and both run from radius 1.7 to 2.3). The two end circles (1.885) are CIRCLE here and B-splines in stock. Volume and area agree."
 
 ["examples/twist_extrude.py"]
 fields = ["edge_types"]
