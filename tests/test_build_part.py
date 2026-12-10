@@ -744,7 +744,9 @@ class TestExtrude(unittest.TestCase):
             )
 
     @pytest.mark.kernel_gap(
-        "projection", reason="needs the silhouette of a shape projected to a plane"
+        "extrude-until",
+        reason="needs an extrusion stopped by a target it reaches round, past a "
+        "surface facing back at the profile",
     )
     def test_extrude_until_a_sphere_beside_a_box(self):
         """The silhouette of a sphere with a box beside it spans both: under

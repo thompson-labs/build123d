@@ -713,10 +713,6 @@ class OffsetTests(unittest.TestCase):
         self.assertLess(sk2.area, sk.area)
         self.assertEqual(len(sk2), 1)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs the offset boundary written into the surface's parameter space",
-    )
     def test_curved_face_offset(self):
         """A face that is not planar is offset within its own surface"""
         barrel = Cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -748,10 +744,6 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Kind.ARC"):
             offset(cap, 0.5, kind=Kind.INTERSECTION)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs the offset boundary written into the surface's parameter space",
-    )
     def test_curved_face_offset_in_a_part(self):
         """In BuildPart a curved face is handled as a planar one is: left
         pending, where it can be thickened"""
