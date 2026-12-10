@@ -286,7 +286,7 @@ class Group:
             if self.placement is None:
                 self._placed = self.items
             else:
-                self._placed = tuple(moved(i, self.placement) for i in self.items)
+                self._placed = _moved_items(self.items, self.placement)
         return self._placed
 
     def moved(self, matrix: Matrix4) -> Group:
@@ -302,6 +302,46 @@ class Group:
 
     def __repr__(self) -> str:
         return f"<Group of {len(self.items)}>"
+
+
+def _moved_items(items: tuple, matrix: Matrix4) -> tuple:
+    """Items placed by ``matrix``, a view of a body that is also among the
+    items, or in a compound among them, staying a view of that body as
+    placed, so the two still share it"""
+    placed: list[Any] = [
+        None if isinstance(i, VIEWS) else moved(i, matrix) for i in items
+    ]
+    bodies: dict[int, Any] = {}
+    for item, done in zip(items, placed):
+        if done is not None:
+            _placed_bodies(item, done, bodies)
+    for index, item in enumerate(items):
+        if placed[index] is not None:
+            continue
+        body = bodies.get(id(item.body))
+        if body is None:
+            placed[index] = moved(item, matrix)
+        else:
+            placed[index] = getattr(body, _VIEW_LISTS[type(item)])()[item.index]
+    return tuple(placed)
+
+
+_VIEW_LISTS = {
+    sc.Face: "faces",
+    sc.Edge: "edges",
+    sc.Vertex: "vertices",
+    sc.Shell: "shells",
+}
+
+
+def _placed_bodies(old: Any, new: Any, found: dict[int, Any]) -> None:
+    """Pair each body of ``old`` with the same body in ``new``, ``old``
+    moved, by the identity of the old one"""
+    if isinstance(old, Body):
+        found[id(old)] = new
+    elif isinstance(old, Group) and isinstance(new, Group):
+        for item, done in zip(old.placed_items(), new.placed_items()):
+            _placed_bodies(item, done, found)
 
 
 EMPTY = Group()
@@ -633,7 +673,11 @@ def _unique(values: Iterable[Any]) -> list:
 def _free_curves_only(group: Group) -> bool:
     """Does a compound hold only free edges and wires (and compounds of them)"""
     return all(
-        _free_curves_only(item) if isinstance(item, Group) else isinstance(item, (Curve, sc.Wire))
+        (
+            _free_curves_only(item)
+            if isinstance(item, Group)
+            else isinstance(item, (Curve, sc.Wire))
+        )
         for item in group.items
     )
 
