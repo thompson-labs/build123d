@@ -1327,9 +1327,6 @@ def _is_foreign_call(error: BaseException) -> bool:
     if isinstance(error, TypeError):
         message = str(error)
         return "incompatible" in message and "arguments" in message
-    if isinstance(error, ImportError):
-        # code that still needs OpenCASCADE, which is not installed
-        return (getattr(error, "name", None) or "").split(".")[0] == "OCP"
     if isinstance(error, AttributeError):
         obj = getattr(error, "obj", None)
         # kernel values, and geometry objects, which no longer convert to
@@ -1348,7 +1345,7 @@ def _guarded(function: Any, gap_id: str, what: str) -> Any:
             if getattr(error, "operation", None) == "occt-shape":
                 raise gap(gap_id, what) from error
             raise
-        except (TypeError, AttributeError, ImportError) as error:
+        except (TypeError, AttributeError) as error:
             if _is_foreign_call(error):
                 raise gap(gap_id, what) from error
             raise
