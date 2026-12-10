@@ -25,9 +25,16 @@ uv pip install --python ../venv-stock/bin/python "build123d==0.14.0" \
     "pytest>=9.1.1,<9.2" pytest-xdist pytest-benchmark
 
 uv venv ../venv-fork --python 3.12
-# once solidcore_py/ exists: uv pip install --python ../venv-fork/bin/python ./solidcore_py
-uv pip install --python ../venv-fork/bin/python -e ".[development]"
+# the binding needs a Rust toolchain; OpenCASCADE is not installed
+uv pip install --python ../venv-fork/bin/python ./solidcore_py
+uv pip install --python ../venv-fork/bin/python -e ".[development]" pytest-subtests
 ```
+
+build123d and the binding are two distributions: build123d is pure Python
+(one `py3-none-any` wheel) and depends on `solidcore_py`, which is built
+with maturin from `solidcore_py/` into one abi3 wheel per platform
+(`maturin build --release -m solidcore_py/Cargo.toml`). `pip install
+./solidcore_py .` installs both from a checkout.
 
 The scoreboard tools need only the standard library and run under any
 Python 3.11+; the environment being measured is given with `--python`.
