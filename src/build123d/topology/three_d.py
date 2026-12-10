@@ -351,8 +351,21 @@ class Mixin3D(Shape[TOPODS]):
         edges = list(edge_list)
         own = kernel.bodies(self.wrapped, operation)
         by_body: dict[int, list] = {}
+        carried: dict[Any, Any] | None = None
         for edge in edges:
             view = edge.wrapped
+            if isinstance(view, kernel.EdgeView) and not any(
+                view.body is body for body in own
+            ):
+                # an edge of an earlier shape that an operation carried into
+                # this one unchanged is this shape's edge, as upstream
+                if carried is None:
+                    carried = {
+                        kernel.identity_key(mine): mine
+                        for body in own
+                        for mine in body.edges()
+                    }
+                view = carried.get(kernel.identity_key(view), view)
             if not isinstance(view, kernel.EdgeView) or not any(
                 view.body is body for body in own
             ):
@@ -389,6 +402,16 @@ class Mixin3D(Shape[TOPODS]):
                 sides = []
                 for view in edges_here:
                     side = view.faces()[0] if face is None else face.wrapped
+                    if side not in view.faces():
+                        # a face carried into this shape from an earlier one
+                        side = next(
+                            (
+                                mine
+                                for mine in view.faces()
+                                if kernel.same(mine, side)
+                            ),
+                            side,
+                        )
                     if side not in view.faces():
                         raise ValueError("Some edges are not part of the face")
                     sides.append(side)

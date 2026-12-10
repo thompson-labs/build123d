@@ -51,6 +51,7 @@ from dataclasses import dataclass
 import json
 import math
 import types
+import weakref
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -638,21 +639,191 @@ def transformed(value: Any, matrix: Matrix4) -> Any:
 
 
 def same(first: Any, second: Any) -> bool:
-    """Are two values the same kernel shape at the same place"""
+    """Are two values the same kernel shape at the same place: the same
+    value, or a face, edge, vertex, shell or solid an operation carried
+    through unchanged and the one it came from (see :func:`carry_identity`)"""
     if first is second:
         return True
-    if isinstance(first, Chain) and isinstance(second, Chain):
-        return first == second
-    if isinstance(first, VIEWS) and isinstance(second, VIEWS):
-        return first == second
+    if isinstance(first, _IDENTIFIED) and isinstance(second, _IDENTIFIED):
+        return identity_key(first) == identity_key(second)
     return False
 
 
 def same_key(value: Any) -> Any:
-    """A hashable key that is equal for :func:`same` values"""
+    """A hashable key naming a value within its own body: equal for the same
+    view read twice, different for the views of two bodies. The records of
+    operations (``history.py``) speak of sub-shapes by this key; equality of
+    shapes uses :func:`identity_key`, which also follows identity carried
+    through operations."""
     if isinstance(value, (Chain,) + VIEWS):
         return value
     return id(value)
+
+
+# ---- identity carried through operations ----
+#
+# OpenCASCADE shares a sub-shape an operation leaves alone between the input
+# and the result (the same TShape), so a face, edge or vertex collected before
+# a fillet or a boolean still compares equal to, hashes like and `is_same` as
+# its counterpart in the result. Here a view is a (body, index) pair, and a
+# result is a new body: the identity of a view is (the body's token, kind,
+# index), unless the operation that made the body recorded the sub-shape as
+# kept, in which case it is the identity of the sub-shape it was kept from.
+# Identity is assigned once, when the result is made, and never changes, so
+# hashes stay valid. Tokens are small objects rather than the bodies
+# themselves, so an identity does not keep the bodies it came from alive.
+
+
+class _Identity:
+    """The identity of one body: its token, and what its sub-shapes were
+    carried through from"""
+
+    __slots__ = ("token", "carried", "__weakref__")
+
+    def __init__(self) -> None:
+        self.token = object()
+        self.carried: dict[tuple[int, int], Any] = {}
+
+
+# by id(body); an entry goes when its body does (a weak reference's callback
+# runs before the id can be reused)
+_IDENTITIES: dict[int, tuple[_Identity, Any]] = {}
+
+_VIEW_KIND = {sc.Face: 0, sc.Edge: 1, sc.Vertex: 2, sc.Shell: 3}
+_BODY_KIND = 4
+_IDENTIFIED = (Chain, Body) + VIEWS
+
+
+def _forget_identity(key: int) -> Any:
+    return lambda _ref: _IDENTITIES.pop(key, None)
+
+
+def _identity(body: Body, create: bool = True) -> _Identity | None:
+    found = _IDENTITIES.get(id(body))
+    if found is not None:
+        return found[0]
+    if not create:
+        return None
+    identity = _Identity()
+    _IDENTITIES[id(body)] = (identity, weakref.ref(body, _forget_identity(id(body))))
+    return identity
+
+
+def identity_key(value: Any) -> Any:
+    """A hashable key that is equal for :func:`same` values: what
+    ``Shape.__hash__`` hashes"""
+    kind = _VIEW_KIND.get(type(value))
+    if kind is not None:
+        identity = _identity(value.body)
+        assert identity is not None
+        return identity.carried.get((kind, value.index)) or (
+            identity.token,
+            kind,
+            value.index,
+        )
+    if isinstance(value, Body):
+        identity = _identity(value)
+        assert identity is not None
+        return identity.carried.get((_BODY_KIND, 0)) or identity.token
+    if isinstance(value, Chain):
+        return tuple(identity_key(e) if type(e) in _VIEW_KIND else e for e in value)
+    return id(value)
+
+
+def carry_identity(pairs: Iterable[tuple[Any, Any]]) -> None:
+    """Give each result sub-shape the identity of the input sub-shape an
+    operation kept it from, as OpenCASCADE shares a kept sub-shape between an
+    operation's input and its result.
+
+    ``pairs`` are (result, source) faces, edges, shells or solid bodies, the
+    result ones of bodies the operation just made. A vertex has no record in
+    the kernel: an end of a kept edge is the vertex at the same place at that
+    end of the edge it was kept from. A body whose identity has been asked for
+    already keeps it (its hash must not change); a sub-shape claimed by two
+    sources, and a source claimed by two sub-shapes, carry nothing.
+    """
+    fresh: dict[int, _Identity | None] = {}
+    # (owner id, kind, index) -> (owner identity, the source keys claimed)
+    claims: dict[tuple[int, int, int], tuple[_Identity, set]] = {}
+
+    def claim(owner: Any, kind: int, index: int, key: Any) -> None:
+        if id(owner) not in fresh:
+            seen = _identity(owner, create=False) is not None
+            fresh[id(owner)] = None if seen else _identity(owner)
+        identity = fresh[id(owner)]
+        if identity is None:
+            return
+        found = claims.get((id(owner), kind, index))
+        if found is None:
+            claims[(id(owner), kind, index)] = (identity, {key})
+        else:
+            found[1].add(key)
+
+    ends_done: set = set()
+    for result, source in pairs:
+        if result is None or source is None or type(result) is not type(source):
+            continue
+        if isinstance(result, Body):
+            if result is source:
+                continue
+            claim(result, _BODY_KIND, 0, identity_key(source))
+            continue
+        kind = _VIEW_KIND.get(type(result))
+        if kind is None or result.body is source.body:
+            continue
+        claim(result.body, kind, result.index, identity_key(source))
+        if kind == 1:
+            for end, origin in _matching_ends(result, source, ends_done):
+                claim(result.body, 2, end.index, identity_key(origin))
+    claimed_by: dict[Any, int] = {}
+    for _identity_here, keys in claims.values():
+        for key in keys:
+            claimed_by[key] = claimed_by.get(key, 0) + 1
+    for (_owner, kind, index), (identity, keys) in claims.items():
+        if len(keys) != 1:
+            continue
+        (key,) = keys
+        if claimed_by[key] == 1:
+            identity.carried[(kind, index)] = key
+
+
+def _matching_ends(result: Any, source: Any, done: set) -> list[tuple[Any, Any]]:
+    """The vertices of a kept edge paired with those of the edge it was kept
+    from, by where they are; those in ``done`` are left out, and the rest
+    added to it"""
+    # a closed edge names its one vertex at both ends
+    ends = [end for end in dict.fromkeys(result.vertices()) if end not in done]
+    if not ends:
+        return []
+    origins = [(origin, origin.point) for origin in dict.fromkeys(source.vertices())]
+    found = []
+    for end in ends:
+        x, y, z = end.point
+        near = [
+            origin
+            for origin, (a, b, c) in origins
+            if (a - x) ** 2 + (b - y) ** 2 + (c - z) ** 2 <= 1e-14
+        ]
+        if len(near) == 1:
+            found.append((end, near[0]))
+            done.add(end)
+    return found
+
+
+def carry_renamed(before: Body, after: Body) -> None:
+    """Give ``after``, a body that is ``before`` described anew in the same
+    place (its sub-shapes number for number), the identity ``before``'s
+    sub-shapes were carried through with"""
+    if before is after:
+        return
+    identity = _identity(before, create=False)
+    if identity is None or not identity.carried:
+        return
+    if _identity(after, create=False) is not None:
+        return
+    if before.counts() != after.counts() or len(before.shells()) != len(after.shells()):
+        return
+    _identity(after).carried.update(identity.carried)
 
 
 # ---- sub-shapes ----
