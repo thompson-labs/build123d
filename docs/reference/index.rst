@@ -26,6 +26,7 @@ and the :ref:`explanation <explanation>` do that.
     Projection Reference <projection.rst>
     Joints Reference <joints.rst>
     Import and Export Reference <import_export.rst>
+    Running on solidcore <solidcore.rst>
     builder_api_reference.rst
     direct_api_reference.rst
     external.rst
