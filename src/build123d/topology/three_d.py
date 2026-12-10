@@ -175,6 +175,25 @@ def _tangent_chains(edges: list) -> list:
     return chosen
 
 
+def _tighter_arcs(edges: Iterable[Edge], radius: float) -> list[float]:
+    """The radii of the open circular arcs among ``edges`` smaller than ``radius``
+
+    A fillet wider than such an arc is what OCCT builds and the kernel
+    refuses as too large; a whole circle (the rim of a cylinder) is left out,
+    as no fillet that wide fits there on either kernel.
+    """
+    found = []
+    for edge in edges:
+        try:
+            if edge.geom_type != GeomType.CIRCLE or edge.is_closed:
+                continue
+            if edge.radius < radius - TOLERANCE:
+                found.append(edge.radius)
+        except (ValueError, KernelError):
+            continue
+    return found
+
+
 class Mixin3D(Shape[TOPODS]):
     """Additional methods to add to 3D Shape classes"""
 
@@ -479,6 +498,7 @@ class Mixin3D(Shape[TOPODS]):
         Returns:
             Solid | Part: Filleted solid or 3D composite
         """
+        edge_list = list(edge_list)
         try:
             records: list[ShapeHistory] = []
             new_shape = self._make_3d_result(
@@ -489,6 +509,16 @@ class Mixin3D(Shape[TOPODS]):
         except KernelGapError:
             raise
         except KernelError as err:
+            tight = _tighter_arcs(edge_list, radius)
+            if tight and isinstance(err, kernel.KernelRefusalError):
+                # A round wider than a convex corner arc it runs along: its
+                # contact on the face folds over at the corner. OCCT closes the
+                # fold; the kernel refuses the round as too large.
+                raise gap(
+                    "fillet-tight-arc",
+                    f"a fillet of radius {radius} along a corner arc of radius "
+                    f"{min(tight):.6g}",
+                ) from err
             raise ValueError(
                 f"Failed creating a fillet with radius of {radius}, try a"
                 f" smaller value or use max_fillet() to find the largest valid fillet"
