@@ -3605,6 +3605,10 @@ def _compatible_sections(
     divided = []
     for s, c, x, y in zip(sections, centers, x_dirs, y_dirs):
         found = _split_at_angles(s, angles, c, x, y)
+        if found is None and counts == {1}:
+            # one closed curve each: the kernel's skin starts each at its
+            # point nearest the start of the one before
+            return sections
         if found is None:
             raise gap(
                 "loft",
@@ -3613,5 +3617,7 @@ def _compatible_sections(
             )
         divided.append(found)
     if len({len(d) for d in divided}) != 1:
+        if counts == {1}:
+            return sections
         raise gap("loft", "a loft between sections that could not be matched")
     return divided

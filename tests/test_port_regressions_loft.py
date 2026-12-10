@@ -9,6 +9,8 @@ to the last digit (its skin is fitted differently), only to pass through
 every section without twisting.
 """
 
+import math
+
 import pytest
 
 from build123d import *
@@ -143,6 +145,39 @@ class TestToVertex:
         )
         _assert_valid(solid)
         assert solid.volume == pytest.approx(3653.255, rel=1e-6)
+
+
+class TestSingleClosedCurves:
+    """Sections of one closed curve each that are not star-shaped about
+    their centres"""
+
+    @staticmethod
+    def _crescent(dx=0.0):
+        points = []
+        for i in range(24):
+            a = 2 * math.pi * i / 24
+            x = 20 * math.cos(a)
+            points.append((x + dx, math.sin(a) + 6 * (1 - (x / 20) ** 2)))
+        return make_face(Spline(*points, periodic=True))
+
+    def test_oblique_prism(self):
+        """The same curve moved sideways: an oblique prism, whose volume is
+        its base's area times its height"""
+        base = self._crescent()
+        top = Plane.XY.offset(5) * self._crescent(dx=1.0)
+        solid = loft([base, top], ruled=True)
+        _assert_valid(solid)
+        assert solid.volume == pytest.approx(base.area * 5, rel=1e-6)
+
+    def test_through_several(self):
+        sections = [
+            self._crescent(),
+            Plane.XY.offset(5) * self._crescent(dx=1.0),
+            Plane.XY.offset(10) * self._crescent(dx=0.5),
+        ]
+        solid = loft(sections)
+        _assert_valid(solid)
+        _assert_through(solid, sections)
 
 
 def test_refuses_walls_it_cannot_orient():
