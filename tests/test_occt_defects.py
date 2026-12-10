@@ -38,9 +38,8 @@ import unittest
 from math import cos, radians, sin, tan
 from pathlib import Path
 
+import port_triage
 import pytest
-from OCP.Standard import Standard_Failure
-from OCP.StdFail import StdFail_NotDone
 
 from build123d import (
     Align,
@@ -73,6 +72,7 @@ from build123d import (
     RectangleRounded,
     RegularPolygon,
     Rot,
+    Shell,
     Side,
     SlotOverall,
     Solid,
@@ -94,18 +94,27 @@ from build123d import (
 )
 
 
+def _occt_failures() -> tuple[type[BaseException], ...]:
+    """The exceptions an OpenCascade defect shows up as"""
+    # pylint: disable=import-outside-toplevel
+    from OCP.Standard import Standard_Failure
+    from OCP.StdFail import StdFail_NotDone
+
+    return (AssertionError, RuntimeError, ValueError, Standard_Failure, StdFail_NotDone)
+
+
 def occt_defect(issue: int, summary: str):
-    """Mark a test as failing because of the OpenCascade defect behind an issue"""
+    """Mark a test as failing because of the OpenCascade defect behind an issue
+
+    The defects are OpenCascade's: on another kernel the test is an ordinary
+    one, which must give the correct result.
+    """
+    if port_triage.kernel_name() != "occt":
+        return lambda test: test
     return pytest.mark.xfail(
         reason=f"build123d #{issue}: {summary}",
         strict=True,
-        raises=(
-            AssertionError,
-            RuntimeError,
-            ValueError,
-            Standard_Failure,
-            StdFail_NotDone,
-        ),
+        raises=_occt_failures(),
     )
 
 
@@ -203,6 +212,9 @@ class TestProjectionOntoCone(unittest.TestCase):
     """A closed curve across the seam of a cone is projected onto the cone
     wrongly, with its ends a period away from the rest of it"""
 
+    @pytest.mark.differs_valid(
+        reason="a kernel that splits the cone at its seam makes each cap two faces"
+    )
     @occt_defect(1597, "a boolean of cone faces with a closed edge on the seam")
     def test_cut_of_round_faces_across_a_cone_seam(self):
         """The cut does nothing, and raises the tolerance of the smaller
@@ -216,13 +228,14 @@ class TestProjectionOntoCone(unittest.TestCase):
         cone = solid.faces().filter_by(GeomType.CONE)[0]
         on_seam = cone.location_at(0.0, 0.5)
 
-        def cap(radius: float) -> Face:
+        def cap(radius: float) -> Face | Shell:
             inside = solid & (on_seam * Cylinder(radius, 6))
-            (face,) = inside.faces().filter_by(GeomType.CONE)
-            return face
+            faces = inside.faces().filter_by(GeomType.CONE)
+            return faces[0] if len(faces) == 1 else Shell(faces)
 
         big, small = cap(3), cap(2)
-        self.assertEqual((len(big.edges()), len(small.edges())), (1, 1))
+        if isinstance(big, Face):
+            self.assertEqual((len(big.edges()), len(small.edges())), (1, 1))
         ring_area = big.area - small.area
         self.assertAlmostEqual((big - small).area, ring_area, 3)
 
@@ -354,6 +367,10 @@ class TestOffset2D(unittest.TestCase):
 
 
 class TestFillet(unittest.TestCase):
+    @pytest.mark.kernel_gap(
+        "fillet-size",
+        reason="the kernel refuses the 5 fillet of the two edges: it builds only up to 1.85",
+    )
     @occt_defect(955, "two interior edges filleted together give an invalid shape")
     def test_two_interior_edges_together(self):
         back_angle, front_angle = 87, 72
@@ -394,6 +411,10 @@ class TestFillet(unittest.TestCase):
         filleted = fillet(edges, 5)
         self.assertTrue(filleted.is_valid)
 
+    @pytest.mark.kernel_gap(
+        "tangent-chain-fillet",
+        reason="the kernel's fillet runs along the whole tangent chain, as OCCT's does",
+    )
     @occt_defect(1011, "a fillet spreads over the whole tangent edge chain")
     def test_single_edge_of_tangent_chain(self):
         with BuildPart() as plate:
@@ -409,6 +430,7 @@ class TestFillet(unittest.TestCase):
 
 
 class TestSweep(unittest.TestCase):
+    @pytest.mark.kernel_gap("sweep", reason="a sweep guided by a binormal curve")
     @occt_defect(1474, "a sweep with a binormal is invalid on OCCT 8.0.1")
     def test_sweep_with_binormal(self):
         path = Line((0, 0, 0), (0, 0, 30))
@@ -419,6 +441,9 @@ class TestSweep(unittest.TestCase):
 
 
 class TestStepExport(unittest.TestCase):
+    @pytest.mark.kernel_gap(
+        "offset-curve", reason="the kernel has no offset curve type to keep"
+    )
     @occt_defect(745, "the STEP writer drops every face that uses an offset curve")
     def test_offset_curves_survive_a_round_trip(self):
         outline = Ellipse(3, 2).face().outer_wire().offset_2d(0.5, as_bspline=False)
