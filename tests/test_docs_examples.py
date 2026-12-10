@@ -97,6 +97,11 @@ PORT_TRIAGE = {
     "how_to/topology_selection/selectors_operators": pytest.mark.kernel_gap(
         "history", reason="what an operation did to a vertex"
     ),
+    "how_to/topology_selection/sort_axis": pytest.mark.kernel_gap(
+        "boolean",
+        reason="the fuse of a bar and its end face turned back into it fails in "
+        "the kernel's point classification",
+    ),
     "reference/objects/text": pytest.mark.kernel_gap(
         "stroke-fuse", reason="the stroke outlines of a single line 'w' meet at a round end"
     ),
