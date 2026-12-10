@@ -1311,9 +1311,10 @@ def _rational_hyperbola(value: Any) -> FittedCurveType | None:
     A rational quadratic Bezier with end weights w0, w2 and middle weight w1
     is a conic: an ellipse for w1 < sqrt(w0 w2), a parabola for equality and
     a hyperbola above. The kernel stores a hyperbola as such a span whose
-    knots are the hyperbolic angles of its ends; only a span of that kind is
-    read as the hyperbola, so that a weighted spline made from poles stays a
-    spline, as upstream has it.
+    knots are the hyperbolic angles of its end poles (in either order) and
+    whose middle weight is cosh of half their difference; only a span of
+    that kind (or a trimmed piece of one) is read as the hyperbola, so that
+    a weighted spline made from poles stays a spline, as upstream has it.
     """
     curve = value.to_curve() if hasattr(value, "to_curve") else value
     try:
@@ -1367,9 +1368,16 @@ def _rational_hyperbola(value: Any) -> FittedCurveType | None:
     slope = 2 * np.hypot(local[:, 0] / major**2, local[:, 1] / minor**2)
     if np.any(slope <= 0) or np.abs(level / slope).max() > GEOM_TYPE_TOLERANCE:
         return None
-    angles = np.arcsinh(local[[0, -1], 1] / minor)
+    # the span's end poles (the whole span, also of a trimmed curve) at the
+    # angles its knots give, and its middle weight cosh of half the span
     ends = np.array([knots[0], knots[-1]], dtype=float)
     span = max(abs(ends[1] - ends[0]), 1e-12)
+    if abs(weights[1] / np.sqrt(weights[0] * weights[2]) - np.cosh(span / 2)) > 1e-9 * np.cosh(span / 2):
+        return None
+    poles = np.array(
+        [[float(v) / float(h[3]) for v in h[:3]] for h in (homogeneous[0], homogeneous[2])]
+    )
+    angles = np.arcsinh((poles - centre) @ y_dir / minor)
     # either way round (a reversed curve keeps its knots) and either side
     # of the transverse axis
     misses = [
