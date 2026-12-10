@@ -200,3 +200,15 @@ class TestBlendRecord:
             if how == "generated" and isinstance(source, _kernel.sc.Edge)
         )
         assert sorted(generated) == sorted(v.index for v in views)
+
+
+class TestPlacedEmptiness:
+    def test_is_empty_leaves_the_placement_pending(self):
+        """Whether a moved shape is empty is read without moving the body: a
+        placement changes no kind, and applying it copies the whole body"""
+        moved = Solid.make_box(1, 2, 3).moved(Location((5, 0, 0)))
+        assert not moved.wrapped.is_resolved
+        assert not moved.is_empty
+        assert moved
+        assert not moved.wrapped.is_resolved
+        assert moved.volume == pytest.approx(6)

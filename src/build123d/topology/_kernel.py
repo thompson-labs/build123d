@@ -366,7 +366,7 @@ def kind_of(value: Any) -> str:
     if isinstance(value, Group):
         return "Compound"
     if isinstance(value, Body):
-        kind = value.kind
+        kind = body_kind(value)
         if kind == "solid":
             return "Solid"
         if kind == "sheet":
@@ -401,12 +401,26 @@ DIMENSION = {
 }
 
 
+def body_kind(body: Body) -> str:
+    """A body's kind, as ``body.kind`` gives it ("solid", "sheet", "wire" or
+    "empty"), read without applying a pending placement where it can be
+
+    ``kind`` reads the body as placed, and so applies the placement first: it
+    copies and moves the whole body, which then waits on the body until it is
+    used. A placement changes no kind, and the count of solids is read from
+    the body as it was made.
+    """
+    if not body.is_resolved and body.solid_count() > 0:
+        return "solid"
+    return body.kind
+
+
 def is_empty(value: Any) -> bool:
     """Does a value hold nothing"""
     if isinstance(value, Group):
         return not value.items
     if isinstance(value, Body):
-        return value.kind == "empty"
+        return body_kind(value) == "empty"
     return value is None
 
 
@@ -734,7 +748,7 @@ def entities(value: Any, kind: str) -> list:
         return []
     if isinstance(value, Body):
         if kind == "Solid":
-            return [value] if value.kind == "solid" else []
+            return [value] if body_kind(value) == "solid" else []
         if kind == "Shell":
             if value.kind == "sheet":
                 return [] if _sheet_is_face(value) else [value]
