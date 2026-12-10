@@ -993,8 +993,14 @@ class Solid(Mixin3D[Body]):
                     for v in existing
                 )
             if isinstance(shape, Edge):
+                # either way round: the curves where faces meet have no
+                # direction of their own
                 return any(
-                    isinstance(e, Edge) and shape.geom_equal(e, tolerance)
+                    isinstance(e, Edge)
+                    and (
+                        shape.geom_equal(e, tolerance)
+                        or _contacts.same_curve(shape.wrapped, e.wrapped, tolerance)
+                    )
                     for e in existing
                 )
             if isinstance(shape, Face):
@@ -1083,7 +1089,7 @@ class Solid(Mixin3D[Body]):
             for sf, sf_bb in self_faces:
                 if not sf_bb.intersects(other_bb, tolerance):
                     continue
-                for point in _contacts.curves_face_contacts(curves, sf, tolerance)[1]:
+                for point in _contacts.curves_face_contacts(curves, [sf], tolerance)[1]:
                     new_vertex = Vertex(*point)
                     if not is_duplicate(new_vertex, results):
                         results.append(new_vertex)

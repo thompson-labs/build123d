@@ -383,11 +383,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         # 2D + 2D: Common (coplanar overlap) AND Section (crossing curves)
         if isinstance(other, (Face, Shell)):
             # Common for coplanar overlap
-            common_faces = ShapeList()
-            if _may_overlap(self, other, tolerance):
-                common_faces = self._bool_op_list(
-                    (self,), (other,), "intersect"
-                ).expand()
+            common_faces = _common_faces(self, other, tolerance)
             results.extend(common_faces)
 
             # Section for crossing curves (only edges, not vertices)
@@ -409,6 +405,9 @@ class Mixin2D(ABC, Shape[TOPODS]):
         # 2D + Edge: Section for intersection
         elif isinstance(other, (Edge, Wire)):
             curves = _sheets.curves_of(other.wrapped)
+            reach = max(tolerance, 1e-7)
+            pieces: list = []
+            points: list = []
             curved: ShapeList = ShapeList()
             for face in self.faces():
                 if not face.is_planar:
@@ -416,17 +415,34 @@ class Mixin2D(ABC, Shape[TOPODS]):
                     continue
                 view = kernel.face_view(face.wrapped)
                 for curve in curves:
-                    pieces, points = _sheets.curve_on_planar_face(
-                        view, curve, max(tolerance, 1e-7)
+                    on_face, crossing = _sheets.curve_on_planar_face(
+                        view, curve, reach
                     )
-                    results.extend(Edge(piece) for piece in pieces)
-                    results.extend(Vertex(*point) for point in points)
-            for face in curved:
-                pieces, points = _contacts.curves_face_contacts(
-                    curves, face, max(tolerance, 1e-7)
+                    pieces.extend(on_face)
+                    points.extend(crossing)
+                    # where it ends on the face or meets the face's boundary
+                    points.extend(
+                        end
+                        for end in (curve.start_point, curve.end_point)
+                        if view.project_point(tuple(end), reach) is not None
+                    )
+                    for edge in view.edges():
+                        points.extend(
+                            p for _t, _u, p in curve.intersections(edge.to_curve(), reach)
+                        )
+            if curved:
+                on_face, crossing = _contacts.curves_face_contacts(
+                    curves, curved, reach
                 )
-                results.extend(Edge(piece) for piece in pieces)
-                results.extend(Vertex(*point) for point in points)
+                pieces.extend(on_face)
+                points.extend(crossing)
+            results.extend(Edge(piece) for piece in pieces)
+            # a point at the end of a stretch lying on the face is part of it
+            results.extend(
+                Vertex(*point)
+                for point in _contacts.unique_points(points, reach)
+                if not any(piece.closest_point(point)[2] <= reach for piece in pieces)
+            )
 
         # 2D + Vertex: point containment on surface
         elif isinstance(other, Vertex):
@@ -3458,37 +3474,62 @@ def _coincide(first: Face, second: Face) -> bool:
     return True
 
 
-def _may_overlap(first: Shape, second: Shape, tolerance: float) -> bool:
-    """Can two 2D shapes share area: do some faces of each lie on one
-    surface (only then is their common part more than curves)"""
-    first_faces = first.faces()
-    second_faces = second.faces()
-    for face in first_faces:
+def _common_faces(first: Shape, second: Shape, tolerance: float) -> ShapeList:
+    """The area two 2D shapes share: the common parts of each pair of their
+    faces that lie on one surface (no other pair can share area), so the
+    kernel's sheet boolean only ever sees two faces at a time"""
+    found: ShapeList = ShapeList()
+    for face in first.faces():
         plane = face.is_planar
-        for other in second_faces:
+        for other in second.faces():
             if plane is not None:
-                if other.is_planar is not None and other.is_coplanar(plane):
-                    return True
+                if other.is_planar is None or not other.is_coplanar(plane):
+                    continue
+                # faces on one plane: the kernel's planar boolean, which takes
+                # loops that share stretches of edge
+                operands = [
+                    kernel.bodies(f.wrapped, "intersect")[0] for f in (face, other)
+                ]
+                try:
+                    common = sc.boolean2d(*operands, "intersect")
+                except KernelGapError:
+                    raise
+                except kernel.KernelError as err:
+                    raise ValueError(
+                        f"The intersect of these faces failed: {err}"
+                    ) from err
+                values = _sheets.like_first(kernel.result_values(common), operands)
+                found.extend(Face(v) for v in values)
                 continue
-            if other.is_planar is None and _same_surface(face, other, tolerance):
-                return True
-    return False
+            if other.is_planar is not None or not _same_surface(
+                face, other, tolerance
+            ):
+                continue
+            found.extend(face._bool_op_list((face,), (other,), "intersect").expand())
+    return found
 
 
 def _same_surface(first: Face, second: Face, tolerance: float) -> bool:
-    """Does a sample of points of one curved face lie on the other's surface"""
+    """Might two curved faces share area: does a point of a grid on either
+    lie on the other with the same tangent plane"""
     if first.geom_type != second.geom_type:
         return False
-    view = kernel.face_view(first.wrapped)
-    other = kernel.face_view(second.wrapped)
-    (u0, u1), (v0, v1) = view.uv_bounds()
-    for u in (0.25, 0.5, 0.75):
-        for v in (0.25, 0.5, 0.75):
-            point = view.point_at(u0 + u * (u1 - u0), v0 + v * (v1 - v0))
-            found = other.closest_point(point)
-            if found[2] > max(tolerance, 1e-7) * 10:
-                return False
-    return True
+    reach = max(tolerance, 1e-7) * 10
+    for one, two in ((first, second), (second, first)):
+        view = kernel.face_view(one.wrapped)
+        other = kernel.face_view(two.wrapped)
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        for u in np.linspace(0.1, 0.9, 5):
+            for v in np.linspace(0.1, 0.9, 5):
+                uv = (u0 + u * (u1 - u0), v0 + v * (v1 - v0))
+                point, (ou, ov), distance = other.closest_point(view.point_at(*uv))
+                if distance > reach:
+                    continue
+                normal = np.asarray(view.normal_at(*uv))
+                there = np.asarray(other.normal_at(ou, ov))
+                if abs(abs(float(normal @ there)) - 1.0) < 1e-6:
+                    return True
+    return False
 
 
 def _coplanar_shapes(first: Shape, second: Shape) -> bool:

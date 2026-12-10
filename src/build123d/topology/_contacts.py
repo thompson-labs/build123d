@@ -122,11 +122,50 @@ def face_crossings(
                 raise
             except kernel.KernelError as err:
                 raise gap("section", f"where two faces meet ({err})") from err
-            for curve in found:
-                if not any(same_curve(curve, kept, tolerance) for kept in curves):
+            if _is_planar(view) and _is_planar(other):
+                along: list[Any] = []
+            else:
+                # the kernel leaves out where a curved face ends on the other
+                along = _edges_on_face(view, other, tolerance) + _edges_on_face(
+                    other, view, tolerance
+                )
+            for curve in list(found) + along:
+                if not any(_covered(curve, kept, tolerance) for kept in curves):
                     curves.append(curve)
             points.extend(touching)
     return curves, unique_points(points, max(tolerance, 1e-7))
+
+
+def _is_planar(view: sc.Face) -> bool:
+    return kernel.surface_type(view).kind == "plane"
+
+
+def _covered(curve: Any, other: Any, tolerance: float) -> bool:
+    """Does a curve lie along another"""
+    reach = max(tolerance, 1e-6) * 10
+    return all(other.closest_point(tuple(p))[2] <= reach for p in _samples(curve))
+
+
+def _edges_on_face(view: sc.Face, other: sc.Face, tolerance: float) -> list[Any]:
+    """The stretches of a face's edges that lie on another face"""
+    from ._sheets import curve_on_planar_face  # pylint: disable=import-outside-toplevel
+
+    found: list[Any] = []
+    box = _box_of(other)
+    reach = max(tolerance, 1e-7)
+    planar = _is_planar(other)
+    sheet = None if planar else _sheet_of(other)
+    for edge in view.edges():
+        curve = edge.to_curve()
+        low, high = curve.bounding_box()
+        if not _boxes_meet((np.asarray(low), np.asarray(high)), box, reach):
+            continue
+        if planar:
+            pieces = curve_on_planar_face(other, curve, reach)[0]
+        else:
+            pieces = curve_face_contacts(curve, sheet, reach)[0]
+        found.extend(pieces)
+    return found
 
 
 def _distance_along(curve: Any, sheet: Any) -> Any:
@@ -225,13 +264,13 @@ def _sheet_of(view: sc.Face) -> Any:
 
 
 def curves_face_contacts(
-    curves: Iterable[Any], face: Any, tolerance: float
+    curves: Iterable[Any], faces: Iterable[Any], tolerance: float
 ) -> tuple[list[Any], list[Point]]:
-    """:func:`curve_face_contacts` of several curves with a Face or Shell's faces"""
+    """:func:`curve_face_contacts` of several curves with several Faces"""
     pieces: list[Any] = []
     points: list[Point] = []
     curves = list(curves)
-    for view in face_views(face):
+    for view in (kernel.face_view(face.wrapped) for face in faces):
         box = _box_of(view)
         sheet = _sheet_of(view)
         for curve in curves:
