@@ -1983,7 +1983,9 @@ class Solid(Mixin3D[Body]):
             tuple(direction),
             math.radians(min(size, 360.0)),
         )
-        return _as_solid(body, "revolve")
+        solid = _as_solid(body, "revolve")
+        _refuse_near_axis(solid, loops, axis)
+        return solid
 
     @classmethod
     @strict.checked("sweep")
@@ -2460,6 +2462,52 @@ def _as_solid(body: Body, operation: str) -> Solid:
     if len(values) != 1:
         raise RuntimeError(f"{operation} made {len(values)} solids, not one")
     return Solid(values[0])
+
+
+# How near the axis, as a share of the profile's size, a point of a revolved
+# profile has to be for the solid to be checked: well past where the
+# kernel's edges fail, so that the check alone decides
+_NEAR_AXIS = 1e-2
+
+
+def _refuse_near_axis(
+    solid: Solid, loops: list[list[kernel.Curve]], axis: Axis
+) -> None:
+    """Refuse a revolved solid that the kernel's check fails when a point of
+    its profile lies off the axis but very near it.
+
+    The point turns into circles, and a line through it into a sliver of
+    cylinder, far smaller than the profile; below the kernel's edge
+    tolerance they leave a solid whose edges and trims its check rejects,
+    though its volume is right. OCCT keeps such a solid valid. The check is
+    cheap and is made only when such a point is there.
+
+    Raises:
+        KernelGapError: the solid is not valid
+    """
+    points = [
+        Vector(*p)
+        for loop in loops
+        for curve in loop
+        for p in (curve.start_point, curve.end_point)
+    ]
+    if not points:
+        return
+    origin, direction = axis.position, axis.direction.normalized()
+    size = max(1.0, max((p - points[0]).length for p in points) * 2)
+    near = [
+        d
+        for d in ((p - origin).cross(direction).length for p in points)
+        if 0 < d < _NEAR_AXIS * size
+    ]
+    if not near or solid.is_valid:
+        return
+    raise gap(
+        "revolve-near-axis",
+        f"revolving a profile point {min(near):.3g} from the axis (its circles "
+        "are too small for the kernel's edges: put the point on the axis or "
+        "further from it)",
+    )
 
 
 def _path_curves(path: Wire | Edge) -> list[kernel.Curve]:

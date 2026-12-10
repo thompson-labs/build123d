@@ -220,6 +220,7 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `faces` | making faces (from wires, planes, surfaces); unported Face/Shell methods |
 | `sew` | sewing faces into a shell |
 | `extrude`, `revolve`, `loft`, `sweep`, `dprism` | the solid builders |
+| `revolve-near-axis` | a revolved solid the kernel's check fails because a profile point lies off the axis but within about its edge tolerance of it (OCCT keeps it valid) |
 | `text` | text |
 | `history` | `Select.LAST` / `Select.NEW` and shape history |
 | `partial-primitive` | a torus with start/end angles (other partial primitives work) |

@@ -1150,7 +1150,7 @@ def curve_type(value: Any) -> Any:
 
     A spline the kernel does not recognise is tested against the circle
     through its samples, within the recognition tolerance: blends store
-    circular arcs as rational splines.
+    circular arcs as rational splines, chamfers as close polynomial ones.
     """
     found = value.curve_type(GEOM_TYPE_TOLERANCE)
     if found.kind == "bspline" and found.stored == "rational_bspline":
@@ -1222,6 +1222,29 @@ class FittedCurveType:
     exact: bool = False
 
 
+# How far, as a share of how far it bends off its chord, a spline may stray
+# from the circle through its samples and still be taken for that circle. A
+# short piece of any gently bending curve keeps within the recognition
+# tolerance of some circle (a short curve where a swept tube runs into a
+# cylinder strays 4e-5 from one); a circle's arc of more than a few degrees,
+# even one approximated to 1e-6, strays much less than this share of its bend
+_CIRCLE_FIT = 1e-3
+
+
+def _bend(points: np.ndarray) -> float:
+    """How far a run of points strays from the line through its ends, or
+    from its first point when it closes"""
+    start, chord = points[0], points[-1] - points[0]
+    length = float(np.linalg.norm(chord))
+    offsets = points - start
+    if length <= 1e-9 * float(np.ptp(points, axis=0).max()):
+        return float(np.linalg.norm(offsets, axis=1).max())
+    along = chord / length
+    return float(
+        np.linalg.norm(offsets - np.outer(offsets @ along, along), axis=1).max()
+    )
+
+
 def _fitted_circle(value: Any) -> FittedCurveType | None:
     """The circle an edge lies on within the recognition tolerance, if any"""
     start, end = value.interval
@@ -1248,7 +1271,7 @@ def _fitted_circle(value: Any) -> FittedCurveType | None:
     centre = middle + a * x_dir + b * y_dir
     deviation = np.abs(np.linalg.norm(points - centre, axis=1) - radius).max()
     off_plane = np.abs((points - centre) @ normal).max()
-    if max(deviation, off_plane) > GEOM_TYPE_TOLERANCE:
+    if max(deviation, off_plane) > min(GEOM_TYPE_TOLERANCE, _CIRCLE_FIT * _bend(points)):
         return None
     # the axis about which the edge turns counterclockwise
     turn = np.cross(points[0] - centre, points[1] - centre)
