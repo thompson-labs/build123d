@@ -362,6 +362,10 @@ class Mixin3D(Shape[TOPODS]):
                 # faces meet tangentially have no crease to blend
                 continue
             by_body.setdefault(id(view.body), []).append(view)
+        if edges and not by_body:
+            # as upstream: nothing given can be blended, which is an error,
+            # not the shape handed back unchanged
+            raise KernelError(f"there are no suitable edges for {operation}")
         kind = "round" if operation == "fillet" else "chamfer"
         blended = []
         side_by_side: dict = {}

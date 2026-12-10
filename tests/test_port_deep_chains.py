@@ -33,9 +33,11 @@ from build123d import (
     Box,
     BuildPart,
     BuildSketch,
+    Cylinder,
     Kind,
     Mode,
     Text,
+    chamfer,
     extrude,
     fillet,
     offset,
@@ -85,6 +87,27 @@ class TestRoundedWall(unittest.TestCase):
         self.assertTrue(rounded.is_valid)
         self.assertAlmostEqual(rounded.volume, square.volume, 4)
         self.assertGreater(rounded.volume, 0)
+
+
+class TestBlendOfSmoothEdges(unittest.TestCase):
+    """Asking to blend only edges where faces meet tangentially is an error,
+    not the shape handed back unchanged"""
+
+    def test_blend_of_tangent_edges_only(self):
+        post = fillet(Cylinder(8, 20).edges().group_by(Axis.Z)[-1], 3)
+        # where the round meets the top face: tangent, no crease to blend
+        rim = post.edges().group_by(Axis.Z)[-1]
+        with self.assertRaises(ValueError):
+            chamfer(rim, 1)
+        with self.assertRaises(ValueError):
+            fillet(rim, 1)
+
+    def test_blend_of_a_sharp_edge_among_tangent_ones(self):
+        post = fillet(Cylinder(8, 20).edges().group_by(Axis.Z)[-1], 3)
+        rim = post.edges().group_by(Axis.Z)[-1]
+        bottom = post.edges().group_by(Axis.Z)[0]
+        chamfered = chamfer(rim + bottom, 1)
+        self.assertLess(chamfered.volume, post.volume - 20)
 
 
 if __name__ == "__main__":
