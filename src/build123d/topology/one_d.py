@@ -52,6 +52,7 @@ license:
 from __future__ import annotations
 
 import json
+import math
 from types import SimpleNamespace
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -718,6 +719,72 @@ def _analytic_subset(inner: Edge, outer: Edge, tolerance: float) -> bool:
         _on_curve(_xyz(inner.position_at(i / 128)), outer_curve, tolerance)
         for i in range(1, 128, 2)
     )
+
+
+def _on_chord_lengths(curve: kernel.Curve, points: list[Vector]) -> kernel.Curve:
+    """An interpolated spline with its parameter running from 0 to the sum
+    of the distances between the points it passes through, as on
+    OpenCASCADE, rather than from 0 to 1; the curve is unchanged"""
+    total = sum((b - a).length for a, b in zip(points, points[1:]))
+    record = json.loads(curve.to_record_json())
+    knots = record["curve"].get("knots")
+    low, high = curve.interval
+    if not knots or total <= 0 or (low, high) != (0.0, 1.0):
+        return curve
+    record["curve"]["knots"] = [k * total for k in knots]
+    record["interval"] = [low * total, high * total]
+    try:
+        return kernel.Curve.from_record_json(json.dumps(record))
+    except (kernel.KernelError, ValueError):
+        return curve
+
+
+def _native_derivative(edge: Any, parameter: float, order: int) -> np.ndarray:
+    """The ``order``th derivative of an edge's curve at a parameter, by the
+    parameter OpenCASCADE gives a curve of its kind: a line by its length,
+    a circle or an ellipse by its angle; a spline by its own"""
+    found = kernel.curve_type(edge)
+    if found.kind not in ("line", "circle", "ellipse") or (
+        found.kind != "line" and found.origin is None
+    ):
+        return _ev.edge_derivative(edge, parameter, order)
+    tangent = np.asarray(edge.derivative_at(parameter), dtype=float)
+    size = float(np.linalg.norm(tangent))
+    if size == 0:
+        return _ev.edge_derivative(edge, parameter, order)
+    tangent = tangent / size
+    if found.kind == "line":
+        return tangent if order == 1 else np.zeros(3)
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    offset = np.asarray(_ev.edge_point(edge, parameter), dtype=float) - centre
+    offset = offset - axis * float(offset @ axis)
+    if found.kind == "circle" or found.x_axis is None:
+        radius = float(found.radius)
+        x_dir = offset / float(np.linalg.norm(offset))
+        major, minor, angle = radius, radius, 0.0
+    else:
+        x_dir = np.asarray(found.x_axis, dtype=float)
+        major, minor = float(found.radius), float(found.minor_radius)
+        y_axis = np.cross(axis, x_dir)
+        angle = math.atan2(float(offset @ y_axis) / minor, float(offset @ x_dir) / major)
+    y_dir = np.cross(axis, x_dir)
+    if float((-major * math.sin(angle) * x_dir + minor * math.cos(angle) * y_dir) @ tangent) < 0:
+        # the curve turns the other way about the axis
+        y_dir, angle = -y_dir, -angle
+    cos, sin = math.cos(angle), math.sin(angle)
+    # the derivatives of (a cos t, b sin t) in turn
+    cycle = [
+        (-major * sin, minor * cos),
+        (-major * cos, -minor * sin),
+        (major * sin, -minor * cos),
+        (major * cos, minor * sin),
+    ]
+    along_x, along_y = cycle[(order - 1) % 4]
+    result = along_x * x_dir + along_y * y_dir
+    # no rounding noise in the components that are zero
+    result[np.abs(result) <= 1e-14 * max(major, 1.0)] = 0.0
+    return result
 
 
 def _merge_collinear(
@@ -1630,7 +1697,10 @@ class Mixin1D(Shape[TOPODS]):
                 raise ValueError("position must be a float or a point") from exc
             where = self.param_at_point(point_on_curve)
             by_length = False
-        found = _ev.derivative(self.wrapped, where, by_length, order)
+        edge, parameter, forward = _ev.locate(self.wrapped, where, by_length)
+        found = _native_derivative(edge, parameter, order)
+        if not forward and order % 2:
+            found = -found
         if not np.any(found):
             return Vector(0, 0, 0)
         return Vector(*found)
@@ -3372,7 +3442,7 @@ class Edge(Mixin1D[Any]):
             )
         except kernel.KernelError as exc:
             raise ValueError("B-spline interpolation failed") from exc
-        return cls(curve)
+        return cls(_on_chord_lengths(curve, point_vectors))
 
     @classmethod
     def make_bspline(
