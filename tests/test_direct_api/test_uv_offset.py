@@ -47,8 +47,6 @@ from build123d.operations_generic import fillet, offset
 from build123d.topology import Edge, Face, Solid, UVFrame, Vertex, Wire, uv_offset
 from build123d.topology.uv_offset import _boundary, _prove
 
-from OCP.BRep import BRep_Tool
-
 
 def flat_area(planar: Face, amount: float, kind: Kind = Kind.ARC) -> float:
     """The area the planar offset operation gives, the reference for a
@@ -58,9 +56,7 @@ def flat_area(planar: Face, amount: float, kind: Kind = Kind.ARC) -> float:
 
 def seam_edges(face: Face) -> int:
     """How many of a face's edges are seam edges"""
-    return sum(
-        BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped) for edge in face.edges()
-    )
+    return len(face.seams)
 
 
 def dumbbell() -> Face:
@@ -183,10 +179,6 @@ class TestCylinderOffset2d(unittest.TestCase):
         normal = face.normal_at(middle)
         self.assertAlmostEqual((normal - self.surface.normal_at(middle)).length, 0, 6)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_a_patch_offsets_as_its_flat_pattern(self):
         patterns = {
             "plain": Rectangle(6, 3).face(),
@@ -208,10 +200,6 @@ class TestCylinderOffset2d(unittest.TestCase):
                                 result.area, flat_area(pattern, amount, kind), 5
                             )
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_parts_and_closes_holes(self):
         for place, location in self.places.items():
             with self.subTest(place=place):
@@ -227,10 +215,6 @@ class TestCylinderOffset2d(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "nothing is left"):
                     holed.offset_2d(-3)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_all_the_way_round_stays_so(self):
         """The seam of a face that goes round the cylinder is not part of its
         boundary: only its rims move, and it comes back with a seam edge"""
@@ -265,10 +249,6 @@ class TestCylinderOffset2d(unittest.TestCase):
                         5,
                     )
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_grown_until_it_meets_itself(self):
         """A band that stops 2 short of going round closes when it is grown by
         more than 1, and is then one face all the way round"""
@@ -288,10 +268,6 @@ class TestCylinderOffset2d(unittest.TestCase):
         self.assertLess(notched.area, self.turn * 6)
         self.assertGreater(notched.area, self.turn * 6 - 1)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_walls_and_moved_cylinders(self):
         """The wall of a hole faces the other way, and a face keeps its
         place wherever its solid has been moved to"""
@@ -308,10 +284,6 @@ class TestCylinderOffset2d(unittest.TestCase):
                     (grown.normal_at(middle) - wall.normal_at(middle)).length, 0, 6
                 )
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_the_result_cuts_into_the_cylinder(self):
         holed = self.surface.wrap(
             (Rectangle(8, 5) - Circle(1)).face(), self.places["across the seam"]
@@ -327,9 +299,9 @@ class TestCylinderOffset2d(unittest.TestCase):
                 delta=0.01,
             )
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
+    @pytest.mark.occt_only(
+        reason="OCCT's planar offset fails to mitre this sliver's corners; the "
+        "kernel's mitres them"
     )
     def test_a_corner_the_kernel_cannot_mitre(self):
         """One piece of a helical band is a sliver whose mitred corners the
@@ -373,10 +345,6 @@ class TestConeOffset2d(unittest.TestCase):
         normal = face.normal_at(middle)
         self.assertAlmostEqual((normal - surface.normal_at(middle)).length, 0, 5)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_a_patch_offsets_as_its_flat_pattern(self):
         """Straight sides and round holes stay lines and arcs unrolled, so the
         corners can be mitred as well as rounded"""
@@ -399,10 +367,6 @@ class TestConeOffset2d(unittest.TestCase):
                                 result.area, flat_area(pattern, amount, kind), 3
                             )
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_a_curved_outline_unrolls_into_splines(self):
         """Neither lines nor arcs: within the tolerance of the flat pattern's
         own offset, the hole shrunk past its tightest curve included"""
@@ -420,10 +384,6 @@ class TestConeOffset2d(unittest.TestCase):
                         result.area, flat_area(pattern, amount), delta=5e-3
                     )
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_parts(self):
         bar = (
             Pos(-1.5, 0) * Circle(0.75) + Rectangle(3, 0.3) + Pos(1.5, 0) * Circle(0.75)
@@ -435,10 +395,6 @@ class TestConeOffset2d(unittest.TestCase):
                 for part in parts:
                     self.assert_on(self.surface, part)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_all_the_way_round_stays_so(self):
         """Only the rims of a face that goes round the cone move, whatever
         shape the cone is: narrowing or widening along its axis, as wide as
@@ -461,10 +417,6 @@ class TestConeOffset2d(unittest.TestCase):
                         result.area, self.frustum_area(*sizes, amount), 4
                     )
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_a_large_cone(self):
         """A hundred times the size, where the kernel's offset fails on the
         flat pattern as it is and manages it scaled to an ordinary size"""
@@ -477,7 +429,9 @@ class TestConeOffset2d(unittest.TestCase):
 
     @pytest.mark.kernel_gap(
         "offset-2d",
-        reason="needs offsetting a curved face within its surface",
+        reason="the kernel mitres the corner of an arc by carrying the arc on along "
+        "its tangent, where OCCT carries the circle on: corners that meet round "
+        "the cone stand 0.06 proud of the rim",
     )
     def test_grown_until_it_meets_itself(self):
         """All but ten degrees of the cone's side: its ends meet first at the
@@ -494,10 +448,6 @@ class TestConeOffset2d(unittest.TestCase):
         self.assertEqual(seam_edges(closed), 1)
         self.assertAlmostEqual(closed.area, self.frustum_area(5, 2, 10, 1.6), 4)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_walls_and_moved_cones(self):
         """The wall of a countersink faces inwards, in a block that has been
         moved and turned"""
@@ -511,10 +461,6 @@ class TestConeOffset2d(unittest.TestCase):
         self.assert_on(wall, grown)
         self.assertAlmostEqual(grown.area, 4.5 + 9 * 0.3 + math.pi * 0.09, 3)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_the_result_cuts_into_the_cone(self):
         (rim,) = self.surface.offset_2d(-0.4)
         sunk = self.solid.cut(Solid.thicken(rim, -0.2))
@@ -524,10 +470,6 @@ class TestConeOffset2d(unittest.TestCase):
         self.assertLess(removed, rim.area * 0.2)
         self.assertGreater(removed, rim.area * 0.2 * 0.95)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_the_apex_is_out_of_reach(self):
         with self.assertRaisesRegex(ValueError, "reaches the apex of its cone"):
             self.side(Cone(5, 0, 10)).offset_2d(-0.5)
@@ -540,10 +482,6 @@ class TestConeOffset2d(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reaches the apex of the cone"):
             patch.offset_2d(3)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_no_room_to_lay_the_cone_out(self):
         """A face that goes round a cone needs some of the turns beside it
         laid out flat, and about the apex there is not always the room: with
@@ -633,10 +571,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
         self.assertAlmostEqual(min(distances), abs(amount), delta=0.01 * abs(amount))
         self.assertAlmostEqual(max(distances), abs(amount), delta=0.01 * abs(amount))
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_a_disc_on_a_sphere_stays_a_disc(self):
         """Wherever it is: clear of the seam, across it, or far up the sphere
         where a degree of longitude is short"""
@@ -655,10 +589,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nothing is left"):
             disc.offset_2d(-2.5)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_a_band_round_a_sphere(self):
         """All the way round the equator: only its rims move, and it comes
         back with its seam edge"""
@@ -679,8 +609,10 @@ class TestGeodesicOffset2d(unittest.TestCase):
             band.offset_2d(8)  # the poles are 7.1 from its rims
 
     @pytest.mark.kernel_gap(
-        "surface-from-points",
-        reason="needs a surface fitted to a grid of points",
+        "offset-2d",
+        reason="the kernel keeps a surface of revolution as a rational spline, "
+        "whose parameters change speed at its knots: an edge's image across one "
+        "cannot be brought within the tolerance",
     )
     def test_a_patch_on_each_kind_of_surface(self):
         surfaces = {
@@ -702,8 +634,9 @@ class TestGeodesicOffset2d(unittest.TestCase):
                     self.assert_moved(result, patch, amount)
 
     @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
+        "offset-2d",
+        reason="the kernel's planar booleans fail joining the bands and discs a "
+        "geodesic offset is built from",
     )
     def test_holes_parts_and_tight_corners(self):
         location = self.ball.location_at(0.25, 0.5)
@@ -727,28 +660,16 @@ class TestGeodesicOffset2d(unittest.TestCase):
         for part in parts:
             self.assert_on(self.ball, part)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_a_surface_without_a_boundary_is_left_alone(self):
         for whole in (self.ball, Torus(10, 3).face()):
             self.assertEqual(whole.offset_2d(1), [whole])
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_only_rounded_corners(self):
         patch = self.ball.wrap(Rectangle(4, 3).face(), self.ball.location_at(0.25, 0.5))
         for kind in (Kind.INTERSECTION, Kind.TANGENT):
             with self.assertRaisesRegex(ValueError, "Kind.ARC"):
                 patch.offset_2d(0.5, kind)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_the_poles_are_out_of_reach(self):
         hemisphere = Sphere(5).split(Plane.XY).faces().filter_by(GeomType.SPHERE)[0]
         with self.assertRaisesRegex(ValueError, "reaches a pole of its surface"):
@@ -759,10 +680,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pole"):
             near.offset_2d(2)
 
-    @pytest.mark.kernel_gap(
-        "surface-from-points",
-        reason="needs a surface fitted to a grid of points",
-    )
     def test_the_end_of_a_spline_surface(self):
         """A face grown past the edge of its surface ends there"""
         surface = wavy()
@@ -779,10 +696,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
         self.assertLess(clipped.bounding_box().max.X, 6 + 1e-6)
         self.assertGreater(clipped.area, by_the_edge.area)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_bands_round_a_torus(self):
         """The long way round and the short: a seam edge either way"""
         ring = Torus(10, 3).face()
@@ -801,10 +714,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
                     self.assertEqual(seam_edges(result), 1)
                     self.assertGreater(result.area * amount, band.area * amount)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_a_result_that_is_not_the_offset_is_refused(self):
         """The planar booleans behind an offset on such a surface can fail
         without saying so. What they leave is checked: the face handed back
@@ -820,10 +729,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "could not be built"):
             _prove(boundary, [grown], 0.2, False)  # further than was asked
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_walls_and_moved_spheres(self):
         """The inside of a hollow ball faces inwards, in a ball that has been
         moved and turned"""
@@ -835,10 +740,6 @@ class TestGeodesicOffset2d(unittest.TestCase):
                 self.assert_on(wall, grown)
                 self.assert_moved(grown, patch, 0.4)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
-    )
     def test_the_result_cuts_into_the_sphere(self):
         solid = Sphere(5)
         disc = self.ball.wrap(Circle(2).face(), self.ball.location_at(0.25, 0.5))
@@ -875,10 +776,6 @@ class TestFacesOfSolids(unittest.TestCase):
                         result.area, flat_area(letter, amount), delta=2e-3
                     )
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_the_wall_of_a_drilled_hole(self):
         """A hole drilled across a cylinder leaves a wall that goes all the
         way round, with a saddle-shaped rim at each end"""
@@ -891,10 +788,6 @@ class TestFacesOfSolids(unittest.TestCase):
         self.assertEqual(seam_edges(inset), 1)
         self.assertLess(inset.area, wall.area - 2 * 4 * math.pi * 0.9)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_a_rim_along_the_seam_is_still_a_rim(self):
         """Half a torus ends in two circles, one of them along the line where
         a whole torus meets itself. That one is boundary too, and both move"""
@@ -904,10 +797,6 @@ class TestFacesOfSolids(unittest.TestCase):
         # a strip 0.3 wide along each rim, a circle of radius 4
         self.assertAlmostEqual(inset.area, half.area - 2 * 0.3 * 8 * math.pi, 2)
 
-    @pytest.mark.kernel_gap(
-        "offset-2d",
-        reason="needs offsetting a curved face within its surface",
-    )
     def test_a_fillet_grown_across_the_other_seam(self):
         """The fillet round the end of a cylinder is a quarter of a torus all
         the way round, starting at the torus's other seam: grown past it, it
@@ -922,9 +811,9 @@ class TestFacesOfSolids(unittest.TestCase):
         self.assertTrue(all(face.is_valid for face in grown))
         self.assertGreater(sum(face.area for face in grown), quarter.area)
 
-    @pytest.mark.kernel_gap(
-        "uv-write",
-        reason="needs writing shapes into a face's parameter space",
+    @pytest.mark.occt_only(
+        reason="mocks the planar offset curved faces are laid out with: a planar "
+        "face is offset by the kernel directly, and does not fail"
     )
     def test_a_failed_kernel_offset_is_followed_along_geodesics(self):
         """The kernel's planar offset fails on some outlines, and on which

@@ -2335,10 +2335,13 @@ class Face(Mixin2D[Any]):
         """
         if self.is_empty:
             raise ValueError("Can't offset an empty face")
-        if self.is_planar is None:
-            raise gap("offset-2d", "offsetting a curved face within its surface")
         if amount == 0:
             return ShapeList([self])
+        if self.is_planar is None:
+            # pylint: disable-next=import-outside-toplevel
+            from .uv_offset import offset_face_2d
+
+            return offset_face_2d(self, amount, kind, tolerance)
         return ShapeList(
             Face(face)
             for face in _sheets.offset_planar_face(self.wrapped, amount, kind.name)
