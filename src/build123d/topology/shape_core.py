@@ -4823,11 +4823,18 @@ def _cleaned(value: Any, records: list) -> Any:
 
 
 def _tidied_sheets(values: list[Any], history: ShapeHistory) -> list[Any]:
-    """Boolean results with each planar face's edges on one line or circle
-    made one, as OCCT's UnifySameDomain leaves a boolean; what the tidying did
-    is added to ``history``"""
+    """Boolean results as OCCT's UnifySameDomain leaves a boolean: the faces
+    on one surface merged (the kernel merges those the boolean made, not
+    those its operands brought in unmerged) and each planar face's edges on
+    one line or circle made one; what the tidying did is added to
+    ``history``"""
     tidied = []
     for value in values:
+        if isinstance(value, Body):
+            found = merged_faces(value)
+            if found is not None:
+                history.merge(found[1])
+                value = found[0]
         if isinstance(value, Body) and value.kind == "sheet":
             now = _sheets.tidied_sheet(value)
             if now is not value:
