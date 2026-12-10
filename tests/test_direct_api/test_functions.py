@@ -28,6 +28,8 @@ license:
 
 import math
 import unittest
+
+import pytest
 from unittest.mock import MagicMock, patch
 
 from build123d.geometry import Plane, Vector
@@ -48,7 +50,6 @@ from build123d.topology.utils import (
     _make_topods_face_from_wires,
     unwrapped_shapetype,
 )
-from OCP.TopAbs import TopAbs_ShapeEnum
 
 
 class TestFunctions(unittest.TestCase):
@@ -86,6 +87,7 @@ class TestFunctions(unittest.TestCase):
         with self.assertRaises(TypeError):
             Vector(1, 1, 1) & ("x", "y", "z")
 
+    @pytest.mark.occt_only(reason="counts the children of OCP compounds")
     def test_unwrap_topods_compound(self):
         # Complex Compound
         b1 = Box(1, 1, 1).solid()
@@ -128,6 +130,7 @@ class TestMakeTopodsFaceFromWires(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inner wire is not closed"):
             _make_topods_face_from_wires(self.outer.wrapped, [self.open_wire.wrapped])
 
+    @pytest.mark.occt_only(reason="patches OCP's BRepBuilderAPI_MakeFace")
     def test_builder_failure(self):
         face_builder = MagicMock()
         face_builder.IsDone.return_value = False
@@ -140,17 +143,24 @@ class TestMakeTopodsFaceFromWires(unittest.TestCase):
                 _make_topods_face_from_wires(self.outer.wrapped)
 
 
+@pytest.mark.occt_only(reason="compares with OCP's TopAbs_ShapeEnum")
 class TestUnwrappedShapetype(unittest.TestCase):
     def test_single_shape(self):
+        from OCP.TopAbs import TopAbs_ShapeEnum
+
         self.assertEqual(
             unwrapped_shapetype(Box(1, 1, 1).solid()), TopAbs_ShapeEnum.TopAbs_SOLID
         )
 
     def test_uniform_compound(self):
+        from OCP.TopAbs import TopAbs_ShapeEnum
+
         compound = Compound([Box(1, 1, 1).solid(), Box(2, 2, 2).solid()])
         self.assertEqual(unwrapped_shapetype(compound), TopAbs_ShapeEnum.TopAbs_SOLID)
 
     def test_mixed_compound(self):
+        from OCP.TopAbs import TopAbs_ShapeEnum
+
         compound = Compound([Box(1, 1, 1).solid(), Edge.make_line((5, 0), (6, 0))])
         self.assertEqual(
             unwrapped_shapetype(compound), TopAbs_ShapeEnum.TopAbs_COMPOUND

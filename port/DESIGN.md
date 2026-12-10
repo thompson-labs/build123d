@@ -254,6 +254,19 @@ a method, add its name to the `ported` set at the bottom of the module.
 
 Add new ids freely; keep them short and lower-case with hyphens.
 
+### Kernel failures in boolean messages
+
+A boolean the kernel refuses raises `ValueError` (a split, the kernel's
+error itself) whose message ends with the kernel's own account of it, from
+the attributes of the `KernelError` (`shape_core._kernel_failure`): the
+failure kind, the kernel
+routine and its code, and the remedy, e.g. `[failure NotOneFoot; in
+intersect::point_class::...::compute_point_parameters (code 6); no remedy
+named]`. The kernel error stays the `__cause__`. Gap ids used by tests of
+OCCT defects: `fillet-size` (a fillet the kernel builds only smaller),
+`tangent-chain-fillet` (a fillet that does not run on along tangent edges),
+`offset-curve` (an offset curve kept as such).
+
 ## 8. Test markers
 
 The markers are registered in `pyproject.toml` and handled by
@@ -407,6 +420,24 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   splines and rational splines map control point by control point, and a
   circle or ellipse maps to the ellipse of its projected conjugate
   semi-diameters (`_sheets.projected_curve`).
+
+### Where faces meet
+
+`Shape.intersect` and `touch` between faces and shells use
+`sc.face_intersections(body, face, other, other_face)` (in
+`solidcore_py/src/intersections.rs`), the kernel's face/face intersection
+trimmed to both faces: the curves where they cross, as NURBS, and the points
+where they only touch. `topology/_contacts.py` runs it over the face pairs
+whose boxes meet and adds what it leaves out: where a curved face ends on
+the other face (the boundary arc of a cylinder lying on a plane), its edges
+are checked against the other face. Curves against curved faces are sampled
+against the face's closest point, so runs that lie on the face come back as
+edges and crossings as points. Faces that overlap are found apart from
+that: coplanar planar faces by `sc.boolean2d(..., "intersect")`, since the
+3D sheet boolean refuses faces that share stretches of edge; curved faces on
+one surface by a sheet boolean. An `Axis` or a `Plane` operand stands in as
+a long edge or a large square face, sized from the other shape's box
+(`_contacts.bounded`).
 
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 

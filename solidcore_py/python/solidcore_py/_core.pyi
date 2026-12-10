@@ -887,3 +887,12 @@ def reverse_sheet(body: Body) -> tuple[Body, list[int]]:
     """`body`, a sheet, turned over: each face's normal the other way (its surface's u and v
     swapped), the same edges, the placement kept. Also returns, for each record edge of `body`,
     its index in the turned sheet. A body with a closed shell is refused."""
+
+# ---- Where faces meet -----------------------------------------------------------------------
+
+def face_intersections(
+    body: Body, face: int, other: Body, other_face: int
+) -> tuple[list[Curve], list[Point]]:
+    """The curves and isolated points where record face `face` of `body` meets record face
+    `other_face` of `other` (the kernel's face/face intersection), each body as placed: the
+    curves trimmed to where both faces are, the points where they touch without crossing."""
