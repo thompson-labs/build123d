@@ -20,6 +20,46 @@
 fields = ["counts", "edge_types"]
 reason = "where the top face meets the plate's face at x=0, z=2 the port has one line 8 long and stock three (1, 6, 1), split at y=-3 and y=3 where the filleted corner edges started; those two stock vertices join only the two collinear pieces, so the port has 2 fewer lines and vertices on the same boundary"
 
+["docs/challenges/ttt/ttt-23-t-24-curved_support.py"]
+fields = ["counts", "edge_length", "edge_types", "face_types"]
+reason = "seam-vertex, shared-vertices: the kernel splits the R15 boss cylinder where it crosses its seam (2 faces and a 21 mm seam line for 1 face; edge length +21) and leaves a 0.086 mm arc at the seam of the R27.5 arc (CIRCLE 19 to 22); the BuildLine profile's edges share no vertices (16 for 8). Volume, area and bounding box agree."
+
+["docs/challenges/ttt/ttt-23-t-24-curved_support_algebra.py"]
+fields = ["counts", "edge_length", "edge_types", "face_types"]
+reason = "seam-vertex: the kernel splits the R15 boss cylinder where it crosses its seam (2 faces and a 21 mm seam line for 1 face; edge length +21.000) and leaves a 0.086 mm arc at the seam of the R27.5 arc (CIRCLE 19 to 22). Volume, area and bounding box agree."
+
+["docs/challenges/ttt/ttt-24-SPO-06-Buffer_Stand.py"]
+fields = ["edge_types"]
+reason = "intersection-conic: where the counterbores and the bow meet the plates, a plane meets a cylinder; the kernel stores the 12 elliptical arcs upstream has as polynomial splines (BSPLINE), and in `stand` reads the 4 short ones (3.198 long) as circles, which they match within the recognition tolerance. Counts, lengths, areas and volumes agree."
+
+["docs/challenges/ttt/ttt-24-SPO-06-Buffer_Stand_algebra.py"]
+fields = ["edge_types"]
+reason = "intersection-conic: where the counterbores and the bow meet the plates, a plane meets a cylinder; the kernel stores the 12 elliptical arcs upstream has as polynomial splines (BSPLINE), and in `stand` reads the 4 short ones (3.198 long) as circles, which they match within the recognition tolerance. Counts, lengths, areas and volumes agree."
+
+["docs/challenges/ttt/ttt-ppp0101_algebra.py"]
+fields = ["counts", "edge_types"]
+reason = "SlotOverall offsets its centre line of two collinear segments; upstream keeps each straight side as the two lines the segments give (6 edges), the kernel's offset joins them (4 edges, as the builder version has upstream too). Area and bounding box agree."
+
+["docs/challenges/ttt/ttt-ppp0104.py"]
+fields = ["counts", "edge_length", "edge_types", "face_types"]
+reason = "seam-vertex: the kernel splits the bracket's torus fillet face at its seam (TORUS 1 to 2) and splits the boss circles at their seam points rather than where upstream does, so the seam lines on the boss differ (LINE 43 to 41, edge length -1.72). Volume, area and bounding box agree."
+
+["docs/challenges/ttt/ttt-ppp0104_algebra.py"]
+fields = ["counts", "edge_length", "edge_types", "face_types"]
+reason = "seam-vertex: as for ttt-ppp0104.py, the torus fillet face is split at its seam (TORUS 1 to 2) and the boss circles at their seam points (LINE 43 to 41, edge length -1.72); the two slots' SlotOverall sides, two collinear lines each upstream, are one line each (4 edges for 6). Volume, area and bounding box agree."
+
+["docs/challenges/ttt/ttt-ppp0105.py"]
+fields = ["edge_types", "face_types"]
+reason = "The sleeve is lofted between openings whose straight sides are parallel: upstream stores its 4 flat side faces and their 8 straight edges as B-splines, the kernel's loft gives planes and lines (PLANE 6 to 10, LINE 20 to 28). Counts, lengths, areas and volume agree."
+
+["docs/challenges/ttt/ttt-ppp0105_algebra.py"]
+fields = ["counts", "edge_types"]
+reason = "The sleeve's 8 straight edges between parallel opening sides are B-splines upstream and lines here (LINE 20 to 28); the openings' SlotOverall sides, two collinear lines each upstream, are one line each (4 edges for 6). Counts of the part, lengths, areas and volume agree."
+
+["docs/challenges/ttt/ttt-ppp0109_algebra.py"]
+fields = ["counts", "edge_types"]
+reason = "The brace is split along the left side of its rectangle; upstream's split keeps that side in three collinear lines (10.612, 53.776, 10.612), the kernel's in one 75 mm line (5 edges for 7). Area and bounding box agree."
+
 ["docs/how_to/build_part.py"]
 fields = ["edge_types"]
 reason = "the funnel's five rulings where its walls meet are straight: stock keeps them as B-spline isolines of the ruled walls, the port reads them as lines; the faces, counts, volume and lengths agree"
@@ -31,3 +71,31 @@ reason = "seam edges (periodic-seam): the counterbore of two holes cuts a sliver
 ["docs/tutorials/key_cap.py"]
 fields = ["edge_types"]
 reason = "8 edges where the offset walls meet the dished top are circular arcs of radius about 40: stock keeps them as the B-splines of the offset, the port reads them as circles within its recognition tolerance (lengths agree to 1e-4, as does every count, area and volume)"
+
+["examples/benchy.py"]
+fields = ["counts", "edge_types"]
+reason = "seam-vertex: the kernel splits the two elliptical edges where the smoke stack meets the sloping roof at their seam (ELLIPSE 10 to 12, 2 more edges and vertices). Volume, area, edge length and bounding box agree."
+
+["examples/benchy_algebra.py"]
+fields = ["counts", "edge_types"]
+reason = "seam-vertex: the kernel splits the two elliptical edges where the smoke stack meets the sloping roof at their seam (ELLIPSE 10 to 12, 2 more edges and vertices). Volume, area, edge length and bounding box agree."
+
+["examples/benchy_v2024.py"]
+fields = ["counts", "edge_types"]
+reason = "seam-vertex: the kernel splits the two elliptical edges where the smoke stack meets the sloping roof at their seam (ELLIPSE 10 to 12, 2 more edges and vertices). Volume, area, edge length and bounding box agree."
+
+["examples/pegboard_j_hook.py"]
+fields = ["counts", "edge_length", "edge_types", "face_types"]
+reason = "seam-vertex, shared-vertices: the two splits leave each tube face running across its seam, where the kernel splits it (9 more faces: CYLINDER 11 to 17, TORUS 6 to 9) with seam edges 6, 6, 6.775, 8, 10 and 18.075 long and seam arcs 1.167, 7.629 and 41.968 long (edge length +105.61), and splits 11 circles and 2 splines at their seam vertices; the path's BuildLine edges share no vertices (14 for 8). Volume, area and bounding box agree."
+
+["examples/python_logo.py"]
+fields = ["edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so the 18 Bezier edges of the two snakes read BSPLINE. Counts, lengths, areas and bounding boxes agree."
+
+["examples/python_logo_algebra.py"]
+fields = ["edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so the 18 Bezier edges of the two snakes read BSPLINE. Counts, lengths, areas and bounding boxes agree."
+
+["examples/twist_extrude.py"]
+fields = ["edge_types"]
+reason = "Upstream stores the 12 straight hexagon edges at the two ends of the twisted extrusion as B-splines taken from the swept surface; the kernel has them as lines (each 1.0 long in both). Counts, lengths, areas and volume agree."
