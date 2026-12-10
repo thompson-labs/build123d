@@ -38,6 +38,7 @@ license:
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from math import sqrt
 from typing import TYPE_CHECKING, Any, cast
@@ -56,6 +57,7 @@ from build123d.geometry import (
 
 from .history import KEPT, MODIFIED, ShapeHistory, _key
 from . import _kernel as kernel
+from . import _sheets
 from ._kernel import sc
 from .one_d import Edge, Wire, _curve_of, _projected_along
 from .shape_core import Shape, ShapeList
@@ -342,6 +344,23 @@ def _face_at(body: Any, point: np.ndarray) -> Any:
     return best
 
 
+def _split_units(shape: Shape) -> list[tuple[Any, list[Any] | None]]:
+    """The bodies to split for a shape, each with the faces of it to split,
+    or None for all of them. A face that cannot be taken out of its body on
+    its own, the only face of a closed body such as a sphere's, is split in
+    its body."""
+    units: list[tuple[Any, list[Any] | None]] = []
+    for item in kernel.top_level(shape.wrapped):
+        if isinstance(item, kernel.FaceView):
+            try:
+                units.append((kernel.to_free(item), None))
+            except kernel.KernelGapError:
+                units.append((item.body, [item]))
+            continue
+        units.extend((body, None) for body in kernel.bodies(item, "split by silhouette"))
+    return units
+
+
 def split_by_silhouette(shape: Shape, viewer: Viewer) -> tuple[Shape, ShapeHistory]:
     """``shape`` with each face split along its contour, and the record of
     which face became which fragments.
@@ -352,19 +371,18 @@ def split_by_silhouette(shape: Shape, viewer: Viewer) -> tuple[Shape, ShapeHisto
     """
     if shape.is_empty:
         return shape, ShapeHistory(before=[shape.wrapped])
-    bodies = kernel.bodies(shape.wrapped, "split by silhouette")
     results: list[Any] = []
     step: dict[Any, list[tuple[Any, str]]] = {}
     changed = False
-    for body in bodies:
-        originals = list(body.faces())
+    for body, selected in _split_units(shape):
+        originals = list(body.faces()) if selected is None else selected
         cuts = {}
         for original in originals:
             edges = silhouette_edges(_as_face(original), viewer)
             if edges:
                 cuts[original] = (_probe(original), [_curve_of(e.wrapped) for e in edges])
         if not cuts:
-            results.append(body)
+            results.extend([body] if selected is None else selected)
             continue
         current = body
         for original, (probe, curves) in cuts.items():
@@ -379,10 +397,13 @@ def split_by_silhouette(shape: Shape, viewer: Viewer) -> tuple[Shape, ShapeHisto
                     f"split along its silhouette: {error}"
                 ) from error
         changed = True
+        fragments = []
         for face in current.faces():
             source = _face_at(body, _probe(face))
-            step[_key(face)] = [(source, MODIFIED if source in cuts else KEPT)]
-        results.append(current)
+            if selected is None or source in selected:
+                step[_key(face)] = [(source, MODIFIED if source in cuts else KEPT)]
+                fragments.append(face)
+        results.extend([current] if selected is None else fragments)
     if not changed:
         return shape, ShapeHistory(before=[shape.wrapped])
     value = results[0] if len(results) == 1 else kernel.Group(results)
@@ -423,14 +444,15 @@ def visible_faces(shape: Shape, viewer: Viewer) -> ShapeList[Face]:
     return front_facing(split.faces(), viewer)
 
 
-def _edge_on(face: Face, direction: VectorLike) -> bool:
+def _edge_on(face: Face, direction: VectorLike, tolerance: float = TOLERANCE) -> bool:
     """Whether a face casts no shadow along a direction.
 
     Only a surface swept along the direction has its normal perpendicular to
     it everywhere: a plane containing the direction, a cylinder with its axis
     along it, or a linear extrusion swept along it. Every other surface tilts
-    somewhere and casts a shadow there, so it is never edge-on. The normal is
-    tested over a grid of the face's parameters.
+    somewhere and casts a shadow there, so it is never edge-on. The normal of
+    a curved face is tested over a grid of the face's parameters, to within
+    ``tolerance``: a fitted surface is edge-on only within its fit.
     """
     if face.is_empty:
         return False
@@ -446,16 +468,38 @@ def _edge_on(face: Face, direction: VectorLike) -> bool:
             normal = view.normal_at(
                 u0 + (u1 - u0) * i / count, v0 + (v1 - v0) * j / count
             )
-            if abs(Vector(*normal).dot(direction)) > TOLERANCE:
+            if abs(Vector(*normal).dot(direction)) > tolerance:
                 return False
     return True
 
 
 def _extruded(face: Face, vector: Vector) -> Shape:
-    """A face swept straight along a vector into a solid"""
+    """A face swept straight along a vector into a solid
+
+    A curved face is closed off by its own copy moved along the vector and the
+    sheets its boundary edges sweep, sewn into a solid; a seam edge, which the
+    face meets on both sides, sweeps nothing. The face must not fold back on
+    itself along the vector, as no fragment split along its silhouette does.
+    """
     from .three_d import Solid  # pylint: disable=import-outside-toplevel
 
-    return Solid.extrude(face, vector)
+    if face.is_planar is not None:
+        return Solid.extrude(face, vector)
+    view = kernel.face_view(face.wrapped)
+    sheets: list[Any] = [face.wrapped, face.moved(Location(vector)).wrapped]
+    for loop in view.loops():
+        uses = Counter(edge.index for edge in loop)
+        sheets.extend(
+            _sheets.extruded(edge, tuple(vector)) for edge in loop if uses[edge.index] == 1
+        )
+    bodies = [body for sheet in sheets for body in kernel.bodies(sheet, "extrude")]
+    try:
+        sewn, closed, _open = sc.sew(bodies, TOLERANCE)
+    except kernel.KernelError as error:
+        raise RuntimeError(f"Unable to extrude a curved face: {error}") from error
+    if not closed:
+        raise RuntimeError("Unable to extrude a curved face: its sides do not close")
+    return Shape.cast(sewn)
 
 
 def _project_profile_by_extrusion(
@@ -498,15 +542,20 @@ def _project_profile_by_extrusion(
     max_dimension = find_max_dimension([profile, target])
     extrusion = _extruded(profile, direction.normalized() * max_dimension)
     common = target.intersect(extrusion)
-    if common is None or common.is_empty:
+    if common is None:
         return ShapeList()
+    common_faces = (
+        [face for piece in common for face in piece.faces()]
+        if isinstance(common, list)
+        else common.faces()
+    )
     surfaces = [f for f in target.faces() if not f.is_empty]
     # Whatever the column covers lies within it. A column too thin for the
     # kernel, swept from a sliver lying nearly along the direction, could come
     # back with a whole face of the target instead, which is no projection
     column = extrusion.bounding_box(optimal=False)
     target_faces: list[Face] = []
-    for face in common.faces():
+    for face in common_faces:
         if face.area < TOLERANCE**2:
             continue
         probe = face.interior_point()

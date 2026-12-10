@@ -115,7 +115,6 @@ class TestFace(unittest.TestCase):
         rect = Face.make_rect(1, 1)
         self.assertAlmostEqual(rect.volume, 0, 5)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_through_two_faces_gives_a_face_per_surface(self):
         source = Face.make_rect(1, 1, Plane.XY.offset(1))
         target = Compound(

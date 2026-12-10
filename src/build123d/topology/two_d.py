@@ -2437,7 +2437,26 @@ class Face(Mixin2D[Any]):
         """
         if isinstance(target_object, Vertex):
             raise TypeError("projection to a vertex is not supported")
-        raise gap("projection", "projecting a face onto a shape")
+        # pylint: disable-next=import-outside-toplevel
+        from .silhouette import _project_profile_by_extrusion, visible_regions
+
+        if hit == Hit.VISIBLE:
+            return ShapeList(visible_regions(self, target_object, direction))
+        regions = _project_profile_by_extrusion(self, target_object, direction)
+        if callable(hit):
+            faces = ShapeList(face for region in regions for face in region.faces())
+            return ShapeList(hit(faces.sort_by(Axis(self.center(), direction))))
+        if hit == Hit.NEAREST:
+            regions = regions[:1]
+        elif hit == Hit.FARTHEST:
+            regions = regions[-1:]
+        projected: ShapeList[Face | Shell] = ShapeList()
+        for region in regions:
+            if len(region.faces()) == 1:
+                projected.append(region.faces()[0])
+            else:
+                projected.append(region)
+        return projected
 
     def without_holes(self) -> Face:
         """without_holes

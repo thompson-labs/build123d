@@ -59,6 +59,7 @@ from build123d.geometry import (
 from build123d.objects_curve import BaseLineObject
 from build123d.objects_part import BasePartObject
 from build123d.objects_sketch import BaseSketchObject
+from build123d.topology import _kernel as kernel
 from build123d.topology import _sheets
 from build123d.topology._kernel import EmptyResultError, KernelError, gap
 from build123d.topology import (
@@ -1112,37 +1113,73 @@ def _curve_shadow(edge: Edge | Wire, plane: Plane, direction: Vector) -> list[Ed
     return shadows
 
 
+_FITTED_EDGE_ON = 1e-4
+"""How nearly perpendicular to a direction a curved face's normal must be all
+over for the face to be taken as edge-on to it"""
+
+
 def _face_shadow(face: Face, plane: Plane, direction: Vector) -> list[Face]:
-    """The shadow a planar face casts on a plane along a direction, facing
-    the way the plane does; nothing for a face edge-on to the direction"""
+    """The shadow a face casts on a plane along a direction, facing the way
+    the plane does; nothing for a face edge-on to the direction
+
+    A curved face can fold back on itself along the direction, so it is split
+    along its silhouette first; each fragment then casts the shadow its
+    boundary outlines, and the fragments' shadows are returned to be fused.
+    """
+    # pylint: disable-next=import-outside-toplevel
+    from build123d.topology.silhouette import Viewer, split_by_silhouette
+    from build123d.topology.silhouette import _edge_on as _face_edge_on
+
     face_plane = face.is_planar
     if face_plane is None:
-        axis = face.axis_of_rotation
-        if (
-            face.geom_type == GeomType.CYLINDER
-            and axis is not None
-            and abs(axis.direction.dot(direction)) > 1 - TOLERANCE
-        ):
-            return []  # a wall along the direction is edge-on
-        raise gap("projection", "the shadow of a curved face")
+        # A wall along the direction; a free-form one, swept or fitted, is
+        # along it only to within its fit, and a sliver of shadow that thin
+        # is noise
+        if _face_edge_on(face, direction, _FITTED_EDGE_ON):
+            return []
+        pieces, _ = split_by_silhouette(face, Viewer.along(direction))
+        return [
+            shadow
+            for piece in pieces.faces()
+            if not _face_edge_on(piece, direction, _FITTED_EDGE_ON)
+            for shadow in _outlined_shadow(piece, plane, direction)
+        ]
     if abs(face_plane.z_dir.dot(direction)) < TOLERANCE:
         return []
-    loops = []
-    for wire in [face.outer_wire(), *face.inner_wires()]:
-        curves = [
-            found
-            for curve in _sheets.curves_of(wire.wrapped)
-            if (
-                found := _sheets.projected_curve(
-                    curve, tuple(plane.origin), tuple(plane.z_dir), tuple(direction)
-                )
+    return _outlined_shadow(face, plane, direction)
+
+
+def _outlined_shadow(face: Face, plane: Plane, direction: Vector) -> list[Face]:
+    """The shadow of a face that does not fold back on itself along the
+    direction: the region its boundary, projected exactly onto the plane,
+    encloses. A seam, which the face meets on both sides, and an edge seen
+    end on cast no outline."""
+    view = kernel.face_view(face.wrapped)
+    outline: list[Edge] = []
+    for loop in view.loops():
+        uses = [edge.index for edge in loop]
+        for edge in loop:
+            if uses.count(edge.index) == 1:
+                outline.extend(_curve_shadow(Edge(edge), plane, direction))
+    if not outline:
+        return []
+    wires = Wire.combine(outline)
+
+    def extent(wire: Wire) -> float:
+        size = plane.to_local_coords(wire).bounding_box().size
+        return size.X * size.Y
+
+    wires = sorted(wires, key=extent, reverse=True)
+    try:
+        shadow = Face(
+            _sheets.planar_face(
+                wires[0].wrapped,
+                [w.wrapped for w in wires[1:]],
+                frame=_sheets.plane_frame(plane),
             )
-            is not None
-        ]
-        loops.append(_sheets.binding_wire(curves))
-    shadow = Face(
-        _sheets.planar_face(loops[0], loops[1:], frame=_sheets.plane_frame(plane))
-    )
+        )
+    except ValueError as error:
+        raise RuntimeError(f"Unable to cast the shadow of a face: {error}") from error
     if shadow.normal_at().dot(plane.z_dir) < 0:
         shadow = -shadow
     return [shadow]

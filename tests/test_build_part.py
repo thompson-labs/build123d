@@ -1077,7 +1077,6 @@ class TestLoft(unittest.TestCase):
 
 
 class TestProjectToShape(unittest.TestCase):
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_pending_faces_onto_the_part(self):
         with BuildPart() as part:
             Box(20, 20, 5)
@@ -1092,7 +1091,6 @@ class TestProjectToShape(unittest.TestCase):
         )
         self.assertAlmostEqual(part.part.volume, 20 * 20 * 5 + 2 * pi * 9 * 1, 3)
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_a_sketch_projects_along_its_plane_normal(self):
         """The default direction is the sketch plane's normal as drawn, never
         turned toward the part: a sketch below the part on Plane.XY faces it,
@@ -1127,7 +1125,6 @@ class TestProjectToShape(unittest.TestCase):
         self.assertEqual(len(projection.edges()), 2)
         self.assertTrue(all(e.geom_type != GeomType.LINE for e in projection.edges()))
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_explicit_objects_target_and_direction(self):
         plate = Box(10, 10, 2)
         label = Face.make_rect(2, 2, Plane.XY.offset(5))
@@ -1164,7 +1161,6 @@ class TestProjectToShape(unittest.TestCase):
             self.assertGreater(face.area, flat_area)
             self.assertEqual(face.geom_type, GeomType.CYLINDER)
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_hit_modes_on_a_stepped_target(self):
         """A plate with a block on it: the label lands on the block top, the
         plate beside it and the plate's bottom, never on the block's sides,
@@ -1185,7 +1181,6 @@ class TestProjectToShape(unittest.TestCase):
         self.assertEqual(areas[Hit.FARTHEST], [100])
         self.assertEqual(areas[Hit.VISIBLE], [30, 30, 40])
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_hit_selector(self):
         """A cone sunk into a block, seen from below: the nearest region joins
         the cone base to the cone side, so the faces looking back along the
@@ -1233,7 +1228,6 @@ class TestProjectToShape(unittest.TestCase):
         self.assertEqual(len(projection.edges()), 1)
         self.assertAlmostEqual(projection.edges()[0].center().Y, -5, 3)  # the far side
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_visible_hides_what_an_overhang_covers(self):
         shelved = Box(20, 20, 2) + Pos(0, 0, 8) * Box(20, 6, 2)
         label = Face.make_rect(10, 10, Plane.XY.offset(20))
@@ -1244,7 +1238,6 @@ class TestProjectToShape(unittest.TestCase):
             sorted(round(f.area, 6) for f in visible.faces()), [20, 20, 60]
         )
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_visible_regions_may_be_disconnected(self):
         pillars = Compound([Pos(x, 0, 0) * Box(4, 4, 10) for x in (-7, 0, 7)])
         label = Face.make_rect(20, 6, Plane.XY.offset(20))
@@ -1253,7 +1246,6 @@ class TestProjectToShape(unittest.TestCase):
         )
         self.assertEqual([round(f.area, 6) for f in visible.faces()], [16, 16, 16])
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_visible_onto_a_sphere_is_the_front_only(self):
         label = Face.make_rect(6, 6, Plane.XY.offset(20))
         visible = project_to_shape(
@@ -1262,10 +1254,6 @@ class TestProjectToShape(unittest.TestCase):
         self.assertEqual(len(visible.faces()), 1)
         self.assertGreater(visible.faces()[0].center().Z, 0)
 
-    @pytest.mark.kernel_gap(
-        "projection",
-        reason="the kernel's projection of an edge onto these faces is empty",
-    )
     def test_hit_modes_for_an_edge(self):
         stepped = Box(20, 20, 2) + Pos(0, 0, 4) * Box(4, 20, 6)
         line = Edge.make_line((-5, 0, 20), (5, 0, 20))
@@ -1285,7 +1273,6 @@ class TestProjectToShape(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "needs a direction"):
             Wire([line]).project_to_shape(stepped, center=(0, 0, 30), hit=Hit.VISIBLE)
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_visible_pending_faces_in_build_part(self):
         with BuildPart() as part:
             Box(20, 20, 2)
@@ -1299,7 +1286,6 @@ class TestProjectToShape(unittest.TestCase):
             sorted(round(f.area, 6) for f in projection.faces()), [30, 30, 40]
         )
 
-    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_sketch_and_curve_objects(self):
         plate = Box(10, 10, 2)
         # a Sketch stands for its faces, each projecting along its own normal

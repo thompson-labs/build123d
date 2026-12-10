@@ -43,10 +43,15 @@ fn face_silhouette_curves(
         let b = body.get();
         let topo = b.topo()?;
         let f = topo.record.faces.get(face).ok_or_else(|| argument(OP))?;
-        let label = solidcore_convert::surface(&f.surface).map_err(|_| argument(OP))?;
         let nurbs = match &f.nurbs {
             Some(n) => Some(solidcore_convert::surface(n).map_err(|_| argument(OP))?),
             None => None,
+        };
+        // A surface the record labels by how it was made (a sweep, say) is traced on the
+        // exact B-spline form the record keeps for it
+        let (label, nurbs) = match solidcore_convert::surface(&f.surface) {
+            Ok(label) => (label, nurbs),
+            Err(_) => (nurbs.ok_or_else(|| argument(OP))?, None),
         };
         let domain = f.domain;
         let found = run(OP, |k| {

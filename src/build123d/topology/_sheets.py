@@ -167,7 +167,7 @@ def _bounds_in(view: sc.Face, frame: Frame) -> tuple[list[float], list[float]]:
     low = np.full(3, np.inf)
     high = np.full(3, -np.inf)
     for edge in view.edges():
-        lo, hi = edge.to_curve().moved(to_local).bounding_box()
+        lo, hi = kernel.moved(edge.to_curve(), to_local).bounding_box()
         low = np.minimum(low, lo)
         high = np.maximum(high, hi)
     return [float(low[0]), float(high[0])], [float(low[1]), float(high[1])]
@@ -512,7 +512,7 @@ def extruded(value: Any, direction: Any) -> Body:
         [0.0, 0.0, 1.0, float(vector[2])],
         [0.0, 0.0, 0.0, 1.0],
     ]
-    far = [curve.moved(shift) for curve in curves_of(value)]
+    far = [kernel.moved(curve, shift) for curve in curves_of(value)]
     try:
         return sc.extrude(far, tuple(-vector / distance), distance, cap=False)
     except KernelGapError:
@@ -1218,7 +1218,12 @@ def tidied_sheet(sheet: Body) -> Body:
     view = sheet.faces()[0]
     if face_frame(view) is None:
         return sheet
-    loops = [loop_wire(loop) for loop in view.loops()]
+    try:
+        loops = [loop_wire(loop) for loop in view.loops()]
+    except ValueError:
+        # a loop whose edges meet only within the body's own tolerance, as
+        # where a boolean joined fitted curves, is left as it is
+        return sheet
     tidied = [tidied_loop(wire) for wire in loops]
     if all(a is b for a, b in zip(tidied, loops)):
         return sheet
