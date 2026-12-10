@@ -4808,6 +4808,14 @@ def _kernel_boolean(
         found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
     else:
         found, history = recorded_boolean(arg_bodies, tool_bodies, operation)
+        if not found and operation == "intersect" and _solid_and_sheet(
+            arg_bodies, tool_bodies
+        ):
+            # the kernel finds the common part of a solid and a sheet only
+            # with the sheet first
+            found, history = recorded_boolean(tool_bodies, arg_bodies, operation)
+            if not found:
+                found = _kernel_boolean_of(arg_bodies, tool_bodies, operation)
         records.append(history)
     # planar faces keep the parameterisation of the face they came from
     placed = _sheets.like_first(found, arg_bodies + tool_bodies)
@@ -4815,6 +4823,12 @@ def _kernel_boolean(
         for was, now in zip(found, placed):
             history.add_same(was, now)
     return placed
+
+
+def _solid_and_sheet(arg_bodies: list[Any], tool_bodies: list[Any]) -> bool:
+    """Is one side of a boolean solids and the other sheets"""
+    kinds = [{b.kind for b in bodies} for bodies in (arg_bodies, tool_bodies)]
+    return {frozenset(k) for k in kinds} == {frozenset({"solid"}), frozenset({"sheet"})}
 
 
 def _kernel_boolean_of(
@@ -4836,6 +4850,9 @@ def _kernel_boolean_of(
         first = arg_bodies[0] if len(arg_bodies) == 1 else sc.fuse(*arg_bodies)
         second = tool_bodies[0] if len(tool_bodies) == 1 else sc.fuse(*tool_bodies)
         found = kernel.result_values(sc.intersect(first, second))
+        if not found and first.kind == "solid" and second.kind == "sheet":
+            # the kernel finds the common part only with the sheet first
+            found = kernel.result_values(sc.intersect(second, first))
         if not found:
             # a sheet on a solid's face in its plane
             found = _sheets.common_on_boundary(first, second)
