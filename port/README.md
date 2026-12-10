@@ -80,7 +80,9 @@ Each script runs in its own subprocess, with `__name__ == "__main__"`, in a
 fresh copy of the tree it comes from (`examples/` or `docs/`), so its own
 files are where it expects them and nothing it writes reaches the checkout.
 `ocp_vscode`, `ocp_viewer` and `tcv_screenshots` are replaced by stand-ins, so
-no viewer is needed.
+no viewer is needed. `datetime.date.today()` gives the same day (2026-01-01) on every run, so
+what a script makes from the date (a `TechnicalDrawing`'s title block) is the
+same in an answer key made on another day.
 
 ### What is measured
 
