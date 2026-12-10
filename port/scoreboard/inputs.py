@@ -58,6 +58,11 @@ SKIP: dict[str, str] = {
     "docs/explanation/constraints_checks.py": _OCCT_ONLY.format(
         "reads the degree of a blend curve with OCP's BRep_Tool"
     ),
+    "docs/explanation/geometry_and_topology.py": _OCCT_ONLY.format(
+        "counts a face's edge uses and degenerate edges with OCP's "
+        "TopExp_Explorer and BRep_Tool on .wrapped, and checks the angular "
+        "(u, v) parameters of OpenCASCADE's cylinder"
+    ),
     "docs/explanation/key_concepts.py": _OCCT_ONLY.format(
         "tests TopoDS_Shape.IsPartner on .wrapped"
     ),

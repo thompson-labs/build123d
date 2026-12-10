@@ -66,8 +66,8 @@ PORT_TRIAGE = {
     "explanation/constraints_checks": pytest.mark.occt_only(
         reason="reads a curve's degree with OCP's BRep_Tool"
     ),
-    "explanation/geometry_and_topology": pytest.mark.kernel_gap(
-        "uv-face", reason="the parameter range of a cylinder's face as a uv face"
+    "explanation/geometry_and_topology": pytest.mark.occt_only(
+        reason="counts a face's edge uses with OCP's TopExp_Explorer on .wrapped"
     ),
     "explanation/key_concepts": pytest.mark.occt_only(
         reason="tests TopoDS_Shape.IsPartner on .wrapped"
