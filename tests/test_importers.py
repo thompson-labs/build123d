@@ -596,12 +596,11 @@ class ImportSVGValidation(unittest.TestCase):
         """The SVG document only ever yields wires and faces; the guard is a
         defensive check on that contract."""
 
-        from OCP.TopoDS import TopoDS_Edge
         class _FakeDocument:
             viewbox = SimpleNamespace(x=0, y=0, width=10, height=10)
 
             def __iter__(self):
-                yield (TopoDS_Edge(), MagicMock())
+                yield (object(), MagicMock())
 
         with patch(
             "build123d.importers.import_svg_document", return_value=_FakeDocument()

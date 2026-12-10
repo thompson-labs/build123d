@@ -1061,8 +1061,6 @@ class TestShapeCast(unittest.TestCase):
                 self.assertIsInstance(caller.cast(solid), Solid)
 
     def test_unregistered_type_is_reported(self):
-        from OCP.TopoDS import TopoDS_Shape
-
         registered = dict(Shape.shape_constructors)
         try:
             Shape.shape_constructors.clear()
