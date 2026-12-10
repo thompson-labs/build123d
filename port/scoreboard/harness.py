@@ -42,6 +42,9 @@ from unittest import mock
 MAX_SHAPES = 400
 #: How much of a script's own output is kept.
 OUTPUT_TAIL = 2000
+#: The day ``date.today()`` gives a script, so that what it makes from the
+#: date (the title block of a ``TechnicalDrawing``) is the same on every run.
+FIXED_DATE = (2026, 1, 1)
 
 _VIEWER_NAMES = [
     "show",
@@ -292,9 +295,26 @@ def _kernel_modules() -> list[str]:
     )
 
 
+def _freeze_today() -> None:
+    """Make ``datetime.date.today()`` return :data:`FIXED_DATE`, for build123d
+    and the script alike: ``date`` becomes a subclass whose ``today`` is
+    fixed, before anything imports it."""
+    import datetime
+
+    class _Date(datetime.date):
+        @classmethod
+        def today(cls):
+            return cls(*FIXED_DATE)
+
+    _Date.__name__ = _Date.__qualname__ = "date"
+    _Date.__module__ = "datetime"
+    datetime.date = _Date
+
+
 def main(argv: list[str]) -> int:
     script, out_path = os.path.abspath(argv[1]), argv[2]
     record: dict = {"script": script}
+    _freeze_today()
 
     viewer = _Viewer()
     for name in ("ocp_vscode", "ocp_viewer", "tcv_screenshots"):
