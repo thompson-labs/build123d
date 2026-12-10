@@ -1190,7 +1190,10 @@ def _fitted_ellipse(value: Any) -> FittedCurveType | None:
     values, vectors = np.linalg.eigh(np.array([[a, b / 2], [b / 2, c]]))
     if constant == 0 or np.any(-constant / values <= 0):
         return None
-    radii = np.sqrt(-constant / values) * scale  # eigh sorts: major radius first
+    radii = np.sqrt(-constant / values) * scale
+    # the major radius first, whichever sign the fitted conic came out with
+    order = np.argsort(radii)[::-1]
+    radii, vectors = radii[order], vectors[:, order]
     major, minor = float(radii[0]), float(radii[1])
     if major > 1e6 or abs(major - minor) <= GEOM_TYPE_TOLERANCE:
         return None  # a line or a circle, read as such elsewhere
