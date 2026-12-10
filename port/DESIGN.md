@@ -256,9 +256,10 @@ Add new ids freely; keep them short and lower-case with hyphens.
 
 ### Kernel failures in boolean messages
 
-A boolean (or a split) the kernel refuses raises `ValueError` whose message
-ends with the kernel's own account of it, from the attributes of the
-`KernelError` (`shape_core._kernel_failure`): the failure kind, the kernel
+A boolean the kernel refuses raises `ValueError` (a split, the kernel's
+error itself) whose message ends with the kernel's own account of it, from
+the attributes of the `KernelError` (`shape_core._kernel_failure`): the
+failure kind, the kernel
 routine and its code, and the remedy, e.g. `[failure NotOneFoot; in
 intersect::point_class::...::compute_point_parameters (code 6); no remedy
 named]`. The kernel error stays the `__cause__`. Gap ids used by tests of
