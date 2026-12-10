@@ -222,6 +222,11 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
             ):
                 merged[-1] = joined
                 continue
+        if merged:
+            concatenated = _concatenated_splines(merged[-1], edge)
+            if concatenated is not None:
+                merged[-1] = concatenated
+                continue
         merged.append(edge)
     if len(merged) > 1 and _same_domain(merged[-1], merged[0]):
         # the last run closes up onto the first, as a whole circle does
@@ -233,6 +238,25 @@ def _merged_neighbours(edges: Sequence[Edge]) -> list[Edge]:
         ):
             merged = [joined] + merged[1:-1]
     return merged
+
+
+def _concatenated_splines(first: Edge, second: Edge) -> Edge | None:
+    """Two spline edges that run on one into the other without a turn as one
+    spline edge, as OCCT's UnifySameDomain concatenates them; None for any
+    other pair"""
+    splines = (GeomType.BSPLINE, GeomType.BEZIER)
+    if first.geom_type not in splines or second.geom_type not in splines:
+        return None
+    end, start = first @ 1, second @ 0
+    if (end - start).length > TOLERANCE:
+        return None
+    if (first % 1).get_angle(second % 0) > 1e-9 * 180 / np.pi:
+        return None
+    try:
+        joined = _curve_of(first.wrapped).joined(_curve_of(second.wrapped), TOLERANCE)
+    except kernel.KernelError:
+        return None
+    return Edge(joined)
 
 
 def _same_domain(first: Edge, second: Edge) -> bool:
