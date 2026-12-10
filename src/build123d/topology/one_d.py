@@ -281,11 +281,19 @@ def _closed_loops(chain, tolerance: float) -> list:
     return [kernel.sc.Wire(loop, tolerance) for loop in loops]
 
 
-def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
+#: OCCT's Precision::Angular, the angle within which its clean takes two
+#: splines to run on smoothly
+ANGULAR_PRECISION = 1e-12
+
+
+def _smooth_join(
+    first: Any, second: Any, tolerance: float = TOLERANCE, angle: float = ANGULAR_PRECISION
+) -> Any:
     """The curve ``first`` and then ``second`` make, where the end of one is
     the start of the other: collinear lines as one line, and splines that
-    carry on smoothly as one spline, as OpenCASCADE's clean concatenates
-    them; None for any other pair"""
+    carry on smoothly (their tangents within ``angle`` radians where they
+    meet) as one spline, as OpenCASCADE's clean concatenates them; None for
+    any other pair"""
     kinds = [kernel.curve_type(c).kind for c in (first, second)]
     end = np.asarray(first.end_point, dtype=float)
     if float(np.linalg.norm(end - np.asarray(second.start_point, dtype=float))) > tolerance:
@@ -299,7 +307,10 @@ def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
     out = np.asarray(first.derivative_at(first.interval[1]), dtype=float)
     into = np.asarray(second.derivative_at(second.interval[0]), dtype=float)
     sizes = float(np.linalg.norm(out)) * float(np.linalg.norm(into))
-    if sizes == 0 or float(out @ into) / sizes < 1 - 1e-9:
+    if sizes == 0:
+        return None
+    turn = np.arctan2(float(np.linalg.norm(np.cross(out, into))), float(out @ into))
+    if turn > angle:
         return None
     try:
         return first.joined(second, tolerance)

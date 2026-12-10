@@ -1268,8 +1268,9 @@ def straight_chamfer(
 
 
 def _smooth_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
-    """Two splines that meet end to start and run on smoothly, as one spline
-    (OpenCASCADE's clean of a face joins them); None otherwise"""
+    """Two splines that meet end to start and run on smoothly, their tangents
+    within OCCT's angular precision, as one spline (OpenCASCADE's clean of a
+    face joins them); None otherwise"""
     # pylint: disable-next=import-outside-toplevel
     from .one_d import _smooth_join
 

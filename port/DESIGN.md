@@ -408,7 +408,7 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   network; edges that do not reach the branch are fused as separate edges
   (`one_d._branches`).
 - `clean()` joins neighbouring spline edges that run on without a turn
-  (tangents within 1e-9 rad) into one spline (`one_d._concatenated_splines`).
+  (tangents within 1e-12 rad, OCCT's angular precision) into one spline (`one_d._concatenated_splines`).
 - A position or tangent asked beyond the ends of a single circular edge
   carries on round its circle (`_evaluate._round_circle`): text laid on an
   arc that is shorter than the text runs past the arc's ends on the circle,
