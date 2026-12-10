@@ -86,7 +86,6 @@ class DirectApiTestCase(unittest.TestCase):
 
 
 class TestRigidJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_rigid_joint(self):
         base = Solid.make_box(1, 1, 1)
         j1 = RigidJoint("top", base, Location(Vector(0.5, 0.5, 1)))
@@ -132,7 +131,6 @@ class TestRigidJoint(DirectApiTestCase):
 
 
 class TestRevoluteJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_revolute_joint_with_angle_reference(self):
         revolute_base = Solid.make_cylinder(1, 1)
         j1 = RevoluteJoint(
@@ -275,7 +273,6 @@ class TestRevoluteJoint(DirectApiTestCase):
 
 
 class TestLinearJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_linear_rigid_joint(self):
         base = Solid.make_box(1, 1, 1)
         j1 = LinearJoint(
@@ -441,7 +438,6 @@ class TestCylindricalJoint(DirectApiTestCase):
 
 
 class TestBallJoint(DirectApiTestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_ball_joint(self):
         socket_base = Solid.make_box(1, 1, 1).cut(
             Solid.make_sphere(0.3, Plane((0.5, 0.5, 1)))
@@ -767,7 +763,6 @@ class TestJointPlacement(DirectApiTestCase):
 class TestFreeJoints(DirectApiTestCase):
     """Joints made without a part, placed with * and bound by assignment or +."""
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_free_joint_has_its_own_location(self):
         free = RigidJoint(joint_location=Location((5, 0, 1)))
         self.assertIsNone(free.parent)

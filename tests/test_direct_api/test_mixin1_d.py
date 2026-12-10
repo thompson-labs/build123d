@@ -488,7 +488,10 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.is_forward
 
-    @pytest.mark.kernel_gap("text", reason="offsets the outline of text")
+    @pytest.mark.differs_valid(
+        reason="shrinking an 'h' by more than half its stroke leaves nothing: "
+        "ValueError, where OCCT's offset fails with RuntimeError"
+    )
     def test_offset_2d(self):
         base_wire = Wire.make_polygon([(0, 0), (1, 0), (1, 1)], close=False)
         corner = base_wire.vertices().group_by(Axis.Y)[0].sort_by(Axis.X)[-1]
@@ -507,7 +510,7 @@ class TestMixin1D(unittest.TestCase):
             4,
         )
         h_perimeter = Compound.make_text("h", font_size=10).wire()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises((RuntimeError, ValueError)):
             h_perimeter.offset_2d(-1)
 
         # Test for returned Edge - can't find a way to do this

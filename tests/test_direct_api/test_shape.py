@@ -680,7 +680,6 @@ class TestShape(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected exactly one wire"):
             Solid.make_box(1, 1, 1).wire()
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_compound(self):
         c = Compound.make_text("hello", 10)
         self.assertTrue(isinstance(c, Compound))
@@ -694,7 +693,6 @@ class TestShape(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected exactly one face"):
             Solid.make_box(1, 1, 1).face()
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_shell(self):
         s = Solid.make_sphere(1).shell()
         self.assertTrue(isinstance(s, Shell))

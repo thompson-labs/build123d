@@ -1024,7 +1024,6 @@ class TestLoft(unittest.TestCase):
         loft_with_hole = loft([lower_section, upper_section])
         self.assertAlmostEqual(loft_with_hole.volume, 10 * 10 * 5 - 8 * 8 * 5, 5)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_loft_with_two_holes(self):
         lower_section = Text("B", font_size=10)
         upper_section = Pos(Z=5) * lower_section
@@ -1032,7 +1031,6 @@ class TestLoft(unittest.TestCase):
         self.assertTrue(loft_with_holes.is_valid)
         self.assertGreater(loft_with_holes.volume, 0)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_loft_with_inconsistent_holes(self):
         lower_section = Text("B", font_size=10)
         upper_section = Pos(Z=5) * Face.make_rect(10, 10)
@@ -1150,7 +1148,7 @@ class TestProjectToShape(unittest.TestCase):
                 Cylinder(1, 1).faces().filter_by(GeomType.CYLINDER), target=plate
             )
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
+    @pytest.mark.kernel_gap("project", reason="needs a face projected onto a shape")
     def test_text_onto_a_cylinder(self):
         """#951: a label cast onto a curved surface"""
         with BuildPart() as part:

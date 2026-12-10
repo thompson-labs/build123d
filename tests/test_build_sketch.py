@@ -32,10 +32,23 @@ import unittest
 from math import atan2, degrees, gamma, pi, sqrt
 
 import pytest
-from OCP.Message import Message, Message_Gravity
-
 from build123d import *
 from build123d.text import FONT_ASPECT, FontManager
+
+FONT_RECORD = (
+    "on OpenCASCADE a font is an OCP Font_SystemFont; elsewhere a Python "
+    "record: its name and path are read through a helper that takes either"
+)
+
+
+def _font_name_and_path(font, style: FontStyle) -> tuple[str, str]:
+    """The name of a font the FontManager returns, and the file of a style"""
+    if hasattr(font, "FontName"):
+        return (
+            font.FontName().ToCString(),
+            font.FontPath(FONT_ASPECT[style]).ToCString(),
+        )
+    return font.name, font.path(style)
 
 
 def _assertTupleAlmostEquals(self, expected, actual, places, msg=None):
@@ -533,17 +546,16 @@ class TestBuildSketchObjects(unittest.TestCase):
         with self.assertRaises(ValueError):
             Superellipse(20, 10, order=0)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_text(self):
         with BuildSketch() as test:
             t = Text("test", 2)
         self.assertEqual(t.txt, "test")
         self.assertEqual(t.font_size, 2)
         resolved_font = FontManager().find_font("Arial", FontStyle.REGULAR)
-        self.assertEqual(t.font, resolved_font.FontName().ToCString())
         self.assertEqual(
-            t.font_path,
-            resolved_font.FontPath(FONT_ASPECT[FontStyle.REGULAR]).ToCString(),
+            (t.font, t.font_path),
+            _font_name_and_path(resolved_font, FontStyle.REGULAR),
         )
         self.assertEqual(t.font_style, FontStyle.REGULAR)
         self.assertEqual(t.text_align, (TextAlign.CENTER, TextAlign.CENTER))
@@ -555,13 +567,21 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertEqual(len(test.sketch.faces()), 4)
         self.assertEqual(t.faces()[0].normal_at(), Vector(0, 0, 1))
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_text_resolved_font_attributes(self):
         requested_font = "__missing_build123d_font__"
 
         # The missing font is the point of this test; keep OCCT from writing
         # its "unable to find font" warning to the console for each lookup
-        printers = list(Message.DefaultMessenger_s().Printers())
+        try:
+            from OCP.Message import (  # pylint: disable=import-outside-toplevel
+                Message,
+                Message_Gravity,
+            )
+
+            printers = list(Message.DefaultMessenger_s().Printers())
+        except ImportError:
+            printers = []
         saved_levels = [printer.GetTraceLevel() for printer in printers]
         for printer in printers:
             printer.SetTraceLevel(Message_Gravity.Message_Fail)
@@ -573,15 +593,13 @@ class TestBuildSketchObjects(unittest.TestCase):
             for printer, level in zip(printers, saved_levels):
                 printer.SetTraceLevel(level)
 
-        self.assertEqual(text.font, resolved_font.FontName().ToCString())
         self.assertEqual(
-            text.font_path,
-            resolved_font.FontPath(FONT_ASPECT[FontStyle.REGULAR]).ToCString(),
+            (text.font, text.font_path),
+            _font_name_and_path(resolved_font, FontStyle.REGULAR),
         )
         self.assertFalse(hasattr(compound, "font"))
         self.assertFalse(hasattr(compound, "font_path"))
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_singleline(self):
         font_size = 10
         singleline = Text("test", font_size, "singleline")
@@ -603,14 +621,13 @@ class TestBuildSketchObjects(unittest.TestCase):
         with self.assertRaises(ValueError):
             Text("test", font_size, "singleline", single_line_width=0)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
+    @pytest.mark.kernel_gap("offset-2d", reason="the offset of a curve tighter than the stroke width comes back in pieces")
     def test_text_singleline_wide(self):
         # Strokes wide enough to run into each other fuse into one outline
         wide = Text("the quick brown fox", 10, "singleline", single_line_width=6)
         self.assertEqual(len(wide.faces()), 1)
         self.assertTrue(wide.is_valid)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_text_exceptions(self):
         with self.assertRaises(ValueError):
             Text("test", 2, text_align=(TextAlign.BOTTOM, TextAlign.BOTTOM))
