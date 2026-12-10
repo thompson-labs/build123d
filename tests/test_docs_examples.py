@@ -63,12 +63,12 @@ PORT_TRIAGE = {
         "boolean",
         reason="the kernel can't fuse a sheet that shares an edge with another shell",
     ),
-    "explanation/center": pytest.mark.kernel_gap("text", reason="text"),
     "explanation/constraints_checks": pytest.mark.occt_only(
         reason="reads a curve's degree with OCP's BRep_Tool"
     ),
-    "explanation/geometry_and_topology": pytest.mark.kernel_gap("text", reason="text"),
-    "explanation/location_arithmetic": pytest.mark.kernel_gap("text", reason="text"),
+    "explanation/geometry_and_topology": pytest.mark.kernel_gap(
+        "uv-face", reason="the parameter range of a cylinder's face as a uv face"
+    ),
     "explanation/key_concepts": pytest.mark.occt_only(
         reason="tests TopoDS_Shape.IsPartner on .wrapped"
     ),
@@ -78,25 +78,17 @@ PORT_TRIAGE = {
     "how_to/assemblies": pytest.mark.occt_only(
         reason="tests TopoDS_Shape.IsPartner on .wrapped"
     ),
-    "how_to/build_sketch": pytest.mark.kernel_gap("text", reason="text"),
     "how_to/import_export": pytest.mark.kernel_gap(
         "step-units", reason="a STEP file in inches"
     ),
-    "how_to/line_types": pytest.mark.kernel_gap("text", reason="text"),
-    "how_to/moving_objects": pytest.mark.kernel_gap("text", reason="text"),
     "how_to/offsetting_faces": pytest.mark.kernel_gap(
         "uv-write", reason="writes shapes into a face's parameter space"
     ),
-    "how_to/placing_sketches": pytest.mark.kernel_gap("text", reason="text"),
     "how_to/projection/projection_examples": pytest.mark.kernel_gap(
         "projection", reason="the shadow of a curved face"
     ),
-    "how_to/sheet_metal/sheet_surfaces": pytest.mark.kernel_gap("text", reason="text"),
     "how_to/slide_latch": pytest.mark.kernel_gap(
         "history", reason="what an operation did to a vertex"
-    ),
-    "how_to/topology_selection/filter_axisplane": pytest.mark.kernel_gap(
-        "text", reason="text"
     ),
     "how_to/topology_selection/filter_nested": pytest.mark.kernel_gap(
         "blend-corner",
@@ -105,13 +97,12 @@ PORT_TRIAGE = {
     "how_to/topology_selection/selectors_operators": pytest.mark.kernel_gap(
         "history", reason="what an operation did to a vertex"
     ),
-    "reference/holes": pytest.mark.kernel_gap("text", reason="text"),
-    "reference/objects/text": pytest.mark.kernel_gap("text", reason="text"),
-    "reference/objects_1d": pytest.mark.kernel_gap("text", reason="text"),
+    "reference/objects/text": pytest.mark.kernel_gap(
+        "stroke-fuse", reason="the stroke outlines of a single line 'w' meet at a round end"
+    ),
     "reference/objects_1d_airfoil": pytest.mark.kernel_gap(
         "spline-interpolation", reason="a periodic interpolated spline"
     ),
-    "reference/objects_2d": pytest.mark.kernel_gap("text", reason="text"),
     "tutorials/beyond_extrude": pytest.mark.kernel_gap(
         "occt-adaptor",
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
@@ -119,14 +110,10 @@ PORT_TRIAGE = {
     "tutorials/bicycle_tire": pytest.mark.kernel_gap(
         "uv-write", reason="writes the tread into a face's parameter space"
     ),
-    "tutorials/bracket_drawing": pytest.mark.kernel_gap("text", reason="text"),
     "tutorials/combining_solids": pytest.mark.kernel_gap(
         "occt-adaptor",
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
     ),
-    "tutorials/constraint_examples": pytest.mark.kernel_gap("text", reason="text"),
-    "tutorials/dimensioned_drawing": pytest.mark.kernel_gap("text", reason="text"),
-    "tutorials/drawing_outlines": pytest.mark.kernel_gap("text", reason="text"),
     "tutorials/projection_chalice": pytest.mark.kernel_gap(
         "spline-interpolation", reason="a spline through points with sized tangents"
     ),
