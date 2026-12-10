@@ -36,6 +36,7 @@ license:
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -1323,6 +1324,15 @@ def tidied_loop(
     (tangents within 1e-12 rad), as OCCT's UnifySameDomain concatenates
     B-splines"""
     curves = [c for c in wire.curves if c.length() > tolerance]
+    if (
+        splines
+        and wire.is_closed
+        and len(curves) > 1
+        and _joined_pair(curves[-1], curves[0], splines) is not None
+    ):
+        # where the loop may be joined all round into one closed curve, OCCT
+        # keeps the vertex between its first two curves: start there
+        curves = curves[1:] + curves[:1]
     merged: list[sc.Curve] = []
     for curve in curves:
         both = _joined_pair(merged[-1], curve, splines) if merged else None

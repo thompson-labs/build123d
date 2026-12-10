@@ -493,6 +493,51 @@ def drawing_view(
     visible = one_d._merge_edges(
         one_d._drop_subset_edges(visible, None, tolerance), tolerance
     )
-    hidden = one_d._drop_subset_edges(hidden, visible, tolerance)
-    hidden = one_d._merge_edges(hidden, tolerance)
+    kept = one_d._drop_subset_edges(hidden, visible, tolerance)
+    covered = [e for e in hidden if not any(e is k for k in kept)]
+    hidden = _rejoined(one_d._merge_edges(kept, tolerance), covered, tolerance)
     return one_d.DrawingViewOutput(ShapeList(visible), ShapeList(hidden))
+
+
+def _rejoined(lines: list, covered: list, tolerance: float) -> list:
+    """``lines`` with each piece of ``covered`` that continues one of them
+    joined back on.
+
+    A hidden line comes in more pieces than OpenCASCADE draws it in (split
+    where the kernel's edge is, as at a seam), and the pieces that lie under
+    a visible line are dropped. Where such a piece continues a hidden line
+    that is kept, it is part of that line: upstream draws a line hidden along
+    part of a visible one whole, so the piece is joined back on.
+    """
+    lines, covered = list(lines), list(covered)
+    boxes = [line.bounding_box(optimal=False) for line in lines]
+    grown = True
+    while grown and covered:
+        grown = False
+        for piece in list(covered):
+            box = piece.bounding_box(optimal=False)
+            for i, line in enumerate(lines):
+                if not boxes[i].intersects(box, tolerance):
+                    continue
+                both = line.merge(piece, tolerance)
+                if both is None:
+                    continue
+                lines[i], boxes[i] = both, both.bounding_box(optimal=False)
+                covered.remove(piece)
+                grown = True
+                # The longer line may now reach another kept line
+                j = 0
+                while j < len(lines):
+                    if j != i and boxes[i].intersects(boxes[j], tolerance):
+                        joined = lines[i].merge(lines[j], tolerance)
+                        if joined is not None:
+                            lines[i] = joined
+                            boxes[i] = joined.bounding_box(optimal=False)
+                            del lines[j], boxes[j]
+                            if j < i:
+                                i -= 1
+                            j = 0
+                            continue
+                    j += 1
+                break
+    return lines

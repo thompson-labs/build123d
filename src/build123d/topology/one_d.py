@@ -520,13 +520,16 @@ def _cut_points(
 
 
 def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[Any]:
-    """The boolean of edges and wires, as edge values: fused edges are split
-    where they meet and overlaps kept once, cut edges lose the stretches lying
-    on the tools, and intersected edges keep only those stretches
+    """The boolean of edges and wires, as edge values (and a fused wire as a
+    wire of its pieces): fused edges are split where they meet and overlaps
+    kept once, cut edges lose the stretches lying on the tools, and
+    intersected edges keep only those stretches
 
     Raises:
         KernelGapError: a value that is not an edge or a wire
     """
+    wires: list[list[kernel.Curve]] = []  # the curves of each wire, in order
+
     def curves_of(values: list[Any]) -> list[kernel.Curve]:
         found = []
         for value in values:
@@ -537,7 +540,10 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
                         f"the {operation} of an edge or wire with a "
                         f"{kernel.kind_of(item).lower()}",
                     )
-                found.extend(_curve_of(e) for e in kernel.entities(item, "Edge"))
+                curves = [_curve_of(e) for e in kernel.entities(item, "Edge")]
+                if isinstance(item, kernel.WIRES):
+                    wires.append(curves)
+                found.extend(curves)
         return found
 
     tolerance = TOLERANCE
@@ -545,6 +551,8 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
     if operation == "fuse":
         everything = arg_curves + tool_curves
         kept: list[kernel.Curve] = []
+        # the pieces each curve is split into, to keep a wire's pieces a wire
+        split: dict[int, list[kernel.Curve]] = {}
         for curve in everything:
             pieces = _split_curve(curve, _cut_points(curve, everything, tolerance))
             if (
@@ -562,10 +570,12 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
                     pieces = [pieces[-1].joined(pieces[0])] + pieces[1:-1]
                 except kernel.KernelError:
                     pass
-            kept.extend(p for p in pieces if not _lies_on(p, kept, tolerance))
+            pieces = [p for p in pieces if not _lies_on(p, kept, tolerance)]
+            split[id(curve)] = pieces
+            kept.extend(pieces)
         if SkipClean.clean:
             kept = _unified_curves(kept, tolerance)
-        return kept
+        return _rewired(kept, wires, split)
     pieces = [
         piece
         for curve in arg_curves
@@ -576,6 +586,35 @@ def _curve_boolean(args: list[Any], tools: list[Any], operation: str) -> list[An
     if operation == "intersect":
         return [p for p in pieces if _lies_on(p, tool_curves, tolerance)]
     raise ValueError(f"Unknown boolean operation {operation}")
+
+
+def _rewired(
+    kept: list[Any], wires: list[list[Any]], split: dict[int, list[Any]]
+) -> list[Any]:
+    """The fused curves with the pieces of each fused wire made a wire again,
+    as OCCT's fuse keeps a wire, its edges split where others meet it; a
+    wire a piece of which was dropped (it lay on another curve) or joined to
+    another curve is left as loose curves"""
+    if not wires:
+        return kept
+    held = {id(c): c for c in kept}
+    used: set[int] = set()
+    rewired = []
+    for curves in wires:
+        pieces = [p for c in curves for p in split.get(id(c), [None])]
+        if not pieces or any(p is None or id(p) not in held for p in pieces):
+            continue
+        if any(id(p) in used for p in pieces):
+            continue
+        try:
+            wire = kernel.sc.Wire(pieces, sequence=True)
+        except kernel.KernelError:
+            continue
+        used.update(id(p) for p in pieces)
+        rewired.append(wire)
+    if not rewired:
+        return kept
+    return rewired + [c for c in kept if id(c) not in used]
 
 
 def _curve_solid_boolean(
