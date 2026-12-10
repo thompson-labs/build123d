@@ -70,7 +70,7 @@ PORT_TRIAGE = {
         "draft", reason="the kernel cannot offset a face of the drafted housing"
     ),
     "handle": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
+        "sweep", reason="a sweep through several sections"
     ),
     # the example checks the volume OpenCASCADE gives its offset loft,
     # 1306.34; the exact offset of the loft (1310.18 for OpenCASCADE's, and

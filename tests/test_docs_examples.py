@@ -120,7 +120,7 @@ PORT_TRIAGE = {
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
     ),
     "tutorials/projection_chalice": pytest.mark.kernel_gap(
-        "spline-interpolation", reason="a spline through points with sized tangents"
+        "offset-extension", reason="the scallops' corners grow by carrying arcs on"
     ),
     "tutorials/spiral_ramp": pytest.mark.kernel_gap(
         "projection", reason="the shadow of a curved face"
