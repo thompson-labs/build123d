@@ -171,11 +171,7 @@ def _current_sheet(context: BuildSheet, shapes: list, what: str) -> Shell:
                 for candidate in sheet.vertices()
             )
         else:
-            candidates = sheet.edges() if isinstance(shape, Edge) else sheet.faces()
-            found = (
-                find_same_topods(shape.wrapped, (c.wrapped for c in candidates))
-                is not None
-            )
+            found = _in_sheet(sheet, shape) is not None
         if not found:
             raise ValueError(
                 f"{what} are not part of the current sheet. Every operation "
@@ -183,6 +179,45 @@ def _current_sheet(context: BuildSheet, shapes: list, what: str) -> Shell:
                 "is stale - select again from the sheet as it is now"
             )
     return sheet
+
+
+def _in_sheet(sheet: Shell, shape: Edge | Face) -> Edge | Face | None:
+    """The edge or face of a sheet a selection names, None if it has gone.
+
+    Resewing the sheet makes its faces and edges anew, but one the operation
+    left as it was is still the one selected: lying just where it did, it is
+    found by where it lies. One the operation rebuilt lies elsewhere or is
+    shaped otherwise, and is not found.
+    """
+    candidates = sheet.edges() if isinstance(shape, Edge) else sheet.faces()
+    same = find_same_topods(shape.wrapped, (c.wrapped for c in candidates))
+    if same is not None:
+        return next(c for c in candidates if c.wrapped is same or c.is_same(shape))
+    for candidate in candidates:
+        if _lies_as(candidate, shape):
+            return candidate
+    return None
+
+
+def _lies_as(first: Edge | Face, second: Edge | Face) -> bool:
+    """Do two edges or two faces lie in the same place with the same shape"""
+    if first.geom_type != second.geom_type:
+        return False
+    if (first.center() - second.center()).length > TOLERANCE:
+        return False
+    if isinstance(first, Edge):
+        if abs(first.length - second.length) > TOLERANCE:
+            return False
+        ends = (first @ 0, first @ 1)
+        return all(
+            min((point - end).length for end in ends) <= TOLERANCE
+            for point in (second @ 0, second @ 1)
+        )
+    if abs(first.area - second.area) > TOLERANCE * max(1.0, first.area):
+        return False
+    if len(first.edges()) != len(second.edges()):
+        return False
+    return all(any(_lies_as(a, b) for b in second.edges()) for a in first.edges())
 
 
 def _target_shell(context: BuildSheet | None, edges: list[Edge]) -> Shell:
@@ -865,6 +900,7 @@ def bend(
         context, [_selected_face(bend_line)], "the face bend_line came from"
     )
     face = _fold_face(target, bend_line, "bend_line")
+    bend_line = _edge_of(face, bend_line)
     result = _fold(target, face, bend_line, angle, radius, position, parameters)
     return _publish(context, result)
 
@@ -968,7 +1004,7 @@ def jog(
     if any(gap_pair):
         raise ValueError("gaps apply to a jog off a free edge, not a fold line")
     face = _fold_face(target, edge_list[0], "the fold line")
-    result = _jog_fold(target, face, edge_list[0], profile, setback)
+    result = _jog_fold(target, face, _edge_of(face, edge_list[0]), profile, setback)
     return _publish(context, result)
 
 
@@ -3167,7 +3203,7 @@ def _selected_face(bend_line: Edge) -> Face:
 def _fold_face(target: Shell, line: Edge, what: str) -> Face:
     """The planar face of a sheet that a fold line was selected through."""
     selected = _selected_face(line)
-    face = next((f for f in target.faces() if f.is_same(selected)), None)
+    face = _in_sheet(target, selected)
     if face is None:
         raise ValueError(
             f"the face {what} was selected from is not part of the sheet being folded"
@@ -3175,6 +3211,16 @@ def _fold_face(target: Shell, line: Edge, what: str) -> Face:
     if face.geom_type != GeomType.PLANE:
         raise ValueError(f"{what} must be selected through a planar face")
     return face
+
+
+def _edge_of(face: Face, line: Edge) -> Edge:
+    """The edge of a sheet's face a fold line names, which is the line itself
+    unless the face has been sewn anew since it was selected"""
+    for edge in face.edges():
+        if edge.is_same(line):
+            return line
+    found = next((edge for edge in face.edges() if _lies_as(edge, line)), None)
+    return line if found is None else found
 
 
 def _reachable_faces(shell: Shell, seeds: list, blocked: Face) -> list:
