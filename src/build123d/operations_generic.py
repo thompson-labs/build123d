@@ -33,6 +33,7 @@ from collections.abc import Iterable
 from math import radians, tan
 from typing import Any, TypeAlias, cast
 
+import numpy as np
 from typing_extensions import deprecated
 
 from build123d.build_common import (
@@ -1149,6 +1150,43 @@ def _face_shadow(face: Face, plane: Plane, direction: Vector) -> list[Face]:
     return _outlined_shadow(face, plane, direction)
 
 
+def _whole_circle(wire: Wire) -> Wire:
+    """A loop of shadow edges that are all arcs of one circle as that whole
+    circle; any other loop as it is
+
+    Where a face is split along its silhouette, the silhouette's pieces are
+    found one by one and their radii can differ within the tolerance, which
+    leaves gaps between them and ripples in the circle a fuse of their shadows
+    makes. The whole circle is the one fitted to points along all of them."""
+    circles = [kernel.curve_type(edge.wrapped) for edge in wire.edges()]
+    if len(circles) < 2 or not all(
+        c.kind == "circle" and c.radius is not None for c in circles
+    ):
+        return wire
+    center, axis = Vector(*circles[0].origin), Vector(*circles[0].axis)
+    if not all(
+        (Vector(*c.origin) - center).length < 1e-6
+        and abs(abs(Vector(*c.axis).dot(axis)) - 1) < 1e-9
+        and abs(c.radius - circles[0].radius) < 1e-6
+        for c in circles
+    ):
+        return wire
+    # the circle fitted to points along all of them: the centre each arc
+    # gives on its own is only as good as the arc's fit
+    frame = Plane(center, z_dir=axis)
+    points = [
+        frame.to_local_coords(edge @ (i / 16))
+        for edge in wire.edges()
+        for i in range(16)
+    ]
+    rows = [(p.X, p.Y, 1.0) for p in points]
+    values = [-(p.X**2 + p.Y**2) for p in points]
+    (d, e, f), *_ = np.linalg.lstsq(np.array(rows), np.array(values), rcond=None)
+    middle = frame.from_local_coords((-d / 2, -e / 2))
+    radius = float(np.sqrt(d * d / 4 + e * e / 4 - f))
+    return Wire([Edge.make_circle(radius, Plane(middle, z_dir=axis))])
+
+
 def _outlined_shadow(face: Face, plane: Plane, direction: Vector) -> list[Face]:
     """The shadow of a face that does not fold back on itself along the
     direction: the region its boundary, projected exactly onto the plane,
@@ -1169,17 +1207,29 @@ def _outlined_shadow(face: Face, plane: Plane, direction: Vector) -> list[Face]:
         size = plane.to_local_coords(wire).bounding_box().size
         return size.X * size.Y
 
-    wires = sorted(wires, key=extent, reverse=True)
-    try:
-        shadow = Face(
+    wires = sorted((_whole_circle(w) for w in wires), key=extent, reverse=True)
+
+    def outlined(loops: list[Wire]) -> Face:
+        return Face(
             _sheets.planar_face(
-                wires[0].wrapped,
-                [w.wrapped for w in wires[1:]],
+                loops[0].wrapped,
+                [w.wrapped for w in loops[1:]],
                 frame=_sheets.plane_frame(plane),
             )
         )
+
+    try:
+        shadow = outlined(wires)
     except ValueError as error:
-        raise RuntimeError(f"Unable to cast the shadow of a face: {error}") from error
+        # the pieces of one circle or line, cut where the face was split
+        # along its silhouette, can meet only to within the tolerance; joined
+        # into one curve they close
+        try:
+            shadow = outlined([w.clean() for w in wires])
+        except ValueError:
+            raise RuntimeError(
+                f"Unable to cast the shadow of a face: {error}"
+            ) from error
     if shadow.normal_at().dot(plane.z_dir) < 0:
         shadow = -shadow
     return [shadow]
@@ -1422,6 +1472,13 @@ def _loop_offset(
     grow_left = _sheets.turns_left(loop, normal) != outer
     side = "left" if grow_left == (amount > 0) else "right"
     corner = "arc" if kind == Kind.ARC else "intersection"
+    if kind != Kind.ARC and _sheets.extends_a_curve(loop, normal, side):
+        raise gap(
+            "offset-extension",
+            f"an offset with Kind.{kind.name} whose sides must be extended to "
+            "meet where a curve ends at a corner; OpenCASCADE carries the curve "
+            "on, the kernel a line tangent to it",
+        )
     try:
         found = loop.offset_2d(abs(amount), side, corner, normal=normal)
     except EmptyResultError:

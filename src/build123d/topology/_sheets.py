@@ -769,6 +769,26 @@ def surface_derivative(
     return at(u, v, u_order, v_order)
 
 
+def extends_a_curve(wire: sc.Wire, normal: Sequence[float], side: str) -> bool:
+    """Does offsetting a closed wire to ``side`` ("left" or "right" of its
+    run, about ``normal``) open a gap at a corner where a curve other than a
+    line ends: a corner that turns away from that side"""
+    axis = np.asarray(normal, dtype=float)
+    curves = list(wire.curves)
+    for first, second in zip(curves, curves[1:] + curves[:1]):
+        if {kernel.curve_type(c).kind for c in (first, second)} == {"line"}:
+            continue
+        out = np.asarray(first.derivative_at(first.interval[1]), dtype=float)
+        into = np.asarray(second.derivative_at(second.interval[0]), dtype=float)
+        sizes = float(np.linalg.norm(out) * np.linalg.norm(into))
+        if sizes == 0:
+            continue
+        turn = float(np.cross(out, into) @ axis) / sizes
+        if (turn < -1e-6) if side == "left" else (turn > 1e-6):
+            return True
+    return False
+
+
 def offset_planar_face(face: Any, amount: float, kind: str) -> list[Body]:
     """A planar face grown (``amount`` > 0) or shrunk within its plane: the
     faces of the result, on the face's frame and with its normal

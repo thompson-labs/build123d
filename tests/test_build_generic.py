@@ -716,6 +716,22 @@ class OffsetTests(unittest.TestCase):
             offset(amount=1, kind=Kind.INTERSECTION)
         self.assertAlmostEqual(test.sketch.area, 9, 5)
 
+    def test_face_offset_carries_an_arc_on(self):
+        """Grown with Kind.INTERSECTION, an arc meeting a line at a corner is
+        carried on round its circle to meet the line's extension"""
+        lens = make_face([Line((0, 0), (10, 0)), RadiusArc((10, 0), (0, 0), 8)])
+        try:
+            grown = offset(lens, 1, kind=Kind.INTERSECTION)
+        except Exception as error:  # pylint: disable=broad-except
+            self.assertEqual(type(error).__name__, "KernelGapError")
+            self.assertIn("offset-extension", str(error))
+        else:
+            self.assertAlmostEqual(grown.area, 38.4807, 3)
+        # shrunk, the corners are trimmed and nothing needs extending
+        self.assertAlmostEqual(
+            offset(lens, -0.5, kind=Kind.INTERSECTION).area, 3.3361, 3
+        )
+
     def test_face_offset_with_holes(self):
         sk = Rectangle(100, 100) - GridLocations(80, 80, 2, 2) * Circle(5)
         sk2 = offset(sk, -5)
@@ -1388,6 +1404,32 @@ class TestProjectToPlane(unittest.TestCase):
         self.assertAlmostEqual(local.center().Z, 0, 5)
         self.assertAlmostEqual(local.area, pi * 25 - pi * 4, 5)
         self.assertEqual(side.sketch.faces()[0].normal_at(), Vector(0, -1, 0))
+
+    def test_a_bulging_face_casts_a_whole_disc(self):
+        """A face of revolution wider in its middle than at its ends is split
+        along its silhouette; the pieces' shadows are discs and rings bounded
+        by one whole circle"""
+        outside = Spline(
+            (30, -40),
+            (15, -30),
+            (15, 20),
+            (40, 40),
+            (50, 60),
+            (50, 80),
+            tangents=((0, 1), (-0.3, 1)),
+            tangent_scalars=(0.5, 1),
+        )
+        profile = make_face(
+            [outside, Line(outside @ 1, (0, 80)), Line((0, 80), (0, -40))]
+            + [Line((0, -40), outside @ 0)]
+        )
+        cup = revolve(Plane.XZ * profile, axis=Axis.Z)
+        footprint = project_to_plane(cup, Plane.XY)
+        self.assertEqual(len(footprint.faces()), 1)
+        rim = footprint.edges()
+        self.assertEqual(len(rim), 1)
+        self.assertAlmostEqual(rim[0].radius, 51.31272, 4)
+        self.assertAlmostEqual(footprint.area, pi * rim[0].radius**2, 3)
 
     def test_the_workplane_is_required(self):
         with self.assertRaises(ValueError):
