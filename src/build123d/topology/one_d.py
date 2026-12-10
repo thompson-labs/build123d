@@ -5374,7 +5374,12 @@ class Wire(Mixin1D[Any]):
         if hit == Hit.VISIBLE:
             if direction_vector is None:
                 raise ValueError("Hit.VISIBLE needs a direction, not a center")
-            raise gap("hlr", "projecting only the visible stretches of a curve")
+            # The silhouette module builds its results from Edge and Wire, so
+            # it sits above this one and cannot be imported at module level
+            # pylint: disable-next=import-outside-toplevel
+            from .silhouette import visible_curves
+
+            return visible_curves(self, target_object, direction_vector)
 
         if direction_vector is None:
             raise gap("conical-projection", "projecting from a centre point")

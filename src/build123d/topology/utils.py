@@ -19,7 +19,6 @@ Key Features:
   - `find_max_dimension`: Computes the maximum bounding dimension of shapes.
 
 - **Shape Creation**:
-  - `_make_topods_compound_from_shapes`: Constructs compounds from multiple shapes.
   - `_make_topods_face_from_wires`: Generates planar faces with optional holes.
 
 - **Boolean Operations**:
@@ -58,26 +57,11 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import (
-    TopoDS_Face,
-    TopoDS_Shape,
-    TopoDS_Shell,
-    TopoDS_Vertex,
-    TopoDS_Edge,
-    TopoDS_Wire,
-)
 from build123d.geometry import TOLERANCE, Vector, VectorLike
 
 from . import _evaluate as _ev
 from . import _kernel as kernel
 from . import _sheets
-from ._occt import (
-    downcast,
-    _make_topods_compound_from_shapes,
-)
 from .shape_core import Shape, ShapeList, _bounds, _closest_point
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -178,49 +162,6 @@ def _topods_material_side(face: Any, edge: Any) -> Vector:
                 break
             return Vector(*normal).cross(tangent)
     raise ValueError("the edge is not an edge of the face")
-
-
-def _extrude_topods_shape(obj: TopoDS_Shape, direction: VectorLike) -> TopoDS_Shape:
-    """extrude
-
-    Extrude a Shape in the provided direction.
-    * Vertices generate Edges
-    * Edges generate Faces
-    * Wires generate Shells
-    * Faces generate Solids
-    * Shells generate Compounds
-
-    Args:
-        direction (VectorLike): direction and magnitude of extrusion
-
-    Raises:
-        ValueError: Unsupported class
-        RuntimeError: Generated invalid result
-
-    Returns:
-        TopoDS_Shape: extruded shape
-    """
-    if kernel.is_value(obj):
-        raise kernel.gap("extrude", "extruding a shape")
-    direction = Vector(direction)
-
-    if obj is None or not isinstance(
-        obj,
-        (TopoDS_Vertex, TopoDS_Edge, TopoDS_Wire, TopoDS_Face, TopoDS_Shell),
-    ):
-        raise ValueError(f"extrude not supported for {type(obj)}")
-
-    prism_builder = BRepPrimAPI_MakePrism(obj, direction.wrapped)
-    extrusion = downcast(prism_builder.Shape())
-    shape_type = extrusion.ShapeType()
-    if shape_type == TopAbs_ShapeEnum.TopAbs_COMPSOLID:
-        solids = []
-        explorer = TopExp_Explorer(extrusion, TopAbs_ShapeEnum.TopAbs_SOLID)
-        while explorer.More():
-            solids.append(downcast(explorer.Current()))
-            explorer.Next()
-        extrusion = _make_topods_compound_from_shapes(solids)
-    return extrusion
 
 
 def _make_topods_face_from_wires(
