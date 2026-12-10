@@ -137,6 +137,26 @@ reason = "seam-vertex: the kernel splits the two elliptical edges where the smok
 fields = ["counts", "edge_types"]
 reason = "seam-vertex: the kernel splits the two elliptical edges where the smoke stack meets the sloping roof at their seam (ELLIPSE 10 to 12, 2 more edges and vertices). Volume, area, edge length and bounding box agree."
 
+[["examples/build123d_customizable_logo.py"]]
+fields = ["edge_types", "face_types"]
+reason = "surface-kind: the sides of the extruded glyphs are surfaces of linear extrusion upstream (EXTRUSION) and B-spline surfaces in the kernel, which has no extrusion kind (BSPLINE); bezier-type: the kernel keeps no Bezier kind, so the glyphs' single Bezier edges read BSPLINE. Counts, lengths and areas of the sketches and solids agree. (The drawing 'visible' differs for other reasons: it is drawn about stock's centre of the compound, and the kernel's hidden-line removal draws no seams.)"
+
+[["examples/build123d_customizable_logo.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass", "volume"]
+evidence = "True values without either kernel: Green's theorem in numpy over the exact edges (line ends; each spline's poles and knots evaluated with scipy's B-spline basis, 32-point Gauss-Legendre on every polynomial span, exact for the quadratic pieces), the same over the glyph outlines read from the font file (fontTools) and over stock's own edges (both agree to 1e-9): build 29.481638662 (default 29.471797050, eps 1e-9 29.481638662), build_text 12.838607571 (default 12.830895495, tight 12.838607571), cust_text 16.643031091 (default 16.640901555, tight 16.643031091), logo_text 49.920248665 (default 49.909254883, tight 49.920248665), two 13.987677729 (default 13.969919386, tight 13.987677729). The extruded glyphs '3d' are a prism of section 28.541952788564906 and height 0.3 x 7.52001953125 = 2.256005859375: volume 64.390812729, area 216.599382520, centre [13.848043502, 3.447191478, 1.128002930]; stock gives volume 64.412273 / area 216.464233 by default and 65.125168 / 217.277227 with eps 1e-9 (its integration over the extrusions of the joined splines does not converge). cmpd adds the faces of the sketches: area 260.068698911 (default 259.905949567, tight 260.746542929); its mass is that of the prism, centre [13.848043502, 3.447191478, 1.128002930], while stock's Compound.center() gives [14.408177951, 4.014935670, 1.236190293] (default) and [14.437699536, 4.030875349, 1.231882463] (tight)."
+reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of a glyph's quadratic Beziers into one exact multi-span B-spline; OCCT's default surface integration (no tolerance given) integrates a planar face bounded by such splines with a fixed number of Gauss points that does not follow their knots, and misses its area by 2e-4 to 1.3e-3 relative (with eps 1e-9 it agrees with the exact area to 1e-12). A compound that mixes solids with open faces has its mass in its solids, but stock's Compound.center() integrates volume (BRepGProp.VolumeProperties) over every face of the compound, open ones included, so the flat sketches and text add moments of no volume."
+
+["examples/build123d_customizable_logo.py".expected]
+"global:build" = { area = 29.481638662, center_of_mass = [9.452850862, -4.768877074, 0.0] }
+"global:build_text" = { area = 12.838607571, center_of_mass = [0.094407068, -0.279457979, 0.0] }
+"global:cmpd" = { area = 260.068698911, center_of_mass = [13.848043502, 3.447191478, 1.12800293], volume = 64.390812729 }
+"global:cust_text" = { area = 16.643031091, center_of_mass = [0.284703562, -0.201704242, 0.0] }
+"global:logo_text" = { area = 49.920248665, center_of_mass = [11.462696292, 3.571604988, 0.0] }
+"global:three_d" = { area = 216.59938252, center_of_mass = [13.848043502, 3.447191478, 1.12800293], volume = 64.390812729 }
+"global:two" = { area = 13.987677729, center_of_mass = [5.060352377, 3.341615358, 0.0] }
+"show[0]:compound" = { area = 260.068698911, center_of_mass = [13.848043502, 3.447191478, 1.12800293], volume = 64.390812729 }
+
 [["examples/build123d_customizable_logo_algebra.py"]]
 fields = ["edge_types", "face_types"]
 reason = "surface-kind: the sides of the extruded glyphs are surfaces of linear extrusion upstream (EXTRUSION) and B-spline surfaces in the kernel, which has no extrusion kind (BSPLINE); bezier-type: the kernel keeps no Bezier kind, so the glyphs' single Bezier edges read BSPLINE. Counts, lengths and areas agree."
