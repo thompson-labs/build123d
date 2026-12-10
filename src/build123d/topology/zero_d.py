@@ -66,6 +66,7 @@ from build123d.geometry import (
     Location,
     Axis,
     Plane,
+    TOLERANCE,
 )
 from build123d.build_enums import Convexity, Keep, Select, Unit
 from . import _kernel as kernel
@@ -181,9 +182,7 @@ class Vertex(Shape):
         """
         for step in reversed(self.topo_path):
             if not step.is_empty and step.shape_type == "Face":
-                raise gap(
-                    "convexity", "the convexity of a vertex at a corner of a face"
-                )
+                return self._corner_convexity(step.wrapped)
         parent = self.topo_parent
         if parent is None or parent.is_empty:
             raise ValueError(
@@ -191,7 +190,23 @@ class Vertex(Shape):
                 "to classify it against - take it from a face or solid"
             )
         if not (parent.solids() or parent.shells()):
-            raise gap("convexity", "the convexity of a vertex at a corner of a face")
+            holding = [
+                face
+                for face in parent.faces()
+                if any(
+                    kernel.same(vertex, self.wrapped)
+                    for vertex in kernel.entities(face.wrapped, "Vertex")
+                )
+            ]
+            if len(holding) > 1:
+                raise ValueError(
+                    f"this vertex is a corner of {len(holding)} faces of the "
+                    f"{type(parent).__name__} it was selected from, and classifies "
+                    "differently in each - select it through the face meant"
+                )
+            if not holding:
+                raise ValueError("this vertex is not part of its topo_parent")
+            return self._corner_convexity(holding[0].wrapped)
         if not isinstance(self.wrapped, kernel.VertexView):
             raise ValueError("this vertex is not part of its topo_parent")
         kinds: set[Convexity] = set()
@@ -205,6 +220,62 @@ class Vertex(Shape):
         if len(turning) == 1:
             return turning.pop()
         return Convexity.SADDLE
+
+    def _corner_convexity(self, face: Any) -> Convexity:
+        """Which way a face's boundary turns at this corner of it.
+
+        The two edges leaving the vertex bound a wedge of less than half a
+        turn, and their bisector points into it. Material there and the corner
+        is convex; material on the other side and it is concave.
+        """
+        # pylint: disable=import-outside-toplevel
+        import numpy as np
+
+        from . import _sheets
+
+        view = kernel.face_view(face)
+        here = np.asarray(self._point, dtype=float)
+        directions = []
+        sources = []
+        seams = 0
+        for loop, wire in zip(view.loops(), _sheets.face_loops(view)):
+            for edge, curve in zip(loop, wire.curves):
+                low, high = curve.interval
+                ends = [
+                    (parameter, sign)
+                    for parameter, sign in ((low, 1.0), (high, -1.0))
+                    if np.linalg.norm(np.asarray(curve.point_at(parameter)) - here)
+                    <= TOLERANCE
+                ]
+                if loop.count(edge) > 1:
+                    # a seam, met once per side: the boundary carries on
+                    # across it unless the seam itself ends the boundary here
+                    seams += len(ends)
+                    continue
+                for parameter, sign in ends:
+                    tangent = np.asarray(curve.derivative_at(parameter), dtype=float)
+                    length = float(np.linalg.norm(tangent))
+                    if length > 0:
+                        directions.append(sign * tangent / length)
+                        sources.append(edge)
+        if seams and len(directions) == 2 and sources[0] == sources[1]:
+            # a closed edge round the seam: the vertex has no single corner
+            directions.append(np.zeros(3))
+        if len(directions) != 2:
+            raise ValueError(
+                f"{len(directions)} edge end(s) meet this vertex on the face, "
+                "expected 2 - a corner is where exactly two of them do"
+            )
+        bisector = directions[0] + directions[1]
+        span = float(np.linalg.norm(bisector))
+        if span < TOLERANCE:
+            return Convexity.SMOOTH  # the boundary runs straight through
+        low_corner, high_corner = view.bounding_box()
+        size = float(np.linalg.norm(np.subtract(high_corner, low_corner)))
+        probe = here + bisector / span * (1e-4 * size)
+        on_surface, _parameters, _distance = view.closest_point(tuple(probe))
+        inside = view.project_point(tuple(on_surface), TOLERANCE) is not None
+        return Convexity.CONVEX if inside else Convexity.CONCAVE
 
     @property
     def _point(self) -> tuple[float, float, float]:
