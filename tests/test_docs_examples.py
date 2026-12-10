@@ -112,9 +112,17 @@ PORT_TRIAGE = {
     "tutorials/bicycle_tire": pytest.mark.kernel_gap(
         "uv-write", reason="writes the tread into a face's parameter space"
     ),
+    "tutorials/box_materials": pytest.mark.kernel_gap(
+        "step-import",
+        reason="the hinged box's screw: no exact pcurve of a B-spline on a spline surface",
+    ),
     "tutorials/combining_solids": pytest.mark.kernel_gap(
         "occt-adaptor",
         reason="the pictures read drawn edges through OpenCASCADE's curve adaptor",
+    ),
+    "tutorials/hinged_box": pytest.mark.kernel_gap(
+        "step-import",
+        reason="the screw's STEP file: no exact pcurve of a B-spline on a spline surface",
     ),
     "tutorials/projection_chalice": pytest.mark.kernel_gap(
         "offset-extension", reason="the scallops' corners grow by carrying arcs on"

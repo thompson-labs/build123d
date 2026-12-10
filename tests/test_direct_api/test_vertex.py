@@ -248,9 +248,6 @@ class TestVertexConvexity(unittest.TestCase):
             fillet(corners, 1)
         self.assertEqual(len(sketch.sketch.edges().filter_by(GeomType.CIRCLE)), 4)
 
-    @pytest.mark.kernel_gap(
-        "shared-vertices", reason="the two faces of the sketch share no vertex values"
-    )
     def test_a_vertex_shared_by_two_faces_of_a_sketch_is_ambiguous(self):
         pair = Sketch(list(Rectangle(4, 2).face().split(Plane.YZ, keep=Keep.BOTH)))
         shared = [v for v in pair.vertices() if abs(v.X) < 1e-6]
