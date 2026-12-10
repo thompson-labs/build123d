@@ -101,3 +101,44 @@ class TestFrenetSweepOfCircles:
         plane = Plane(origin=self.points[0], z_dir=chord)
         with pytest.raises(KernelGapError):
             sweep(Circle(2).moved(plane.location), path=path, is_frenet=True)
+
+
+class TestRecognisedRadiusInScale:
+    """A curved spline face is never read as a cylinder, cone, sphere or torus
+    whose radius is many orders past the face's own size."""
+
+    SECTIONS = [
+        (0, 40, 50, 8, 0),
+        (30, 46, 60, 10, 2),
+        (60, 50, 66, 12, 3),
+        (90, 44, 58, 9, 1),
+        (110, 36, 50, 6, 0),
+    ]
+
+    def _loft(self):
+        return loft(
+            [
+                Plane.XY.offset(z) * Pos(x, 0, 0) * RectangleRounded(d, w, r)
+                for z, d, w, r, x in self.SECTIONS
+            ]
+        )
+
+    def test_loft_walls_have_no_out_of_scale_radius(self):
+        part = self._loft()
+        analytic = (GeomType.CYLINDER, GeomType.CONE, GeomType.SPHERE, GeomType.TORUS)
+        for face in part.faces():
+            if face.geom_type in analytic:
+                assert face.radius < 1e3 * face.bounding_box().diagonal
+
+    def test_loft_wall_faces_read_as_splines(self):
+        part = self._loft()
+        walls = part.faces().filter_by(GeomType.PLANE, reverse=True)
+        assert len(walls) == 8
+        assert all(face.geom_type == GeomType.BSPLINE for face in walls)
+
+    def test_large_true_cylinder_still_reads_as_one(self):
+        # a narrow strip of a big cylinder is still a cylinder
+        strip = Solid.make_cylinder(500, 2, angle=0.2)
+        side = strip.faces().filter_by(GeomType.CYLINDER)
+        assert len(side) == 1
+        assert side[0].radius == pytest.approx(500)

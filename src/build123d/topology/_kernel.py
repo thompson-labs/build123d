@@ -1257,6 +1257,13 @@ def surface_type(value: Any) -> Any:
     """
     view = face_view(value)
     found = view.surface_type(GEOM_TYPE_TOLERANCE)
+    if _radius_out_of_scale(view, found):
+        # the recogniser can call a curved spline face (a loft's wall, a
+        # round along it) a cylinder or torus whose radius is many orders
+        # past the face's size: no such surface is meant, so the face is
+        # read as the cylinder it fits, or else the spline it is stored as
+        cylinder = _fitted_cylinder(view, found.stored)
+        return cylinder if cylinder is not None else UnrecognisedSurfaceType(found.stored)
     if found.kind in ("bspline", "sweep"):
         cylinder = _fitted_cylinder(view, found.stored)
         if cylinder is not None:
@@ -1303,6 +1310,56 @@ class FittedSurfaceType:
     source: str = "fitted"
     exact: bool = False
     recognition_error: None = None
+
+
+@dataclass(frozen=True)
+class UnrecognisedSurfaceType:
+    """A spline face whose recognised kind was set aside, read like a kernel
+    surface type"""
+
+    stored: str
+    kind: str = "bspline"
+    origin: None = None
+    axis: None = None
+    radius: None = None
+    x_axis: None = None
+    minor_radius: None = None
+    half_angle: None = None
+    apex: None = None
+    source: str = "storage"
+    exact: bool = True
+    recognition_error: None = None
+
+
+# a recognised radius this many times the face's extent is not a surface anyone
+# drew: a face 1 mm across on it is flat to 1e-7 mm
+_RADIUS_SCALE_LIMIT = 1e6
+
+
+def _radius_out_of_scale(view: Any, found: Any) -> bool:
+    """Whether a recognised cylinder, cone, sphere or torus has a radius out
+    of all proportion to the face it was recognised on"""
+    if found.kind not in ("cylinder", "cone", "sphere", "torus"):
+        return False
+    radii = [r for r in (found.radius, found.minor_radius) if r is not None]
+    if not radii:
+        return False
+    if not all(math.isfinite(r) for r in radii):
+        return True
+    try:
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        points = np.array(
+            [
+                view.point_at(u, v)
+                for u in np.linspace(u0, u1, 3)
+                for v in np.linspace(v0, v1, 3)
+            ],
+            dtype=float,
+        )
+    except (KernelError, ValueError, TypeError):
+        return False
+    extent = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+    return extent > 0 and max(radii) > _RADIUS_SCALE_LIMIT * extent
 
 
 def _fitted_cylinder(view: Any, stored: str) -> FittedSurfaceType | None:
