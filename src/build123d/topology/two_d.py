@@ -1869,7 +1869,17 @@ class Face(Mixin2D[Any]):
 
         def chamfer(wire: Any, corners: list[int]) -> Any:
             if edge is None:
-                return wire.chamfer_2d(distance, corners, distance2)
+                try:
+                    return wire.chamfer_2d(distance, corners, distance2)
+                except kernel.KernelRefusalError:
+                    # the kernel refuses two cuts that take a whole line
+                    # between them; a loop of lines is cut here instead
+                    cut = None
+                    if distance2 is None or distance2 == distance:
+                        cut = _sheets.straight_chamfer(wire, distance, corners)
+                    if cut is None:
+                        raise
+                    return cut
             # ``distance`` is measured along ``edge``: before the corner or after
             middle = Vector(*_ev.position(kernel.to_free(edge.wrapped), 0.5))
             curves = wire.curves
