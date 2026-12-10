@@ -1132,5 +1132,20 @@ class TestBooleanJoinsCollinearEdges(unittest.TestCase):
         self.assertAlmostEqual(cut.area, 8 - math.pi * 0.25, 5)
 
 
+class TestBooleanMergesOperandFaces(unittest.TestCase):
+    """A boolean merges the faces on one surface wherever they come from,
+    not only those it cut"""
+
+    def test_fuse_merges_an_operands_split_face(self):
+        box = Box(2, 1, 1)
+        halves = [Pos(x, 0, 0.5) * Rectangle(1, 1) for x in (-0.5, 0.5)]
+        faces = [f for f in box.faces() if f.center().Z < 0.49]
+        solid = Solid(Shell(faces + [h.face() for h in halves]))
+        self.assertEqual(len(solid.faces()), 7)
+        fused = solid + Pos(3, 0, 0) * Box(1, 1, 1)
+        self.assertEqual(len(fused.faces()), 12)
+        self.assertAlmostEqual(fused.volume, 3, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

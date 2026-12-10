@@ -1264,14 +1264,12 @@ def _fitted_ellipse(value: Any) -> FittedCurveType | None:
     if constant == 0 or np.any(-constant / values <= 0):
         return None
     radii = np.sqrt(-constant / values) * scale
-    # the conic's sign decides which eigenvalue gives the major radius
-    order = np.argsort(-radii)
-    radii, vectors = radii[order], vectors[:, order]
-    major, minor = float(radii[0]), float(radii[1])
+    first = int(np.argmax(radii))  # the major axis (the conic's sign varies)
+    major, minor = float(radii[first]), float(radii[1 - first])
     if major > 1e6 or abs(major - minor) <= GEOM_TYPE_TOLERANCE:
         return None  # a line or a circle, read as such elsewhere
     centre = middle + scale * (x0 * frame[0] + y0 * frame[1])
-    x_dir = vectors[0, 0] * frame[0] + vectors[1, 0] * frame[1]
+    x_dir = vectors[0, first] * frame[0] + vectors[1, first] * frame[1]
     y_dir = np.cross(normal, x_dir)
     # the distance of each sample from the ellipse, to first order
     local = np.column_stack([(points - centre) @ x_dir, (points - centre) @ y_dir])

@@ -30,6 +30,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 _root = Path(os.path.abspath(os.path.dirname(__file__))).parent
 _examples_dir = _root / "examples"
 _ttt_dir = _root / "docs/challenges/ttt"
@@ -52,6 +54,56 @@ LOOSER = {
     # cleaning moves the outline of some fonts' glyphs: by 0.02% of the area
     # in Arial, 0.27% in Courier, 0.28% in the font the Linux runners use.
     "build123d_logo": 1e-2,
+}
+
+# Pairs that a kernel other than OpenCASCADE cannot run yet, each with the
+# capability it lacks (see tests/port_triage.py; on OpenCASCADE these are
+# ordinary tests).
+PORT_TRIAGE = {
+    "bicycle_tire": pytest.mark.kernel_gap(
+        "uv-write", reason="writes the tread into a face's parameter space"
+    ),
+    "bracelet": pytest.mark.kernel_gap(
+        "gordon-point", reason="the band is a Gordon surface through a point"
+    ),
+    "build123d_customizable_logo": pytest.mark.kernel_gap("text", reason="text"),
+    "build123d_logo": pytest.mark.kernel_gap("text", reason="text"),
+    "canadian_flag": pytest.mark.kernel_gap(
+        "surface-from-points", reason="the flag is a surface fitted to a grid of points"
+    ),
+    "cast_bearing_unit": pytest.mark.kernel_gap(
+        "draft", reason="the kernel cannot offset a face of the drafted housing"
+    ),
+    "clock": pytest.mark.kernel_gap("text", reason="the numerals are text"),
+    "handle": pytest.mark.kernel_gap(
+        "spline-interpolation", reason="a spline through points with sized tangents"
+    ),
+    # the example checks the volume OpenCASCADE gives its offset loft,
+    # 1306.34; the exact offset of the loft (1310.18 for OpenCASCADE's, and
+    # 1309.998 for this kernel's, which this kernel gives) is larger
+    "loft": pytest.mark.occt_only(reason="asserts OpenCASCADE's offset volume"),
+    "maker_coin": pytest.mark.kernel_gap(
+        "curves", reason="make_face of an outline whose last arc ends part way along"
+    ),
+    "playing_cards": pytest.mark.kernel_gap("text", reason="the card faces are text"),
+    "roller_coaster": pytest.mark.kernel_gap(
+        "spline-interpolation", reason="a spline through points with sized tangents"
+    ),
+    "tea_cup": pytest.mark.kernel_gap(
+        "spline-interpolation", reason="a spline through points with sized tangents"
+    ),
+    "toy_truck": pytest.mark.kernel_gap(
+        "fillet-tight-arc", reason="a fillet of radius 1 along a corner arc of 0.3"
+    ),
+    "ttt-23-02-02-sm_hanger": pytest.mark.kernel_gap(
+        "history", reason="selects the vertices the last step made"
+    ),
+    "ttt-ppp0110": pytest.mark.kernel_gap(
+        "boolean", reason="the kernel fails to fuse the parts (status 1001)"
+    ),
+    "vase": pytest.mark.kernel_gap(
+        "offset-arc", reason="a shell with rounded corners (Kind.ARC)"
+    ),
 }
 
 # Runs one script with the viewer mocked, then prints what it made under the
@@ -215,6 +267,8 @@ for directory in (_examples_dir, _ttt_dir):
             LOOSER.get(stem, TOLERANCE),
             compare=stem not in KNOWN_DIFFERENCES,
         )
+        if stem in PORT_TRIAGE:
+            mode_check = PORT_TRIAGE[stem](mode_check)
         setattr(
             TestExampleModes,
             f"test_{stem.replace('-', '_').replace('.', '_')}",
