@@ -342,6 +342,29 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   points, lines and circles analytically; other curve types raise
   `kernel_gap("tangent-constructions")`.
 
+### Wires from loose edges
+
+- `Wire.combine` takes the kernel's chains (`sc.Wire.chains`) and finishes a
+  wire where an edge added after the first brings it back to its start, so
+  a loop with a branch running on from its closing vertex comes out as the
+  closed loop and a wire of the rest, as OCCT's edge connector does
+  (`one_d._closed_loops`). A closed first edge does not finish the wire.
+- A branching wire (`Chain`) is made only of edges that form one connected
+  network; edges that do not reach the branch are fused as separate edges
+  (`one_d._branches`).
+- `clean()` joins neighbouring spline edges that run on without a turn
+  (tangents within 1e-9 rad) into one spline (`one_d._concatenated_splines`).
+- A position or tangent asked beyond the ends of a single circular edge
+  carries on round its circle (`_evaluate._round_circle`): text laid on an
+  arc that is shorter than the text runs past the arc's ends on the circle,
+  as OCCT's circle parameterisation does.
+- A builder's `vertices()` joins the free vertices that coincide: edges added
+  to a builder are fused upstream, which joins the ends that meet, while free
+  curves keep their own ends (`build_common._joined_vertices`).
+- Pieces of a hidden-line drawing shorter than 1e-5 are left out
+  (`_hidden_lines._SHORTEST`): they are where lines meet, and the kernel
+  cannot read the type of a curve that short.
+
 ## 11. Files, meshes and pickles
 
 - Meshing goes through `build123d._meshing`: `mesh_bodies` / `mesh_value`
@@ -407,6 +430,32 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   splines and rational splines map control point by control point, and a
   circle or ellipse maps to the ellipse of its projected conjugate
   semi-diameters (`_sheets.projected_curve`).
+
+### Text
+
+Text is drawn from font outlines read with fontTools (`build123d.text`,
+`topology/_glyphs.py`), following OCCT's `StdPrs_BRepFont` and
+`Font_TextFormatter` so that glyphs, advances and alignment agree with
+upstream:
+
+- Glyphs are read unhinted at 4800 px per em (72 pt at 4800 dpi) in 26.6
+  fixed point with FreeType's rounding, then scaled by `size / 4800`.
+  Quadratic segments (with implied on-curve midpoints) and cubic segments
+  become Bézier curves, straight runs lines; a closing line is added for
+  outline fonts, and single-stroke fonts keep their contours open.
+- Contours are turned counterclockwise and nested even-odd by containment;
+  each outer contour with the holes directly inside it makes a planar face.
+  One face makes a `Face`, several a compound; a single-stroke glyph is a
+  compound of wires.
+- Layout: advances with the `kern` table's pairs (the last character is
+  kerned against itself, as OCCT does), tabs of eight spaces, line spacing
+  from `hhea`, and OCCT's horizontal and vertical alignments.
+- Fonts are found by `FontManager`, which keeps OCCT's font aliases (`arial`
+  → Helvetica, FreeSans, DejaVu Sans, ...), names system fonts by
+  FreeType family and style, and synthesizes italic by a 10 degree shear when
+  a family has no italic face.
+- `single_line_width` outlines strokes with `offset_2d`; a stroke too wide for
+  the kernel's open-curve offset raises `gap("offset-2d")`.
 
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 
