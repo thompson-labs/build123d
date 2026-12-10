@@ -270,6 +270,11 @@ def _closed_loops(chain, tolerance: float) -> list:
     return [kernel.sc.Wire(loop, tolerance) for loop in loops]
 
 
+# The angle within which OpenCASCADE takes two tangents as one direction
+# (Precision::Angular), and so joins two splines that meet there
+_JOIN_ANGLE = 1e-12
+
+
 def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
     """The curve ``first`` and then ``second`` make, where the end of one is
     the start of the other: collinear lines as one line, and splines that
@@ -287,8 +292,13 @@ def _smooth_join(first: Any, second: Any, tolerance: float = TOLERANCE) -> Any:
         return None
     out = np.asarray(first.derivative_at(first.interval[1]), dtype=float)
     into = np.asarray(second.derivative_at(second.interval[0]), dtype=float)
-    sizes = float(np.linalg.norm(out)) * float(np.linalg.norm(into))
-    if sizes == 0 or float(out @ into) / sizes < 1 - 1e-9:
+    if float(np.linalg.norm(out)) * float(np.linalg.norm(into)) == 0:
+        return None
+    # OpenCASCADE joins splines only where their tangents agree within its
+    # angular precision (1e-12 rad): two Béziers whose tangents differ by
+    # 1e-7 rad stay two edges there
+    angle = math.atan2(float(np.linalg.norm(np.cross(out, into))), float(out @ into))
+    if angle > _JOIN_ANGLE:
         return None
     try:
         return first.joined(second, tolerance)
