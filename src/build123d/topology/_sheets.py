@@ -558,11 +558,16 @@ def revolved(value: Any, angle: float, axis: Any) -> Body:
 
 
 def swept(profile: Any, path: Any, transition: Any = None) -> Body:
-    """A profile edge or wire value swept along a path value: a sheet"""
+    """A profile edge or wire value swept along a path value: a sheet, through
+    the whole path wherever along it the profile sits"""
+    # pylint: disable=import-outside-toplevel
+    from .three_d import _open_section_at_path_start
+
     try:
-        return sc.sweep(
-            curves_of(profile), binding_wire(path).curves, frame="follow", cap=False
+        section, curves = _open_section_at_path_start(
+            curves_of(profile), list(binding_wire(path).curves)
         )
+        return sc.sweep(section, curves, frame="follow", cap=False)
     except KernelGapError:
         raise
     except KernelError as err:

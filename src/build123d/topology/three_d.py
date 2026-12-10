@@ -90,7 +90,7 @@ from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
 from .history import ShapeHistory
 from . import _kernel as kernel
-from . import _hidden_lines
+from . import _contacts, _hidden_lines, _sheets
 from ._kernel import (
     Body,
     Group,
@@ -629,8 +629,9 @@ class Mixin3D(Shape[TOPODS]):
             include_touched: if True, include boundary contacts
                 (shapes touching the solid's surface without penetrating)
         """
-        # Convert geometry objects to shapes
-        other = Shape.as_shape(other)
+        # Convert geometry objects to shapes, an Axis or a Plane reaching
+        # past the whole of this shape
+        other = _contacts.bounded(other, self)
 
         def filter_redundant_touches(items: ShapeList) -> ShapeList:
             """Remove vertices/edges that lie on higher-dimensional results."""
@@ -1022,8 +1023,14 @@ class Solid(Mixin3D[Body]):
                     for v in existing
                 )
             if isinstance(shape, Edge):
+                # either way round: the curves where faces meet have no
+                # direction of their own
                 return any(
-                    isinstance(e, Edge) and shape.geom_equal(e, tolerance)
+                    isinstance(e, Edge)
+                    and (
+                        shape.geom_equal(e, tolerance)
+                        or _contacts.same_curve(shape.wrapped, e.wrapped, tolerance)
+                    )
                     for e in existing
                 )
             if isinstance(shape, Face):
@@ -1105,8 +1112,17 @@ class Solid(Mixin3D[Body]):
                         results.append(ov)
                         break
 
-            # Use BRepExtrema to find all tangent contacts (edge tangent to surface)
-            raise gap("touch", "the tangent contacts of an edge with a solid")
+            # Find the contacts of the edge with each face: where it touches
+            # or crosses the surface
+            other_bb = other.bounding_box(optimal=False)
+            curves = _sheets.curves_of(other.wrapped)
+            for sf, sf_bb in self_faces:
+                if not sf_bb.intersects(other_bb, tolerance):
+                    continue
+                for point in _contacts.curves_face_contacts(curves, [sf], tolerance)[1]:
+                    new_vertex = Vertex(*point)
+                    if not is_duplicate(new_vertex, results):
+                        results.append(new_vertex)
 
         elif isinstance(other, Vertex):
             # Solid + Vertex: check if vertex is on boundary
@@ -2599,36 +2615,29 @@ def _helix_motion(
     return tuple(origin), tuple(axis), float(pitch), float(turns)
 
 
-def _section_at_path_start(
-    loops: list[list[kernel.Curve]], curves: list[kernel.Curve], frame: Any
-) -> tuple[list[list[kernel.Curve]], list[kernel.Curve]]:
-    """A section and path the kernel sweeps from the path's start, for a
-    section placed part way along the path.
-
-    The kernel carries the section in the frame it has at the path's start.
-    Upstream instead finds where the section lies on the path (where the
-    path crosses its plane, else the nearest point) and sweeps the whole path
-    through it. A closed path is started there; along an open path the
-    section is first carried back to the start, by sweeping it along the
-    path's first part run backwards and taking the far cap.
-    """
-    origin, normal = _profile_plane(loops, "sweep")
-    found = _loop_frame(loops[0])
-    center = Vector(*found[0]) if found is not None else origin
-    x_dir = normal.cross(Vector(1, 0, 0))
-    if x_dir.length < 0.1:
-        x_dir = normal.cross(Vector(0, 1, 0))
-    x_dir = x_dir.normalized()
-    y_dir = normal.cross(x_dir)
+def _path_cut_at_section(
+    center: Vector, plane: tuple[Vector, Vector] | None, curves: list[kernel.Curve]
+) -> tuple[list[kernel.Curve], list[kernel.Curve]]:
+    """A path cut in two where a section centred at ``center`` sits on it:
+    where the path crosses the section's ``plane`` (origin, normal) nearest
+    the centre, else the path's point nearest the centre. The part before
+    is empty when the section sits at the path's start."""
     places = []
-    for i, curve in enumerate(curves):
-        _, points, _ = curve.plane_intersections(
-            tuple(origin), tuple(x_dir), tuple(y_dir)
-        )
-        for u, v in points:
-            point = origin + x_dir * u + y_dir * v
-            _, t, _ = curve.closest_point(tuple(point))
-            places.append(((point - center).length, i, t))
+    if plane is not None:
+        origin, normal = plane
+        x_dir = normal.cross(Vector(1, 0, 0))
+        if x_dir.length < 0.1:
+            x_dir = normal.cross(Vector(0, 1, 0))
+        x_dir = x_dir.normalized()
+        y_dir = normal.cross(x_dir)
+        for i, curve in enumerate(curves):
+            _, points, _ = curve.plane_intersections(
+                tuple(origin), tuple(x_dir), tuple(y_dir)
+            )
+            for u, v in points:
+                point = origin + x_dir * u + y_dir * v
+                _, t, _ = curve.closest_point(tuple(point))
+                places.append(((point - center).length, i, t))
     if not places:
         for i, curve in enumerate(curves):
             _, t, distance = curve.closest_point(tuple(center))
@@ -2650,7 +2659,88 @@ def _section_at_path_start(
     else:
         first, second = curve.split_at(t)
         head, tail = [first], [second]
-    before, after = curves[:index] + head, tail + curves[index + 1 :]
+    return curves[:index] + head, tail + curves[index + 1 :]
+
+
+def _open_section_at_path_start(
+    profile: list[kernel.Curve], curves: list[kernel.Curve]
+) -> tuple[list[kernel.Curve], list[kernel.Curve]]:
+    """An open section (edges, not a face) and the path the kernel sweeps it
+    along from the path's start, for a section placed part way along the path.
+
+    As for a face (see ``_section_at_path_start``) upstream sweeps the whole
+    path through where the section sits. Along an open path the section is
+    carried back to the start by the motion that sweeping takes a small
+    triangle through along the path's first part run backwards.
+    """
+    found = sc.plane_of(profile)
+    points = np.array([p for c in profile for p in _curve_samples(c, 32)])
+    points = np.vstack([points, np.asarray(profile[-1].end_point, dtype=float)])
+    center = Vector(*points.mean(axis=0))
+    plane = (Vector(*found[0]), Vector(*found[1])) if found is not None else None
+    before, after = _path_cut_at_section(center, plane, curves)
+    if not before:
+        return profile, curves
+    if _close(curves[-1].end_point, curves[0].start_point):
+        return profile, after + before
+    back = [c.reversed() for c in reversed(before)]
+    at = np.asarray(back[0].start_point, dtype=float)
+    tangent = np.asarray(back[0].derivative_at(back[0].interval[0]), dtype=float)
+    tangent /= np.linalg.norm(tangent)
+    side = np.cross(tangent, (1.0, 0.0, 0.0))
+    if np.linalg.norm(side) < 0.1:
+        side = np.cross(tangent, (0.0, 1.0, 0.0))
+    side /= np.linalg.norm(side)
+    up = np.cross(tangent, side)
+    size = 1e-2 * sum(c.length() for c in curves)
+    # sides of size, 2 size and sqrt(5) size tell the corners apart
+    corners = [at, at + size * side, at + 2 * size * up]
+    triangle = [
+        kernel.Curve.line(tuple(a), tuple(b))
+        for a, b in zip(corners, corners[1:] + corners[:1])
+    ]
+    carried = _build("sweep", ValueError, sc.sweep, triangle, back, frame="follow")
+    far = [
+        np.asarray(v.point, dtype=float)
+        for v in carried.vertices()
+        if min(np.linalg.norm(np.asarray(v.point) - c) for c in corners) > size / 2
+    ]
+    if len(far) != 3:
+        raise gap("sweep", "a sweep of a section placed part way along the path")
+    # the corner with the two shortest sides, then the one nearer it
+    first, *rest = sorted(far, key=lambda p: sum(np.linalg.norm(p - q) for q in far))
+    second, third = sorted(rest, key=lambda p: np.linalg.norm(p - first))
+
+    def frame_of(a, b, c):
+        x = (b - a) / np.linalg.norm(b - a)
+        y = c - a - x * np.dot(c - a, x)
+        y /= np.linalg.norm(y)
+        rows = np.identity(4)
+        rows[:3, 0], rows[:3, 1], rows[:3, 2], rows[:3, 3] = x, y, np.cross(x, y), a
+        return rows
+
+    motion = frame_of(first, second, third) @ np.linalg.inv(frame_of(*corners))
+    matrix = kernel.as_matrix(motion)
+    return [kernel.moved(c, matrix) for c in profile], curves
+
+
+def _section_at_path_start(
+    loops: list[list[kernel.Curve]], curves: list[kernel.Curve], frame: Any
+) -> tuple[list[list[kernel.Curve]], list[kernel.Curve]]:
+    """A section and path the kernel sweeps from the path's start, for a
+    section placed part way along the path.
+
+    The kernel carries the section in the frame it has at the path's start.
+    Upstream instead finds where the section lies on the path (where the
+    path crosses its plane, else the nearest point) and sweeps the whole path
+    through it. A closed path is started there; along an open path the
+    section is first carried back to the start, by sweeping it along the
+    path's first part run backwards and taking the far cap.
+    """
+    origin, normal = _profile_plane(loops, "sweep")
+    found = _loop_frame(loops[0])
+    center = Vector(*found[0]) if found is not None else origin
+    before, after = _path_cut_at_section(center, (origin, normal), curves)
     if not before:
         return loops, curves
     closed = _close(curves[-1].end_point, curves[0].start_point)

@@ -2386,9 +2386,16 @@ class Shape(NodeMixin, Generic[TOPODS]):
         def side(tool: Body) -> list[Body]:
             found = []
             for value in values:
-                pieces, record = _kernel_call(
-                    recorded_operation, "intersect", value, [tool], True
-                )
+                try:
+                    pieces, record = _kernel_call(
+                        recorded_operation, "intersect", value, [tool], True
+                    )
+                except KernelGapError:
+                    raise
+                except kernel.KernelError as err:
+                    # the same error, for callers that catch it, in words
+                    err.args = (_kernel_failure(err),)
+                    raise
                 found.extend(pieces)
                 steps.update(record._flattened())
             return found
@@ -4760,7 +4767,45 @@ def _boolean(
     except KernelGapError:
         raise
     except kernel.KernelError as err:
-        raise ValueError(f"The {operation} of these shapes failed: {err}") from err
+        raise ValueError(
+            f"The {operation} of these shapes failed: {_kernel_failure(err)}"
+        ) from err
+
+
+_REMEDIES = {
+    "resize": "change the size",
+    "change_input": "change the input",
+    "unsupported": "not supported by the kernel",
+    "more_fuel": "the kernel ran out of steps",
+    "report": "a kernel defect, worth reporting with the input",
+}
+
+
+def _kernel_failure(err: Exception) -> str:
+    """A kernel error in words: its message, the kernel's name for the
+    failure, the kernel routine that failed and what to do about it"""
+    kind = getattr(err, "kind", None)
+    if kind is None:
+        return str(err)
+    where = [f"failure {kind}"]
+    routine = getattr(err, "routine", None)
+    if routine:
+        code = getattr(err, "code", None)
+        where.append(f"in {routine}" + ("" if code is None else f" (code {code})"))
+    remedy = getattr(err, "remedy", None)
+    if remedy is None:
+        where.append("no remedy named")
+    else:
+        advice = _REMEDIES.get(remedy, remedy)
+        change = getattr(err, "change", None)
+        fit = getattr(err, "fit", None)
+        if change:
+            advice += f" ({change})"
+        if fit:
+            bound = str(fit.get("bound", "")).replace("_", " ")
+            advice += f" ({fit.get('measure')} {bound} {fit.get('size'):g})"
+        where.append(f"remedy: {advice}")
+    return f"{err} [{'; '.join(where)}]"
 
 
 def _cleaned(value: Any, records: list) -> Any:
@@ -4784,11 +4829,18 @@ def _cleaned(value: Any, records: list) -> Any:
 
 
 def _tidied_sheets(values: list[Any], history: ShapeHistory) -> list[Any]:
-    """Boolean results with each planar face's edges on one line or circle
-    made one, as OCCT's UnifySameDomain leaves a boolean; what the tidying did
-    is added to ``history``"""
+    """Boolean results as OCCT's UnifySameDomain leaves a boolean: the faces
+    on one surface merged (the kernel merges those the boolean made, not
+    those its operands brought in unmerged) and each planar face's edges on
+    one line or circle made one; what the tidying did is added to
+    ``history``"""
     tidied = []
     for value in values:
+        if isinstance(value, Body):
+            found = merged_faces(value)
+            if found is not None:
+                history.merge(found[1])
+                value = found[0]
         if isinstance(value, Body) and value.kind == "sheet":
             now = _sheets.tidied_sheet(value)
             if now is not value:

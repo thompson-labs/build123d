@@ -58,7 +58,14 @@ from build123d.build_sketch import BuildSketch
 from build123d.exporters3d import export_stl
 from build123d.geometry import Axis, Location, Plane, Pos, Rot, Rotation, Vector
 from build123d.importers import import_stl
-from build123d.objects_curve import JernArc, Line, Polyline, Spline, ThreePointArc
+from build123d.objects_curve import (
+    CenterArc,
+    JernArc,
+    Line,
+    Polyline,
+    Spline,
+    ThreePointArc,
+)
 from build123d.objects_part import Box, Cone, Cylinder, Sphere, Torus
 from build123d.objects_sketch import (
     Circle,
@@ -2147,6 +2154,31 @@ class TestShellValidation(unittest.TestCase):
     def test_negate_rejects_an_empty_face(self):
         with self.assertRaisesRegex(ValueError, "Invalid Shape"):
             -Face()
+
+
+class TestFaceSweepThroughProfile(unittest.TestCase):
+    """An edge swept along a path that runs through it, not from it, makes a
+    surface along the whole path, through the edge where it is"""
+
+    def check(self, profile, path, low, high, area):
+        face = Face.sweep(profile, path)
+        box = face.bounding_box()
+        self.assertAlmostEqual(face.area, area, 4)
+        for got, want in zip((*box.min, *box.max), (*low, *high)):
+            self.assertAlmostEqual(got, want, 4)
+
+    def test_straight_path(self):
+        profile = Rot(90) * CenterArc((0, 0), 2, 0, 180)
+        self.check(profile, Line((0, 2), (0, -2)), (-2, -2, 0), (2, 2, 2), 8 * math.pi)
+
+    def test_line_across_a_line(self):
+        profile = Line((-1, 0), (1, 0))
+        self.check(profile, Line((0, 2), (0, -2)), (-1, -2, 0), (1, 2, 0), 8)
+
+    def test_curved_path(self):
+        profile = Rot(90) * CenterArc((0, 0), 2, 0, 180)
+        path = CenterArc((5, 0), 5, 90, 180)
+        self.check(profile, path, (-2, -7, 0), (5, 7, 2), 10 * math.pi**2)
 
 
 class TestFaceCylinderType(unittest.TestCase):

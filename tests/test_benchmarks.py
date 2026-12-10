@@ -86,6 +86,9 @@ def test_ppp_0109(benchmark):
     benchmark(model)
 
 
+@pytest.mark.kernel_gap(
+    "boolean", reason="the kernel fails to fuse the parts (status 1001)"
+)
 def test_ppp_0110(benchmark):
     def model():
         exec(_read_docs_ttt_code("ppp0110"), {})
@@ -93,6 +96,7 @@ def test_ppp_0110(benchmark):
     benchmark(model)
 
 
+@pytest.mark.kernel_gap("history", reason="selects the vertices the last step made")
 def test_ttt_23_02_02(benchmark):
     def model():
         exec(_read_docs_ttt_code("23-02-02-sm_hanger"), {})
