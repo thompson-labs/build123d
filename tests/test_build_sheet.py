@@ -2930,14 +2930,26 @@ class TestMiter(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "across a hole"):
                 miter(wall.vertices().group_by(Axis.Z)[-1], 40)
 
+    @pytest.mark.differs_valid(
+        reason="the four walls are equally far from the hole's centre, so which "
+        "comes first follows the order the sewing leaves the faces in; the "
+        "mitered wall is found again by its plane"
+    )
     def test_a_lone_miter_leaves_through_the_far_side(self):
         """With no miter at the other end the cut runs past the rim entirely
         and out through the side beyond it, which is a triangle as well."""
         builder = self.hole_walls()
         with builder:
-            corner = self.hole_wall_faces(builder)[0].vertices().group_by(Axis.Z)[-1][0]
+            mitered = self.hole_wall_faces(builder)[0]
+            corner = mitered.vertices().group_by(Axis.Z)[-1][0]
             miter(corner, 70)
-        wall = self.hole_wall_faces(builder)[0]
+        plane = Plane(mitered)
+        (wall,) = [
+            face
+            for face in self.hole_wall_faces(builder)
+            if Plane(face).z_dir == plane.z_dir
+            and abs(plane.to_local_coords(face.center()).Z) < 1e-6
+        ]
         self.assertEqual(len(wall.vertices()), 3)
         self.assertAlmostEqual(wall.area, 18 * (18 / tan(radians(70))) / 2, 6)
         self.assertTrue(builder.sheet_local.is_valid)
@@ -3038,6 +3050,10 @@ class TestMiter(unittest.TestCase):
             miter(rim.vertices(), 30)
         self.assertAlmostEqual(builder.bends()[0].area, before, 6)
 
+    @pytest.mark.kernel_gap(
+        "section", reason="intersects coplanar faces of the flat pattern that "
+        "touch along an edge"
+    )
     def test_mitered_bends_let_hole_flanges_meet(self):
         """Cut through the bends and four flanges folded into a hole come to a
         point at each corner, so the flat pattern no longer overlaps itself and
@@ -4500,6 +4516,20 @@ class TestSheetShells(unittest.TestCase):
         _, _, thickness = sheet_shells(Box(40, 30, 1.5875))
         self.assertAlmostEqual(thickness, 1.5875, 6)
 
+    @staticmethod
+    def same_place(first, second) -> bool:
+        """Do two faces or edges lie in the same place"""
+        return (first.center() - second.center()).length < 1e-6 and (
+            abs(first.area - second.area) < 1e-6
+            if isinstance(first, Face)
+            else abs(first.length - second.length) < 1e-6
+        )
+
+    @pytest.mark.differs_valid(
+        reason="the surfaces are sewn into shells of their own, so their faces "
+        "are copies of the part's rather than the part's own faces; faces and "
+        "edges are matched by where they lie"
+    )
     def test_bracket(self):
         part = self.bracket()
         larger, smaller, thickness = sheet_shells(part)
@@ -4511,18 +4541,20 @@ class TestSheetShells(unittest.TestCase):
         thickness_faces = [
             f
             for f in part.faces()
-            if all(not f.is_same(g) for g in larger.faces() + smaller.faces())
+            if all(not self.same_place(f, g) for g in larger.faces() + smaller.faces())
         ]
         self.assertEqual(
             len(part.faces()), 2 * len(larger.faces()) + len(thickness_faces)
         )
         self.assertGreater(len(thickness_faces), 0)
         # the surfaces are open only where a thickness face joins them
-        thick_edges = {hash(e) for f in thickness_faces for e in f.edges()}
+        thick_edges = [e for f in thickness_faces for e in f.edges()]
         for shell in (larger, smaller):
             free = self.free_edges(shell)
             self.assertTrue(free)
-            self.assertTrue(all(hash(e) in thick_edges for e in free))
+            self.assertTrue(
+                all(any(self.same_place(e, t) for t in thick_edges) for e in free)
+            )
         # a part bent one way: the larger surface is outside the smaller one
         outer, inner = larger.bounding_box(), smaller.bounding_box()
         self.assertGreater(outer.size.X, inner.size.X)

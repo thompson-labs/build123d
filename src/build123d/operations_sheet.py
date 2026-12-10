@@ -1945,7 +1945,12 @@ def sheet_shells(
             f"the faces {thickness:g} apart form {len(groups)} surfaces, not "
             "the two sides of a sheet"
         )
-    shells = sorted((Shell(group) for group in groups), key=lambda s: -s.area)
+    # each side sewn on its own, a shell standing alone rather than one of
+    # the two shells of the sewing that told them apart
+    shells = sorted(
+        (Shell(kernel_sheets.sew([face.wrapped for face in group])) for group in groups),
+        key=lambda s: -s.area,
+    )
     return shells[0], shells[1], thickness
 
 

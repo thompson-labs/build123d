@@ -29,6 +29,7 @@ license:
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from dataclasses import dataclass, field
 from math import acos, atan2, degrees, pi, radians
@@ -38,7 +39,6 @@ import numpy as np
 
 from build123d.build_enums import SheetSurface
 from build123d.geometry import TOLERANCE, Location, Plane, Vector
-from build123d.topology import _evaluate as _ev
 from build123d.topology import _kernel as kernel
 from build123d.topology import _sheets
 from build123d.topology._kernel import sc
@@ -1039,6 +1039,21 @@ class _Developable:
         )
 
 
+def _with_tolerance_of(made: Any, source: Any) -> Any:
+    """A body trimmed from another, with that body's tolerance
+
+    Trimming a surface by curves leaves a body with a much looser tolerance
+    than its faces and edges hold to, and a sewing takes the tolerance of the
+    first body sewn - so a sheet sewn starting from such a face is out of
+    tolerance with the faces of every other one.
+    """
+    if made.tolerance() <= source.tolerance():
+        return made
+    record = json.loads(made.to_record_json())
+    record["tolerance"] = json.loads(source.to_record_json())["tolerance"]
+    return sc.Body.from_record_json(json.dumps(record))
+
+
 def _rolled_sheet(
     flat: Any,
     to_angle: Any,
@@ -1112,7 +1127,9 @@ def _rolled_sheet(
         for face in carrier.faces()
         if face.surface_type(kernel.GEOM_TYPE_TOLERANCE).kind == "cylinder"
     )
-    made = _sheets.face_on_surface(surface, wires[0], wires[1:])
+    made = _with_tolerance_of(
+        _sheets.face_on_surface(surface, wires[0], wires[1:]), carrier
+    )
     # face the way asked: outward from the axis for sign 1
     view = kernel.face_view(made)
     point = _vector_of(_topods_face_position(made, 0.5, 0.5))

@@ -4721,7 +4721,9 @@ def _closest_point(value: Any, point: tuple) -> tuple[tuple, float]:
         found, distance = value.closest_point(point)
         return tuple(found), distance
     if isinstance(value, kernel.FaceView):
-        found, _uv, distance = value.closest_point(point)
+        # a face view's own closest point is its surface's, trim or no trim;
+        # the face as a sheet of its own keeps to its boundary
+        found, distance = value.to_sheet().closest_point(point)
         return tuple(found), distance
     if isinstance(value, (kernel.EdgeView, kernel.Curve)):
         found, _t, distance = value.closest_point(point)

@@ -1059,7 +1059,7 @@ class Face(Mixin2D[Any]):
         if self.geom_type == GeomType.CYLINDER:
             # the parametric domain's own bounds are padded where the trim is
             # curved, so the boundary is measured rather than the surface
-            return self._uv_extent(along_u=False)
+            return self._uv_extent(along_u=self._u_runs_along_axis())
         return None
 
     @property
@@ -1236,8 +1236,18 @@ class Face(Mixin2D[Any]):
             face_vertices = flat_face.vertices().sort_by(Axis.Y)
             return face_vertices[-1].Y - face_vertices[0].Y
         if self.geom_type == GeomType.CYLINDER and self.radius is not None:
-            return self._uv_extent(along_u=True)
+            return self._uv_extent(along_u=not self._u_runs_along_axis())
         return None
+
+    def _u_runs_along_axis(self) -> bool:
+        """Does a cylindrical face's u parameter run along its axis rather
+        than around it: which way round a surface is parameterised is the
+        kernel's choice"""
+        found = kernel.surface_type(self.wrapped)
+        step = self.position_at(1, 0.5) - self.position_at(0, 0.5)
+        if step.length < TOLERANCE:
+            return False
+        return abs(step.normalized().dot(Vector(*found.axis).normalized())) > 0.5
 
     def _uv_extent(self, along_u: bool) -> float:
         """The extent of the face's boundary in u or v, measured on the
