@@ -2070,9 +2070,12 @@ class Solid(Mixin3D[Body]):
                 tuple(pull),
                 math.radians(angle),
             )
+        except KernelGapError:
+            # a draft OCCT builds and the kernel does not support yet (a
+            # face whose drafted offset leaves a gap it cannot bridge)
+            raise
         except KernelError as err:
-            # upstream reports every face that cannot be drafted this way,
-            # whether the kernel calls it a refusal or not supported
+            # upstream reports every face that cannot be drafted this way
             raise DraftAngleError(
                 "Draft build failed on the given solid.", face=None
             ) from err
