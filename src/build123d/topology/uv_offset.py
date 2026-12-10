@@ -87,20 +87,10 @@ import warnings
 from math import asin, atan2, ceil, cos, degrees, hypot, pi, sin
 from typing import TYPE_CHECKING, NamedTuple
 
-from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve2d, BRepAdaptor_Surface
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-from OCP.Geom import Geom_RectangularTrimmedSurface, Geom_Surface, Geom_TrimmedCurve
-from OCP.GeomAbs import GeomAbs_JoinType
-from OCP.GeomConvert import GeomConvert
-from OCP.Standard import Standard_ConstructionError, Standard_Failure
-from OCP.StdFail import StdFail_NotDone
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopLoc import TopLoc_Location
-from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec, gp_Vec2d
-from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Edge
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.BRepAdaptor import BRepAdaptor_Curve2d
+    from OCP.Geom import Geom_Surface
+    from OCP.TopoDS import TopoDS_Edge
 
 from build123d.build_enums import GeomType, Kind
 from build123d.geometry import (
@@ -133,11 +123,11 @@ if TYPE_CHECKING:  # pragma: no cover
     from .two_d import Face
 
 _JOINS = {
-    Kind.ARC: GeomAbs_JoinType.GeomAbs_Arc,
-    Kind.INTERSECTION: GeomAbs_JoinType.GeomAbs_Intersection,
-    Kind.TANGENT: GeomAbs_JoinType.GeomAbs_Tangent,
+    Kind.ARC: "GeomAbs_Arc",
+    Kind.INTERSECTION: "GeomAbs_Intersection",
+    Kind.TANGENT: "GeomAbs_Tangent",
 }
-"""The kernel's name for each kind of corner"""
+"""The kernel's name for each kind of corner (a ``GeomAbs_JoinType``)"""
 
 _NO_AREA = TOLERANCE
 """The area under which a flat face is no face: what is left of an outline
@@ -248,6 +238,7 @@ def _by_surface(face: Face, amount: float, kind: Kind, tolerance: float) -> list
     else:
         if faces or kind != Kind.ARC or not _something_is_left(face, amount):
             return faces
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
     if surface == GeomType.CONE:
         # a geodesic steps over the apex without noticing
         apex = Vector(BRepAdaptor_Surface(face.wrapped).Cone().Apex())
@@ -318,6 +309,11 @@ def _carrier(face: Face) -> tuple[Face, list[Period]]:
     surface too when that is trimmed to it, as the surface of a face written
     across a seam is. The result is written onto this face instead.
     """
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.Geom import Geom_RectangularTrimmedSurface
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
     location = TopLoc_Location()
     surface = BRep_Tool.Surface_s(face.wrapped, location)
     while isinstance(surface, Geom_RectangularTrimmedSurface):
@@ -450,6 +446,7 @@ def _offset_cone(face: Face, amount: float, kind: Kind, tolerance: float) -> lis
     developed = face.uv_face
     box = developed.bounding_box()
     middle = box.center()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
     origin = Vector(BRepAdaptor_Surface(face.wrapped).Value(middle.X, middle.Y))
     location = Location(
         Plane(
@@ -722,6 +719,7 @@ class _Chart(NamedTuple):
 
     def derivatives(self, u: float, v: float) -> tuple[Vector, ...]:
         """S_u, S_v, S_uu, S_vv and S_uv at (u, v)"""
+        from OCP.gp import gp_Pnt, gp_Vec
         point = gp_Pnt()
         vectors = [gp_Vec() for _ in range(5)]
         self.surface.D2(u, v, point, *vectors)
@@ -799,6 +797,8 @@ def _offset_geodesic(
             "a face that reaches a pole of its surface cannot be offset within it"
         )
     carrier, periods = _carrier(face)
+    from OCP.BRep import BRep_Tool
+    from OCP.TopLoc import TopLoc_Location
     surface = BRep_Tool.Surface_s(carrier.wrapped, TopLoc_Location())
     developed = face.uv_face
     middle = developed.bounding_box().center()
@@ -913,6 +913,8 @@ def _prove(
     """
     if not all(face.is_valid for face in faces):
         raise _not_built()
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
     rim = TopoDS_Compound()
     builder = BRep_Builder()
     builder.MakeCompound(rim)
@@ -1026,6 +1028,10 @@ def _closed_up(wire: Wire) -> Wire:
         return wire
     # each edge's curve as a B-spline, with what kind of curve it was
     loose = []
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.Geom import Geom_TrimmedCurve
+    from OCP.GeomConvert import GeomConvert
     for edge in edges:
         first, last = BRep_Tool.Range_s(edge.wrapped)
         curve = BRep_Tool.Curve_s(edge.wrapped, first, last)
@@ -1096,6 +1102,10 @@ def _boundary(face: Face) -> tuple[list[TopoDS_Edge], bool]:
     seam's two pcurves: the rim of half a torus that lies along the seam
     line carries them too, and is boundary.
     """
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_ShapeEnum
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS, TopoDS_Edge
     found: list[TopoDS_Edge] = []
     at_pole = False
     explorer = TopExp_Explorer(face.wrapped, TopAbs_ShapeEnum.TopAbs_EDGE)
@@ -1179,6 +1189,8 @@ def _margin(
     # each end of each edge: where it is, the way the edge leaves it, and
     # its parameters
     ends: list[tuple[Vector, Vector, tuple[float, float]]] = []
+    from OCP.BRepAdaptor import BRepAdaptor_Curve2d
+    from OCP.gp import gp_Pnt2d, gp_Vec2d
     for edge in edges:
         curve = BRepAdaptor_Curve2d(edge, face.wrapped)
         first, last = curve.FirstParameter(), curve.LastParameter()
@@ -1209,6 +1221,7 @@ def _outwards(
     edge's direction crossed with the surface's normal points out of the
     face, -1.0 when it points into it"""
     parameter = (curve.FirstParameter() + curve.LastParameter()) / 2
+    from OCP.gp import gp_Pnt2d, gp_Vec2d
     point, tangent = gp_Pnt2d(), gp_Vec2d()
     curve.D1(parameter, point, tangent)
     s_u, s_v, *_ = chart.derivatives(point.X(), point.Y())
@@ -1255,6 +1268,7 @@ def _beside_edge(
     first, last = curve.FirstParameter(), curve.LastParameter()
     known: dict[float, _Sample] = {}
 
+    from OCP.gp import gp_Pnt2d, gp_Vec2d
     def sample(parameter: float) -> _Sample:
         if parameter not in known:
             point, tangent = gp_Pnt2d(), gp_Vec2d()
@@ -1640,8 +1654,15 @@ def _kernel_try(wire: Wire, distance: float, kind: Kind) -> list[Wire] | None:
     """One call of the kernel's planar offset on a closed wire: the wires it
     returns, with any offset curves among them made B-splines, or none when
     it fails"""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
+    from OCP.GeomAbs import GeomAbs_JoinType
+    from OCP.Standard import Standard_ConstructionError, Standard_Failure
+    from OCP.StdFail import StdFail_NotDone
+    from OCP.TopAbs import TopAbs_ShapeEnum
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
     builder = BRepOffsetAPI_MakeOffset()
-    builder.Init(_JOINS[kind])
+    builder.Init(getattr(GeomAbs_JoinType, _JOINS[kind]))
     builder.AddWire(wire.wrapped)
     try:
         builder.Perform(distance)

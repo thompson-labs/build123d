@@ -93,31 +93,11 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 from scipy.integrate import solve_ivp
 
-from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepBuilderAPI import (
-    BRepBuilderAPI_MakeEdge,
-    BRepBuilderAPI_MakeFace,
-    BRepBuilderAPI_MakeVertex,
-)
-from OCP.BRepLib import BRepLib
-from OCP.Geom import Geom_RectangularTrimmedSurface, Geom_Surface
-from OCP.Geom2d import (
-    Geom2d_BSplineCurve,
-    Geom2d_Circle,
-    Geom2d_Curve,
-    Geom2d_Ellipse,
-    Geom2d_Line,
-    Geom2d_TrimmedCurve,
-)
-from OCP.Geom2dConvert import Geom2dConvert
-from OCP.GeomAbs import GeomAbs_Shape
-from OCP.GeomAPI import GeomAPI
-from OCP.IntTools import IntTools_FClass2d
-from OCP.gp import gp_Ax22d, gp_Dir2d, gp_Pln, gp_Pnt, gp_Pnt2d
-from OCP.TopAbs import TopAbs_Orientation, TopAbs_State
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Vertex, TopoDS_Wire
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.Geom import Geom_Surface
+    from OCP.Geom2d import Geom2d_Circle, Geom2d_Curve, Geom2d_Ellipse
+    from OCP.TopoDS import TopoDS_Edge, TopoDS_Face, TopoDS_Vertex, TopoDS_Wire
+    from OCP.gp import gp_Pnt
 
 from build123d.build_enums import GeomType, Keep
 from build123d.geometry import TOLERANCE, Location, Matrix, Plane, Vector, VectorLike
@@ -174,10 +154,13 @@ class _VertexPool:
     """
 
     def __init__(self) -> None:
+        from OCP.TopoDS import TopoDS_Vertex
         self._vertices: list[TopoDS_Vertex] = []
 
     def at(self, point: gp_Pnt) -> TopoDS_Vertex:
         """The vertex at a point, made if there is none there yet"""
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
         for vertex in self._vertices:
             if BRep_Tool.Pnt_s(vertex).Distance(point) < _SAME_POINT:
                 self.cover(vertex, point)
@@ -189,6 +172,7 @@ class _VertexPool:
     def cover(vertex: TopoDS_Vertex, point: gp_Pnt) -> None:
         """Widen a vertex's tolerance to reach the end of an edge that ends
         a little off it"""
+        from OCP.BRep import BRep_Builder, BRep_Tool
         distance = BRep_Tool.Pnt_s(vertex).Distance(point)
         if distance > 0.0:
             BRep_Builder().UpdateVertex(vertex, distance + TOLERANCE)
@@ -237,6 +221,9 @@ class UVFrame:
         self.tolerance = tolerance
         # the face's own surface and where the face places it; writing
         # happens on the surface, the placement is applied to the result
+        from OCP.BRep import BRep_Tool
+        from OCP.Geom import Geom_Surface
+        from OCP.TopLoc import TopLoc_Location
         self._location = TopLoc_Location()
         self._surface: Geom_Surface = BRep_Tool.Surface_s(face.wrapped, self._location)
         self._placement = Location(self._location)
@@ -417,6 +404,9 @@ class UVFrame:
             raise ValueError("an outline crossing the face's seam cannot be punched")
         lifted = self._in_range(lifted)
         # the face in its own frame, where the written wires are
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS
         local = TopoDS.Face(self.face.wrapped.Located(TopLoc_Location()))
         maker = BRepBuilderAPI_MakeFace(local)
         # the outline becomes a hole: clockwise about the face normal
@@ -445,6 +435,10 @@ class UVFrame:
             ValueError: the interpolated image cannot be brought within the
                 tolerance
         """
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.GeomAPI import GeomAPI
+        from OCP.gp import gp_Pln
         first, last = BRep_Tool.Range_s(edge.wrapped)
         curve = BRep_Tool.Curve_s(edge.wrapped, first, last)
         if isinstance(self.mapping, Matrix):
@@ -496,6 +490,8 @@ class UVFrame:
     def _lift_wire(self, wire: Wire) -> Wire:
         """The planar wire's image on the uv plane, traversed the same way"""
         edges = []
+        from OCP.TopAbs import TopAbs_Orientation
+        from OCP.TopoDS import TopoDS
         for edge in wire.order_edges():
             lifted = self._lift_edge(edge)
             if edge.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
@@ -598,6 +594,7 @@ class UVFrame:
         }
         if not past:
             return self._surface
+        from OCP.Geom import Geom_RectangularTrimmedSurface
         if len(past) == 2:
             return Geom_RectangularTrimmedSurface(
                 self._surface, *past[True], *past[False]
@@ -790,6 +787,8 @@ class UVFrame:
         pool = _VertexPool()
         seam = self._seam_edges(loops[outer[0]], on_seam[outer[0]], around[0], pool)
         maker = None
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS
         for index, loop in sorted(
             enumerate(loops), key=lambda item: item[0] not in outer
         ):
@@ -892,6 +891,11 @@ class UVFrame:
         covered = _merged(spans[True])
         iso = self._surface.UIso(start) if along_u else self._surface.VIso(start)
         edges = []
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.Geom2d import Geom2d_Line
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.gp import gp_Dir2d, gp_Pnt2d
         for low, high in zip(breaks, breaks[1:]):
             if not any(
                 a - _ON_LINE <= low and high <= b + _ON_LINE for a, b in covered
@@ -935,6 +939,8 @@ class UVFrame:
     ) -> TopoDS_Wire:
         """A closed outline written as a wire with shared vertices, its runs
         along the seam lines taken from the seam edges"""
+        from OCP.BRep import BRep_Builder
+        from OCP.TopoDS import TopoDS_Wire
         builder = BRep_Builder()
         wire = TopoDS_Wire()
         builder.MakeWire(wire)
@@ -982,6 +988,15 @@ class UVFrame:
         with the other edges that end there, rather than on its own.
         """
         surface = self._surface if surface is None else surface
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.BRepLib import BRepLib
+        from OCP.Geom2d import Geom2d_Line
+        from OCP.GeomAPI import GeomAPI
+        from OCP.GeomAbs import GeomAbs_Shape
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS
+        from OCP.gp import gp_Dir2d, gp_Pln, gp_Pnt2d
         first, last = BRep_Tool.Range_s(lifted.wrapped)
         curve = BRep_Tool.Curve_s(lifted.wrapped, first, last)
         pcurve = GeomAPI.To2d_s(curve, gp_Pln())
@@ -1075,6 +1090,8 @@ class UVFrame:
             and self.face.geom_type == GeomType.CONE
         )
         edges = []
+        from OCP.TopAbs import TopAbs_Orientation
+        from OCP.TopoDS import TopoDS
         for edge in lifted.order_edges():
             backwards = edge.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
             if cutters is not None:
@@ -1098,6 +1115,7 @@ class UVFrame:
         """The wire written and turned to run the required way about the
         FORWARD face normal, whichever way the planar wire and the map run"""
         written = self._write_wire(lifted, surface=surface)
+        from OCP.TopoDS import TopoDS
         if _is_clockwise(lifted) != clockwise:
             written = Wire(TopoDS.Wire(written.wrapped.Reversed()))
         return written
@@ -1112,6 +1130,8 @@ class UVFrame:
         """
         surface = self._surface if surface is None else surface
         outer = self._oriented(lifted.outer_wire(), False, surface)
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS
         maker = BRepBuilderAPI_MakeFace(surface, outer.wrapped, True)
         for inner in lifted.inner_wires():
             maker.Add(self._oriented(inner, True, surface).wrapped)
@@ -1133,6 +1153,10 @@ def _is_clockwise(wire: Wire) -> bool:
     it is the boundary of a hole, and the face is everything outside of it,
     the point at infinity included.
     """
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.IntTools import IntTools_FClass2d
+    from OCP.TopAbs import TopAbs_State
+    from OCP.gp import gp_Pln
     face = BRepBuilderAPI_MakeFace(gp_Pln(), wire.wrapped, False).Face()
     classifier = IntTools_FClass2d(face, TOLERANCE)
     return classifier.PerformInfinitePoint() == TopAbs_State.TopAbs_IN
@@ -1140,6 +1164,7 @@ def _is_clockwise(wire: Wire) -> bool:
 
 def _outline_runs(outline: Wire) -> list[_Run]:
     """A closed uv-plane wire as runs along its edges, anticlockwise"""
+    from OCP.TopAbs import TopAbs_Orientation
     runs = [
         _Run(
             edge,
@@ -1290,6 +1315,7 @@ def _split_all(shape: Piece, cutter: Plane) -> list[Piece]:
 
 def _meets_itself(edge: Edge) -> bool:
     """Whether a uv-plane edge is closed: it ends where it starts"""
+    from OCP.BRep import BRep_Tool
     first, last = BRep_Tool.Range_s(edge.wrapped)
     curve = BRep_Tool.Curve_s(edge.wrapped, first, last)
     return curve.Value(first).Distance(curve.Value(last)) < 1e-9
@@ -1298,6 +1324,8 @@ def _meets_itself(edge: Edge) -> bool:
 def _halves(edge: Edge) -> list[Edge]:
     """An edge as two, each half its parameter range, in the direction of
     its curve"""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
     first, last = BRep_Tool.Range_s(edge.wrapped)
     curve = BRep_Tool.Curve_s(edge.wrapped, first, last)
     middle = (first + last) / 2
@@ -1328,6 +1356,15 @@ def _affine_image(
     keeps its parameters.
     """
     basis = flat
+    from OCP.Geom2d import (
+        Geom2d_BSplineCurve,
+        Geom2d_Circle,
+        Geom2d_Ellipse,
+        Geom2d_Line,
+        Geom2d_TrimmedCurve,
+    )
+    from OCP.Geom2dConvert import Geom2dConvert
+    from OCP.gp import gp_Dir2d, gp_Pnt2d
     if isinstance(basis, Geom2d_TrimmedCurve):
         basis = basis.BasisCurve()
     if isinstance(basis, Geom2d_Line):
@@ -1394,6 +1431,8 @@ def _conic_image(
     handed = 1.0 if left[2, 2] > 0 else -1.0
     axis_x = Vector(left[0, 0], left[1, 0], 0)
     axis_y = Vector(left[0, 1], left[1, 1], 0) * handed
+    from OCP.Geom2d import Geom2d_Circle, Geom2d_Curve, Geom2d_Ellipse
+    from OCP.gp import gp_Ax22d, gp_Dir2d, gp_Pnt2d
     image_axes = gp_Ax22d(
         gp_Pnt2d(centre.X, centre.Y),
         gp_Dir2d(axis_x.X, axis_x.Y),
@@ -1487,6 +1526,7 @@ class _ConeSector(NamedTuple):
 
 def _cone_sector(face: Face, location: Location) -> _ConeSector:
     """The sector a cone unrolls into, for the frame at a location"""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
     cone = BRepAdaptor_Surface(face.wrapped).Cone()
     s = sin(cone.SemiAngle())
     sign = 1.0 if s > 0 else -1.0
@@ -1563,6 +1603,7 @@ def _sphere_map(face: Face, location: Location) -> PointMap:
     origin are exact; a circle of radius d about the origin is scaled by
     sin(d/R) / (d/R). No map from a plane to a sphere preserves everything.
     """
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
     sphere = BRepAdaptor_Surface(face.wrapped).Sphere()
     radius = sphere.Radius()
     centre = Vector(sphere.Location())

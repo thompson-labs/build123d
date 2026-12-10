@@ -58,26 +58,13 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import (
-    TopoDS_Face,
-    TopoDS_Shape,
-    TopoDS_Shell,
-    TopoDS_Vertex,
-    TopoDS_Edge,
-    TopoDS_Wire,
-)
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.TopoDS import TopoDS_Shape
 from build123d.geometry import TOLERANCE, Vector, VectorLike
 
 from . import _evaluate as _ev
 from . import _kernel as kernel
 from . import _sheets
-from ._occt import (
-    downcast,
-    _make_topods_compound_from_shapes,
-)
 from .shape_core import Shape, ShapeList, _bounds, _closest_point
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -204,6 +191,17 @@ def _extrude_topods_shape(obj: TopoDS_Shape, direction: VectorLike) -> TopoDS_Sh
         raise kernel.gap("extrude", "extruding a shape")
     direction = Vector(direction)
 
+    from ._occt import _make_topods_compound_from_shapes, downcast
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.TopAbs import TopAbs_ShapeEnum
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import (
+        TopoDS_Edge,
+        TopoDS_Face,
+        TopoDS_Shell,
+        TopoDS_Vertex,
+        TopoDS_Wire,
+    )
     if obj is None or not isinstance(
         obj,
         (TopoDS_Vertex, TopoDS_Edge, TopoDS_Wire, TopoDS_Face, TopoDS_Shell),

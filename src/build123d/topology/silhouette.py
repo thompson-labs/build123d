@@ -42,17 +42,9 @@ from dataclasses import dataclass
 from math import pi
 from typing import TYPE_CHECKING, cast
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Splitter
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
-from OCP.BRepTopAdaptor import BRepTopAdaptor_TopolTool
-from OCP.Contap import Contap_Contour, Contap_IType, Contap_Line
-from OCP.collections import List_TopoDS_Shape
-from OCP.gp import gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Shell, TopoDS_Vertex
+if TYPE_CHECKING:  # pragma: no cover
+    from OCP.Contap import Contap_Contour, Contap_IType, Contap_Line
+    from OCP.TopoDS import TopoDS_Face
 
 from build123d.build_enums import GeomType
 from build123d.geometry import (
@@ -69,16 +61,9 @@ from build123d.geometry import (
 from .history import ShapeHistory
 from . import _kernel as kernel
 from .one_d import Edge, Wire, _curve_of, _projected_along
-from ._occt import (
-    _sew_topods_faces,
-    _topods_entities,
-    downcast,
-    get_top_level_topods_shapes,
-)
 from .shape_core import Shape, ShapeList
 from .utils import (
     _extrude_topods_shape,
-    _make_topods_compound_from_shapes,
     find_max_dimension,
 )
 from .uv_write import UVFrame
@@ -133,6 +118,8 @@ class Viewer:
 
     def contour(self) -> Contap_Contour:
         """The kernel's contour finder for this view."""
+        from OCP.Contap import Contap_Contour
+        from OCP.gp import gp_Pnt, gp_Vec
         if self.direction is not None:
             return Contap_Contour(gp_Vec(*self.direction))
         assert self.eye is not None
@@ -150,6 +137,9 @@ def contour_edges(face: Face, viewer: Viewer) -> ShapeList[Edge]:
     pcurve is the contour itself; lines and circles are built from the
     geometry, trimmed between the ends the kernel found.
     """
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_TopolTool
+    from OCP.Contap import Contap_IType
     adaptor = BRepAdaptor_Surface(face.wrapped)
     finder = viewer.contour()
     finder.Perform(adaptor, BRepTopAdaptor_TopolTool(adaptor))
@@ -198,6 +188,8 @@ def _analytic_edges(line: Contap_Line, kind: Contap_IType) -> list[Edge]:
         line.Vertex(index).ParameterOnLine() for index in range(1, line.NbVertex() + 1)
     )
     span = parameters[-1] - parameters[0] if len(parameters) >= 2 else 0.0
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.Contap import Contap_IType
     if kind == Contap_IType.Contap_Lin:
         if span < TOLERANCE:
             return []
@@ -295,6 +287,9 @@ def _normal_turns_through(face: Face, viewer: Viewer) -> bool:
         if not on_a_pole(point):
             note(face.normal_at(point), point)
     u_min, u_max, v_min, v_max = face._uv_bounds()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_TopolTool
+    from OCP.gp import gp_Pnt, gp_Pnt2d
     sampler = BRepTopAdaptor_TopolTool(BRepAdaptor_Surface(face.wrapped))
     sampler.ComputeSamplePoints()
     uv_sample, _ = gp_Pnt2d(), gp_Pnt()
@@ -314,6 +309,10 @@ def _degenerate_edges(face: Face) -> list[Edge]:
     """The face's degenerate edges, each a side of its surface collapsed to a
     point, as at a sphere's pole. ``Face.edges`` leaves them out."""
     found: list[Edge] = []
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
     explorer = TopExp_Explorer(face.wrapped, TopAbs_EDGE)
     while explorer.More():
         topods_edge = TopoDS.Edge(explorer.Current())
@@ -334,6 +333,9 @@ def split_by_silhouette(shape: Shape, viewer: Viewer) -> tuple[Shape, ShapeHisto
     on a cut that ends at a pole of the surface: the two meridians of a sphere
     seen square to its axis, or the lines from the apex of a cone.
     """
+    from ._occt import downcast
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.collections import List_TopoDS_Shape
     tools = List_TopoDS_Shape()
     for face in shape.faces():
         for edge in silhouette_edges(face, viewer):
@@ -458,6 +460,10 @@ def _project_profile_by_extrusion(
     max_dimension = find_max_dimension([profile, target])
     extrusion = _extrude_topods_shape(profile.wrapped, direction * max_dimension)
 
+    from ._occt import _sew_topods_faces, _topods_entities, get_top_level_topods_shapes
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Shell, TopoDS_Vertex
+    from OCP.collections import List_TopoDS_Shape
     arguments, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
     arguments.Append(target.wrapped)
     tools.Append(extrusion)
@@ -501,6 +507,7 @@ def _project_profile_by_extrusion(
 
 def _as_one_shape(faces: ShapeList[Face]) -> Shape:
     """The faces bundled as a single shape, for operations that take one"""
+    from ._occt import _make_topods_compound_from_shapes
     return Shape.cast(_make_topods_compound_from_shapes([f.wrapped for f in faces]))
 
 
@@ -596,6 +603,8 @@ def silhouette_on_plane(shape: Shape, plane: Plane) -> ShapeList[Face]:
     footprint = plane.to_local_coords(shape).bounding_box(optimal=False)
     depth = footprint.min.Z - 1 if above else footprint.max.Z + 1
     half_width, half_height = footprint.size.X + 0.5, footprint.size.Y + 0.5
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Pln
     screen = plane.from_local_coords(
         _as_face(
             BRepBuilderAPI_MakeFace(
