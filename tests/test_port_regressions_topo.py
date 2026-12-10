@@ -70,17 +70,22 @@ class TestNarrowChamferCone:
 
 
 class TestShallowCornerFillet:
-    def test_fillet_at_a_shallow_corner_is_a_cylinder(self):
-        """A round of an edge where a profile turns a couple of degrees is a
-        cylinder, though the kernel can store it as a cone whose angle is
-        rounding noise"""
+    def test_cone_of_noise_angle_is_a_cylinder(self):
+        """A cone whose radii differ by rounding noise is a cylinder, as a
+        round at a corner that barely turns can be stored"""
+        solid = Solid.make_cone(2.2, 2.2 + 1e-10, 19)
+        assert not solid.faces().filter_by(GeomType.CONE)
+        side = solid.faces().filter_by(GeomType.CYLINDER)
+        assert len(side) == 1
+        assert side[0].radius == pytest.approx(2.2)
+        assert side[0].semi_angle is None
+
+    def test_fillet_at_a_barely_turning_corner_is_refused(self):
+        """A corner turning a couple of degrees is too shallow to round on
+        its own, as upstream's fillet finds no suitable edge there"""
         outline = [(0, 0), (11, 5), (20.5, 9), (20.5, -10), (0, -10)]
         face = make_face(Polyline(*[(x, 0, z) for x, z in outline], close=True))
         solid = extrude(face, amount=19, dir=(0, 1, 0))
         corner = [e for e in solid.edges().filter_by(Axis.Y) if e.center().X == pytest.approx(11)]
-        rounded = fillet(corner, 2.2)
-        assert not rounded.faces().filter_by(GeomType.CONE)
-        rounds = rounded.faces().filter_by(GeomType.CYLINDER)
-        assert len(rounds) == 1
-        assert rounds[0].radius == pytest.approx(2.2)
-        assert rounds[0].semi_angle is None
+        with pytest.raises(ValueError):
+            fillet(corner, 2.2)
