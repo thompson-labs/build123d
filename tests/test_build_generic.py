@@ -482,6 +482,16 @@ class ChamferTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid object dimension"):
             chamfer(mixed.edges()[0], length=0.1)
 
+    def test_sketch_chamfers_take_a_whole_edge(self):
+        """Two chamfers that meet in the middle of a short edge take it whole"""
+        with BuildSketch() as test:
+            Rectangle(25, 8, align=(Align.MIN, Align.CENTER))
+            Rectangle(9, 10, align=(Align.MIN, Align.CENTER))
+            chamfer(test.vertices(), 0.5)
+        # six outer corners lose 0.125 each, two inner ones gain it
+        self.assertAlmostEqual(test.sketch.area, 25 * 8 + 9 * 2 - 4 * 0.125, 6)
+        self.assertEqual(len(test.edges()), 12)
+
 
 class FilletTests(unittest.TestCase):
     def test_part_chamfer(self):

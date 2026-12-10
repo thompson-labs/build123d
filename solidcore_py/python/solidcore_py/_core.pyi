@@ -30,6 +30,11 @@ class Body:
     def moved(self, matrix: Matrix) -> Body: ...
     def resolve(self) -> Body: ...
     def shares_kernel_body(self, other: Body) -> bool: ...
+    @property
+    def kernel_id(self) -> int:
+        """A number naming the kernel body this body places: the same for a body and its
+        moved copies, different for live bodies that share no kernel body."""
+        ...
     def faces(self) -> tuple[Face, ...]: ...
     def edges(self) -> tuple[Edge, ...]: ...
     def vertices(self) -> tuple[Vertex, ...]: ...
@@ -910,3 +915,12 @@ def split_face_by_curves(
 def face_closest_point(body: Body, face: int, point: Vec3) -> tuple[Point, float]:
     """The point of record face `face` of `body`, trimmed to its loops, nearest `point`, and
     its distance: `(nearest, distance)`."""
+
+# ---- Where faces meet -----------------------------------------------------------------------
+
+def face_intersections(
+    body: Body, face: int, other: Body, other_face: int
+) -> tuple[list[Curve], list[Point]]:
+    """The curves and isolated points where record face `face` of `body` meets record face
+    `other_face` of `other` (the kernel's face/face intersection), each body as placed: the
+    curves trimmed to where both faces are, the points where they touch without crossing."""

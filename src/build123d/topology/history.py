@@ -40,6 +40,7 @@ license:
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -634,6 +635,36 @@ def _probe(sub: Any) -> tuple[Any, ...]:
     return tuple(sub.point_at(t) for t in (start, (start + end) / 2, end))
 
 
+def _box(sub: Any) -> tuple[np.ndarray, np.ndarray] | None:
+    """The axis-aligned box of an edge or a planar face, as (low, high), from
+    the curves (a curved face can bulge out of its edges' box: None)"""
+    if isinstance(sub, sc.Face):
+        if sub.surface_type(kernel.GEOM_TYPE_TOLERANCE).kind != "plane":
+            return None
+        boxes = [edge.to_curve().bounding_box() for edge in sub.edges()]
+        if not boxes:
+            return None
+        return (
+            np.min([low for low, _high in boxes], axis=0),
+            np.max([high for _low, high in boxes], axis=0),
+        )
+    low, high = sub.to_curve().bounding_box()
+    return np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+
+
+def _faces_alike(old: Any, probe: Any, new: Any, check_inside: bool) -> bool:
+    """Does ``old``, whose point ``probe`` lies on ``new``'s surface, face the
+    same way as ``new``; with ``check_inside``, only when the point is inside
+    ``new`` too (an old face on the surface of several new ones)"""
+    if check_inside:
+        normal = new.normal_at_point(probe)
+    else:
+        normal = new.normal_at(*new.closest_point(probe)[1])
+    if normal is None:
+        return False
+    return float(np.dot(normal, old.normal_at(*old.closest_point(probe)[1]))) > 0.5
+
+
 def _lies_on(points: tuple[Any, ...], sub: Any, tolerance: float) -> bool:
     try:
         return all(sub.closest_point(p)[-1] < tolerance for p in points)
@@ -654,33 +685,101 @@ def merged_faces(
         result = sc.merge_faces(body)
     except kernel.KernelError:
         return None
-    old_faces, old_edges = body.faces(), body.edges()
-    if len(result.faces()) == len(old_faces) and len(result.edges()) == len(old_edges):
+    if len(result.faces()) == len(body.faces()) and len(result.edges()) == len(
+        body.edges()
+    ):
         return None
+    return result, traced_rebuild(body, result, tolerance)
+
+
+def traced_rebuild(body: Body, result: Body, tolerance: float = 1e-6) -> ShapeHistory:
+    """The record of ``body`` rebuilt as ``result`` on the same surfaces and
+    curves, read from the geometry: each face or edge of the result comes
+    from those of ``body`` that lie on it"""
     step: Step = {_key(result): [(body, MODIFIED)]}
-    for kind, olds in (("faces", old_faces), ("edges", old_edges)):
-        probes = [(old, _probe(old)) for old in olds]
-        for new in getattr(result, kind)():
-            sources = [
-                old for old, points in probes if _lies_on(points, new, tolerance)
-            ]
-            if kind == "faces":
-                sources = [
-                    old
-                    for old in sources
-                    if np.dot(
-                        new.normal_at_point(_probe(old)[0]) or (0, 0, 0),
-                        old.normal_at_point(_probe(old)[0]) or (0, 0, 0),
-                    )
-                    > 0.5
+    for kind in ("faces", "edges"):
+        olds = getattr(body, kind)()
+        news = getattr(result, kind)()
+        probes = [_probe(old) for old in olds]
+        points = np.array(probes, dtype=float).reshape(len(olds), -1, 3)
+        found: list[list[int]] = []
+        for new in news:
+            # only the old ones whose probe points are in a new one's box can
+            # lie on it: a cheap test that leaves few to project
+            near = range(len(olds))
+            box = _box(new)
+            if box is not None:
+                low, high = box
+                margin = tolerance + 1e-6 * (1.0 + float(np.linalg.norm(high - low)))
+                inside = np.all(
+                    (points >= low - margin) & (points <= high + margin), axis=(1, 2)
+                )
+                near = np.flatnonzero(inside)
+            found.append([i for i in near if _lies_on(probes[i], new, tolerance)])
+        if kind == "faces":
+            claims = Counter(i for sources in found for i in sources)
+            found = [
+                [
+                    i
+                    for i in sources
+                    if _faces_alike(olds[i], probes[i][0], new, claims[i] > 1)
                 ]
-                same = len(sources) == 1 and abs(
-                    sources[0].area() - new.area()
-                ) <= tolerance * max(1.0, new.area())
+                for new, sources in zip(news, found)
+            ]
+        for new, sources in zip(news, found):
+            if len(sources) == 1:
+                old = olds[sources[0]]
+                if kind == "faces":
+                    a, b = old.area(), new.area()
+                else:
+                    a, b = old.length(), new.length()
+                same = abs(a - b) <= tolerance * max(1.0, b)
             else:
-                same = len(sources) == 1 and abs(
-                    sources[0].length() - new.length()
-                ) <= tolerance * max(1.0, new.length())
+                same = False
             how = KEPT if same else MODIFIED
-            step[_key(new)] = [(old, how) for old in sources]
-    return result, ShapeHistory([step])
+            step[_key(new)] = [(olds[i], how) for i in sources]
+    return ShapeHistory([step])
+
+
+def sewn_record(
+    inputs: Sequence[Any], sewn: Body, tolerance: float = 1e-6
+) -> ShapeHistory:
+    """The record of a sewing, read from the geometry: the kernel's sewing
+    keeps none. Sewing leaves the faces as they are, so each face of ``sewn``
+    comes from the input face with its centre and area; it joins edges that
+    lie on one another, so each edge comes from the input edges lying along
+    it. Both are recorded as modified, as the sewn faces and edges are new
+    ones."""
+    step: Step = {}
+    faces = [face for value in inputs for face in kernel.entities(value, "Face")]
+    signatures = []
+    for face in faces:
+        view = kernel.face_view(face)
+        signatures.append((face, view, np.asarray(view.center()), view.area()))
+    for new in sewn.faces():
+        centre, area = np.asarray(new.center()), new.area()
+        found = []
+        for face, view, other_centre, other_area in signatures:
+            if np.linalg.norm(other_centre - centre) <= tolerance * max(
+                1.0, area
+            ) and abs(other_area - area) <= tolerance * max(1.0, area):
+                # a one-face sheet is tracked as itself, and records of the
+                # booleans that made it speak of its face
+                found.append((face, MODIFIED))
+                if view is not face:
+                    found.append((view, MODIFIED))
+        step[_key(new)] = found
+    edges = [
+        (edge, _probe(edge), edge.length())
+        for value in inputs
+        for edge in kernel.entities(value, "Edge")
+    ]
+    for new in sewn.edges():
+        length = new.length()
+        step[_key(new)] = [
+            (edge, MODIFIED)
+            for edge, points, other_length in edges
+            if abs(other_length - length) <= tolerance * max(1.0, length)
+            and _lies_on(points, new, tolerance)
+        ]
+    return ShapeHistory([step])

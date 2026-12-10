@@ -96,7 +96,7 @@ from build123d.sheet_utils import (
     _unfold_shell,
 )
 
-from .history import ShapeHistory
+from .history import ShapeHistory, sewn_record
 from .one_d import (
     Edge,
     Mixin1D,
@@ -107,7 +107,7 @@ from .one_d import (
 from . import _evaluate as _ev
 from . import _kernel as kernel
 from ._kernel import Chain, KernelGapError, gap, sc
-from . import _sheets
+from . import _contacts, _sheets
 from .shape_core import (
     TOPODS,
     Shape,
@@ -348,12 +348,32 @@ class Mixin2D(ABC, Shape[TOPODS]):
             include_touched: if True, include boundary contacts
                 (only relevant when Solids are involved)
         """
-        # Convert geometry objects to shapes
-        other = Shape.as_shape(other)
+        # Convert geometry objects to shapes, an Axis or a Plane reaching
+        # past the whole of this shape
+        other = _contacts.bounded(other, self)
+
+        def filter_edges(
+            section_edges: ShapeList[Edge], common_edges: ShapeList[Edge]
+        ) -> ShapeList[Edge]:
+            """Filter section edges, keeping only edges not on common face boundaries."""
+            section_bboxes = [(e, e.bounding_box(optimal=False)) for e in section_edges]
+            common_bboxes = [
+                (ce, ce.bounding_box(optimal=False)) for ce in common_edges
+            ]
+            filtered: ShapeList = ShapeList()
+            for edge, edge_bbox in section_bboxes:
+                is_common = any(
+                    edge_bbox.intersects(ce_bbox, tolerance)
+                    and edge.distance_to(ce) <= tolerance
+                    for ce, ce_bbox in common_bboxes
+                )
+                if not is_common:
+                    filtered.append(edge)
+            return filtered
 
         results: ShapeList = ShapeList()
 
-        # Trim infinite edges before OCCT operations
+        # Trim infinite edges before kernel operations
         if isinstance(other, Edge) and other.is_infinite:
             bbox = self.bounding_box(optimal=False)
             other = other.trim_infinite(
@@ -362,27 +382,67 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         # 2D + 2D: Common (coplanar overlap) AND Section (crossing curves)
         if isinstance(other, (Face, Shell)):
-            if not _coplanar_shapes(self, other):
-                raise gap("section", "the curves where two faces cross")
-            # Coplanar faces only overlap: their common area is the answer
-            common_faces = self._bool_op_list((self,), (other,), "intersect").expand()
+            # Common for coplanar overlap
+            common_faces = _common_faces(self, other, tolerance)
             results.extend(common_faces)
-            if not common_faces and self.distance_to(other) <= tolerance:
-                raise gap("section", "the edges where two coplanar faces meet")
+
+            # Section for crossing curves (only edges, not vertices)
+            # Vertices are boundary contacts (touch), not intersections
+            crossings, _touching = _contacts.face_crossings(self, other, tolerance)
+            section_edges = ShapeList(Edge(c) for c in crossings)
+
+            if not common_faces:
+                # No coplanar overlap - all section edges are valid crossings
+                results.extend(section_edges)
+            else:
+                # Filter out edges on common face boundaries
+                # (Section returns boundary of overlap region which are not crossings)
+                common_edges: ShapeList[Edge] = ShapeList()
+                for face in common_faces:
+                    common_edges.extend(face.edges())
+                results.extend(filter_edges(section_edges, common_edges))
 
         # 2D + Edge: Section for intersection
         elif isinstance(other, (Edge, Wire)):
-            faces = self.faces()
-            if not all(f.is_planar for f in faces):
-                raise gap("section", "where an edge meets a curved face")
-            for face in faces:
+            curves = _sheets.curves_of(other.wrapped)
+            reach = max(tolerance, 1e-7)
+            pieces: list = []
+            points: list = []
+            curved: ShapeList = ShapeList()
+            for face in self.faces():
+                if not face.is_planar:
+                    curved.append(face)
+                    continue
                 view = kernel.face_view(face.wrapped)
-                for curve in _sheets.curves_of(other.wrapped):
-                    pieces, points = _sheets.curve_on_planar_face(
-                        view, curve, max(tolerance, 1e-7)
+                for curve in curves:
+                    on_face, crossing = _sheets.curve_on_planar_face(
+                        view, curve, reach
                     )
-                    results.extend(Edge(piece) for piece in pieces)
-                    results.extend(Vertex(*point) for point in points)
+                    pieces.extend(on_face)
+                    points.extend(crossing)
+                    # where it ends on the face or meets the face's boundary
+                    points.extend(
+                        end
+                        for end in (curve.start_point, curve.end_point)
+                        if view.project_point(tuple(end), reach) is not None
+                    )
+                    for edge in view.edges():
+                        points.extend(
+                            p for _t, _u, p in curve.intersections(edge.to_curve(), reach)
+                        )
+            if curved:
+                on_face, crossing = _contacts.curves_face_contacts(
+                    curves, curved, reach
+                )
+                pieces.extend(on_face)
+                points.extend(crossing)
+            results.extend(Edge(piece) for piece in pieces)
+            # a point at the end of a stretch lying on the face is part of it
+            results.extend(
+                Vertex(*point)
+                for point in _contacts.unique_points(points, reach)
+                if not any(piece.closest_point(point)[2] <= reach for piece in pieces)
+            )
 
         # 2D + Vertex: point containment on surface
         elif isinstance(other, Vertex):
@@ -429,6 +489,17 @@ class Mixin2D(ABC, Shape[TOPODS]):
             ShapeList of contact shapes (Vertex only for 2D+2D)
         """
 
+        # Helper functions for common geometric checks
+        def vertex_on_edges(v: Vertex, edges: Iterable[Edge]) -> bool:
+            return any(v.distance_to(e) <= tolerance for e in edges)
+
+        def vertex_on_faces(v: Vertex, faces: Iterable[Face]) -> bool:
+            return any(v.distance_to(f) <= tolerance for f in faces)
+
+        def is_duplicate(v: Vertex, vertices: Iterable[Vertex]) -> bool:
+            vec = Vector(v)
+            return any(vec == Vector(ov) for ov in vertices)
+
         results: ShapeList = ShapeList()
 
         if isinstance(other, (Face, Shell)):
@@ -448,9 +519,41 @@ class Mixin2D(ABC, Shape[TOPODS]):
             elif found_edges is None:  # for mypy
                 found_edges = ShapeList()
 
-            # the contact points of two faces need the kernel's touch query
-            if found_faces or found_edges or self.distance_to(other) <= tolerance:
-                raise gap("touch", "the points where two faces touch")
+            # The contact points: corners of one on the other, and the
+            # points where the faces touch without crossing
+            candidates = list(
+                _contacts.face_crossings(self, other, tolerance)[1]
+            )
+            for first, second in ((self, other), (other, self)):
+                candidates.extend(
+                    tuple(v)
+                    for v in first.vertices()
+                    if v.distance_to(second) <= tolerance
+                )
+            found_vertices: ShapeList = ShapeList()
+            for point in candidates:
+                new_vertex = Vertex(*point)
+
+                # Skip duplicates early (cheap check)
+                if is_duplicate(new_vertex, found_vertices):
+                    continue
+
+                # Skip edge-edge intersections, but allow corner touches
+                if (
+                    vertex_on_edges(new_vertex, self.edges())
+                    and vertex_on_edges(new_vertex, other.edges())
+                    and not is_duplicate(new_vertex, self.vertices())
+                    and not is_duplicate(new_vertex, other.vertices())
+                ):
+                    continue
+
+                # Filter: only keep vertices that are not boundaries of
+                # higher-dimensional contacts (faces or edges)
+                if not vertex_on_faces(
+                    new_vertex, found_faces
+                ) and not vertex_on_edges(new_vertex, found_edges):
+                    results.append(new_vertex)
+                    found_vertices.append(new_vertex)
 
         # Face + Edge/Vertex: no touch (intersect already covers dim 0)
         # Delegate to other shapes (Compound iterates, others return empty)
@@ -1059,7 +1162,7 @@ class Face(Mixin2D[Any]):
         if self.geom_type == GeomType.CYLINDER:
             # the parametric domain's own bounds are padded where the trim is
             # curved, so the boundary is measured rather than the surface
-            return self._uv_extent(along_u=False)
+            return self._uv_extent(along_u=self._u_runs_along_axis())
         return None
 
     @property
@@ -1236,8 +1339,18 @@ class Face(Mixin2D[Any]):
             face_vertices = flat_face.vertices().sort_by(Axis.Y)
             return face_vertices[-1].Y - face_vertices[0].Y
         if self.geom_type == GeomType.CYLINDER and self.radius is not None:
-            return self._uv_extent(along_u=True)
+            return self._uv_extent(along_u=not self._u_runs_along_axis())
         return None
+
+    def _u_runs_along_axis(self) -> bool:
+        """Does a cylindrical face's u parameter run along its axis rather
+        than around it: which way round a surface is parameterised is the
+        kernel's choice"""
+        found = kernel.surface_type(self.wrapped)
+        step = self.position_at(1, 0.5) - self.position_at(0, 0.5)
+        if step.length < TOLERANCE:
+            return False
+        return abs(step.normalized().dot(Vector(*found.axis).normalized())) > 0.5
 
     def _uv_extent(self, along_u: bool) -> float:
         """The extent of the face's boundary in u or v, measured on the
@@ -1719,6 +1832,35 @@ class Face(Mixin2D[Any]):
 
     # ---- Instance Methods ----
 
+    def _bool_op(
+        self,
+        args: Iterable[Shape],
+        tools: Iterable[Shape],
+        operation: str,
+    ) -> Self | Compound:
+        """A boolean of faces; a cut also takes away what lies on the
+        boundary of a solid cutting it, as upstream's does"""
+        from .composite import Compound  # pylint: disable=import-outside-toplevel
+
+        tools = list(tools)
+        result = super()._bool_op(args, tools, operation)
+        if operation != "cut" or type(self) is not Face:
+            return result
+        faces = _boolean_faces(result)
+        if faces is None:
+            return result
+        record = result._history if result._history is not None else ShapeHistory()
+        trimmed = _off_cutting_solids(faces, tools, record)
+        if trimmed is faces:
+            return result
+        if not trimmed:
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
+        if len(trimmed) == 1:
+            return trimmed[0]._made_by(record)
+        for face in trimmed:
+            face._made_by(record)
+        return Compound(trimmed)._made_by(record)
+
     def center(self, center_of: CenterOf = CenterOf.GEOMETRY) -> Vector:
         """Center of Face
 
@@ -1775,7 +1917,17 @@ class Face(Mixin2D[Any]):
 
         def chamfer(wire: Any, corners: list[int]) -> Any:
             if edge is None:
-                return wire.chamfer_2d(distance, corners, distance2)
+                try:
+                    return wire.chamfer_2d(distance, corners, distance2)
+                except kernel.KernelRefusalError:
+                    # the kernel refuses two cuts that take a whole line
+                    # between them; a loop of lines is cut here instead
+                    cut = None
+                    if distance2 is None or distance2 == distance:
+                        cut = _sheets.straight_chamfer(wire, distance, corners)
+                    if cut is None:
+                        raise
+                    return cut
             # ``distance`` is measured along ``edge``: before the corner or after
             middle = Vector(*_ev.position(kernel.to_free(edge.wrapped), 0.5))
             curves = wire.curves
@@ -2799,6 +2951,56 @@ class Shell(Mixin2D[Any]):
 
     # ---- Instance Methods ----
 
+    def _bool_op(
+        self,
+        args: Iterable[Shape],
+        tools: Iterable[Shape],
+        operation: str,
+    ) -> Self | Compound:
+        """A boolean of shells, its faces sewn back into the shells they make
+
+        The kernel gives the faces of a sheet's boolean one by one; joined
+        where they meet they are a Shell, or a Compound of Shells for pieces
+        apart from each other, as for any other shape. A cut also takes away
+        what lies on the boundary of a solid cutting it, as upstream's does.
+        """
+        from .composite import Compound  # pylint: disable=import-outside-toplevel
+
+        tools = list(tools)
+        result = super()._bool_op(args, tools, operation)
+        faces = _boolean_faces(result)
+        if faces is None:
+            return result
+        record = result._history if result._history is not None else ShapeHistory()
+        trimmed = _off_cutting_solids(faces, tools, record) if operation == "cut" else faces
+        if trimmed is faces and (isinstance(result, Shell) or len(faces) < 2):
+            return result
+        if not trimmed:
+            return Shape._zero_of(self, *Shape._operands(args), *Shape._operands(tools))
+        values = [face.wrapped for face in trimmed]
+        sewn = _sheets.sew(values)
+        if sewn.kind != "sheet":
+            return result
+        record.merge(sewn_record(values, sewn))
+        groups = _edge_connected(list(sewn.faces()))
+        if len(groups) == 1 and len(sewn.shells()) == 1:
+            shells = [Shell(sewn)]
+        else:
+            # each connected group sewn again on its own, a shell standing
+            # alone rather than one of several of one body
+            shells = []
+            for group in groups:
+                apart = [kernel.to_free(face) for face in group]
+                alone = _sheets.sew(apart)
+                record.merge(sewn_record(apart, alone))
+                shells.append(Shell(alone))
+        if len(shells) == 1:
+            return shells[0]._made_by(record)
+        compound = Compound(shells)
+        for shell in shells:
+            shell._made_by(record)
+        return compound._made_by(record)
+
     def _split_parts(self, split_result: Any) -> list[Any]:
         """A split shell is one connected shell, its halves sharing the section
         edges, so the pieces to classify by side are its faces"""
@@ -2809,6 +3011,13 @@ class Shell(Mixin2D[Any]):
         if not parts:
             return parts
         return _sheets.split_sheet(_sheets.sew(parts))
+
+    def _pieces(self, parts: Iterable[Any], history: Any) -> list[Shape]:
+        """A shell's pieces are shells, a piece of one face too"""
+        pieces = [Shell(part)._made_by(history) for part in parts]
+        for piece in pieces:
+            self.copy_attributes_to(piece, ["wrapped", "_NodeMixin__children"])
+        return pieces
 
     def bends(self) -> ShapeList[Face]:
         """The cylindrical faces of this Shell.
@@ -2991,10 +3200,16 @@ class Shell(Mixin2D[Any]):
         shell = cls(sewn)
         if not shell.is_valid:
             raise ValueError("Sheet faces produced an invalid shell")
-        if any(len(edge.faces()) > 2 for edge in sewn.edges()):
+        if any(
+            len(topo_explore_connected_faces(edge, shell)) > 2 for edge in shell.edges()
+        ):
             raise ValueError("Sheet faces produced non-manifold topology")
-        # the kernel's sewing reports no history yet
-        return shell._made_by(None)
+
+        record = ShapeHistory()
+        for earlier in records:
+            record.merge(earlier)
+        record.merge(sewn_record([face.wrapped for face in faces], sewn))
+        return shell._made_by(record)
 
     def flats(self) -> ShapeList[Face]:
         """The planar faces of this Shell.
@@ -3169,8 +3384,6 @@ class Shell(Mixin2D[Any]):
             raise TypeError("sheet_parameters must be a SheetMetalParameters")
         if not self:
             raise ValueError("unfold requires a non-empty Shell")
-        raise gap("unfold", "unfolding a sheet metal shell")
-        # pylint: disable=unreachable
         flat, developments = _unfold_shell(self.wrapped, sheet_parameters)
         face_map: FaceMap[UnfoldedFace] = FaceMap()
         for flat_face, development in developments:
@@ -3178,9 +3391,21 @@ class Shell(Mixin2D[Any]):
         return UnfoldOutput(Shell(flat), face_map)
 
     def center(self) -> Vector:
-        """Center of mass of the shell"""
+        """Center of mass of the shell
+
+        As upstream measures it: the centre of the shell's edges, weighted by
+        their length, each edge counted once for every face it bounds.
+        """
         self._needs_geometry("center")
-        return Vector(*_mass_properties(self.wrapped)["center"])
+        total, moment = 0.0, Vector()
+        for face in self.faces():
+            for edge in face.edges():
+                length = edge.length
+                total += length
+                moment += edge.center(CenterOf.MASS) * length
+        if total == 0:
+            return Vector(*_mass_properties(self.wrapped)["center"])
+        return moment / total
 
     def location_at(
         self,
@@ -3339,13 +3564,87 @@ def _shell_of_faces(faces: list[Any], tolerance: float = TOLERANCE) -> Any:
                 return shell
     sewn = _sheets.sew(faces, tolerance)
     shells = sewn.shells()
-    if len(shells) != 1:
+    if len(shells) != 1 or not _sewn_within(faces, sewn, tolerance):
         raise ValueError("the faces do not sew into one connected shell")
     if any(len(edge.faces()) > 2 for edge in sewn.edges()) or _doubled_edges(
         sewn, tolerance
     ):
         raise ValueError("the faces do not sew into one manifold shell")
     return shells[0] if sewn.kind == "solid" else _shell_value(sewn)
+
+
+def _boolean_faces(result: Any) -> list[Face] | None:
+    """The faces a boolean of faces or shells gave, None for any other
+    result"""
+    from .composite import Compound  # pylint: disable=import-outside-toplevel
+
+    if type(result) is Face or isinstance(result, Shell):
+        return list(result.faces()) if result else []
+    if isinstance(result, Compound):
+        pieces = list(result)
+        if pieces and all(type(p) is Face for p in pieces):
+            return pieces
+    return None
+
+
+def _off_cutting_solids(
+    faces: list[Face], tools: list[Any], record: ShapeHistory
+) -> list[Face]:
+    """Faces with what lies on a planar face of a cutting solid taken away
+
+    The kernel's cut keeps the parts of a face lying on the cutter's
+    boundary; upstream's takes them. Returns ``faces`` itself when nothing
+    lies there, and the record of each cut taken is added to ``record``.
+    """
+    boundary = [
+        tool_face
+        for tool in tools
+        if getattr(tool, "_dim", None) == 3
+        for tool_face in tool.faces()
+        if tool_face.geom_type == GeomType.PLANE
+    ]
+    if not boundary:
+        return faces
+    result: list[Face] = []
+    changed = False
+    for face in faces:
+        pieces = [face]
+        if face.geom_type == GeomType.PLANE:
+            plane = Plane(face)
+            box = face.bounding_box()
+            for tool_face in boundary:
+                normal = tool_face.normal_at(tool_face.center())
+                if abs(abs(normal.dot(plane.z_dir)) - 1) > TOLERANCE:
+                    continue
+                if abs(plane.to_local_coords(tool_face.center()).Z) > TOLERANCE:
+                    continue
+                other = tool_face.bounding_box()
+                if any(
+                    low > high + TOLERANCE
+                    for low, high in (
+                        (box.min.X, other.max.X),
+                        (other.min.X, box.max.X),
+                        (box.min.Y, other.max.Y),
+                        (other.min.Y, box.max.Y),
+                        (box.min.Z, other.max.Z),
+                        (other.min.Z, box.max.Z),
+                    )
+                ):
+                    continue
+                kept: list[Face] = []
+                for piece in pieces:
+                    cut = piece.cut(tool_face)
+                    left = _boolean_faces(cut) or []
+                    if len(left) == 1 and abs(left[0].area - piece.area) <= TOLERANCE:
+                        kept.append(piece)
+                        continue
+                    changed = True
+                    if cut._history is not None:
+                        record.merge(cut._history)
+                    kept.extend(left)
+                pieces = kept
+        result.extend(pieces)
+    return result if changed else faces
 
 
 def _edge_connected(faces: list[Any]) -> list[list[Any]]:
@@ -3367,6 +3666,23 @@ def _edge_connected(faces: list[Any]) -> list[list[Any]]:
     for face in faces:
         groups.setdefault(root(face.index), []).append(face)
     return list(groups.values())
+
+
+def _sewn_within(faces: list[Any], sewn: Any, tolerance: float) -> bool:
+    """Is every corner of the faces still a corner of the sewn body to within
+    ``tolerance``: the kernel's sewing can close a gap a little wider than
+    the tolerance it is given, by moving the corners across it"""
+    points = np.array([v.point for v in sewn.vertices()], dtype=float)
+    if not len(points):
+        return True
+    reach = tolerance * (1 + 1e-9) + 1e-12
+    for face in faces:
+        for body in kernel.bodies(face, "sew"):
+            for vertex in body.vertices():
+                offsets = points - np.asarray(vertex.point, dtype=float)
+                if float(np.min(np.linalg.norm(offsets, axis=1))) > reach:
+                    return False
+    return True
 
 
 def _doubled_edges(body: Any, tolerance: float) -> bool:
@@ -3408,6 +3724,64 @@ def _coincide(first: Face, second: Face) -> bool:
                 if view.project_point(tuple(edge @ (i / 8)), 1e-5) is None:
                     return False
     return True
+
+
+def _common_faces(first: Shape, second: Shape, tolerance: float) -> ShapeList:
+    """The area two 2D shapes share: the common parts of each pair of their
+    faces that lie on one surface (no other pair can share area), so the
+    kernel's sheet boolean only ever sees two faces at a time"""
+    found: ShapeList = ShapeList()
+    for face in first.faces():
+        plane = face.is_planar
+        for other in second.faces():
+            if plane is not None:
+                if other.is_planar is None or not other.is_coplanar(plane):
+                    continue
+                # faces on one plane: the kernel's planar boolean, which takes
+                # loops that share stretches of edge
+                operands = [
+                    kernel.bodies(f.wrapped, "intersect")[0] for f in (face, other)
+                ]
+                try:
+                    common = sc.boolean2d(*operands, "intersect")
+                except KernelGapError:
+                    raise
+                except kernel.KernelError as err:
+                    raise ValueError(
+                        f"The intersect of these faces failed: {err}"
+                    ) from err
+                values = _sheets.like_first(kernel.result_values(common), operands)
+                found.extend(Face(v) for v in values)
+                continue
+            if other.is_planar is not None or not _same_surface(
+                face, other, tolerance
+            ):
+                continue
+            found.extend(face._bool_op_list((face,), (other,), "intersect").expand())
+    return found
+
+
+def _same_surface(first: Face, second: Face, tolerance: float) -> bool:
+    """Might two curved faces share area: does a point of a grid on either
+    lie on the other with the same tangent plane"""
+    if first.geom_type != second.geom_type:
+        return False
+    reach = max(tolerance, 1e-7) * 10
+    for one, two in ((first, second), (second, first)):
+        view = kernel.face_view(one.wrapped)
+        other = kernel.face_view(two.wrapped)
+        (u0, u1), (v0, v1) = view.uv_bounds()
+        for u in np.linspace(0.1, 0.9, 5):
+            for v in np.linspace(0.1, 0.9, 5):
+                uv = (u0 + u * (u1 - u0), v0 + v * (v1 - v0))
+                point, (ou, ov), distance = other.closest_point(view.point_at(*uv))
+                if distance > reach:
+                    continue
+                normal = np.asarray(view.normal_at(*uv))
+                there = np.asarray(other.normal_at(ou, ov))
+                if abs(abs(float(normal @ there)) - 1.0) < 1e-6:
+                    return True
+    return False
 
 
 def _coplanar_shapes(first: Shape, second: Shape) -> bool:

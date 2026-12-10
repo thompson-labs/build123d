@@ -14,11 +14,64 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fontTools.ttLib import TTCollection, TTFont, newTable
+import pytest
 from fontTools.ttLib.tables._f_v_a_r import NamedInstance
-from OCP.TCollection import TCollection_AsciiString
 
 from build123d import available_fonts, FontStyle
 from build123d.text import FONT_ASPECT, FontInfo, FontManager
+
+FONT_RECORD = (
+    "on OpenCASCADE a font is an OCP Font_SystemFont in OCCT's font manager; "
+    "elsewhere a Python record in build123d's own: read through helpers "
+    "that take either"
+)
+
+
+def _font_name(font) -> str:
+    """The name of a font the FontManager returns"""
+    if hasattr(font, "FontName"):
+        return font.FontName().ToCString()
+    return font.name
+
+
+def _font_path(font, style: FontStyle) -> str:
+    """The file of a style of a font the FontManager returns"""
+    if hasattr(font, "FontPath"):
+        return font.FontPath(FONT_ASPECT[style]).ToCString()
+    return font.path(style)
+
+
+def _font_faces(font) -> list[tuple[FontStyle, int]]:
+    """The styles of a font with the position of each in its file"""
+    if hasattr(font, "HasFontAspect"):
+        return [
+            (style, font.FontFaceId(aspect))
+            for style, aspect in FONT_ASPECT.items()
+            if font.HasFontAspect(aspect)
+        ]
+    return [(style, font.face_index(style)) for style in font.styles]
+
+
+def _clear_fonts(manager: FontManager):
+    """Empty the font database"""
+    if hasattr(manager, "manager"):
+        manager.manager.ClearFontDataBase()
+    else:
+        manager.clear()
+
+
+def _remove_singleline_alias(manager: FontManager):
+    if hasattr(manager, "manager"):
+        from OCP.TCollection import (  # pylint: disable=import-outside-toplevel
+            TCollection_AsciiString,
+        )
+
+        manager.manager.RemoveFontAlias(
+            TCollection_AsciiString("singleline"),
+            TCollection_AsciiString("Relief SingleLine Clean"),
+        )
+    else:
+        manager.remove_font_alias("singleline", "Relief SingleLine Clean")
 
 
 class TestFontManager(unittest.TestCase):
@@ -30,10 +83,11 @@ class TestFontManager(unittest.TestCase):
         manager.register_system_fonts()
         manager.__init__()
     
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_persistence(self):
-        """OCP FontMgr expected to persist db over multiple instances"""
+        """The font database is expected to persist over multiple instances"""
         instance1 = FontManager()
-        instance1.manager.ClearFontDataBase()
+        _clear_fonts(instance1)
 
         working_path = Path(__file__).resolve().parent
         src_path = Path("src/build123d")
@@ -46,10 +100,11 @@ class TestFontManager(unittest.TestCase):
         instance2 = FontManager()
         self.assertEqual(instance1.available_fonts(), instance2.available_fonts())
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_register_font(self):
         """Expected to return system font with matching name if it exists"""
         manager = FontManager()
-        manager.manager.ClearFontDataBase()
+        _clear_fonts(manager)
 
         working_path = Path(__file__).resolve().parent
         src_path = Path("src/build123d")
@@ -60,7 +115,7 @@ class TestFontManager(unittest.TestCase):
         font_names = manager.register_font(str(font_path))
 
         result = manager.find_font(font_names[0], FontStyle.REGULAR)
-        self.assertEqual(font_names[0], result.FontName().ToCString())
+        self.assertEqual(font_names[0], _font_name(result))
 
     def test_register_font_collection_with_ttf_extension(self):
         """A collection stored with a .ttf extension should still register.
@@ -100,6 +155,7 @@ class TestFontManager(unittest.TestCase):
         )
         return TTFont(str(font_path))
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_font_faces_keep_their_place_in_a_collection(self):
         """Issue #1485: the second font of a collection is face 1, not face 0."""
         manager = FontManager()
@@ -122,9 +178,9 @@ class TestFontManager(unittest.TestCase):
             (face,) = manager._get_font_faces(
                 collection.fonts[face_index], "two_fonts.ttc", face_index
             )
-            aspect = next(a for a in FONT_ASPECT.values() if face.HasFontAspect(a))
-            self.assertEqual(face.FontFaceId(aspect), face_index)
+            self.assertEqual(_font_faces(face)[0][1], face_index)
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_font_face_of_a_large_family(self):
         """Issue #1485: a font giving its family both ways is named by the full
         family and the full style, so the weights of a family stay apart."""
@@ -139,17 +195,18 @@ class TestFontManager(unittest.TestCase):
             names.setName(value, name_id, 3, 1, 0x409)
             names.setName(value, name_id, 1, 0, 0)
         (face,) = FontManager()._get_font_faces(font, "black.ttf")
-        self.assertEqual(face.FontName().ToCString(), "Family Black")
+        self.assertEqual(_font_name(face), "Family Black")
 
         names.names = [record for record in names.names if record.nameID != 17]
         (face,) = FontManager()._get_font_faces(font, "black.ttf")
-        self.assertEqual(face.FontName().ToCString(), "Family")
+        self.assertEqual(_font_name(face), "Family")
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_font_faces_of_a_variable_font(self):
         """Issue #1485: one face per named instance, numbered from 1 in the
         font's order, however many languages name each instance."""
         font = self._bundled_font(0)
-        family = FontManager()._get_font_faces(font, "plain.ttf")[0].FontName()
+        base = _font_name(FontManager()._get_font_faces(font, "plain.ttf")[0])
 
         names = font["name"]
         for name_id, english, german in (
@@ -171,9 +228,7 @@ class TestFontManager(unittest.TestCase):
         faces = FontManager()._get_font_faces(font, "variable.ttf", 3)
         found = []
         for face in faces:
-            aspect = next(a for a in FONT_ASPECT.values() if face.HasFontAspect(a))
-            found.append((face.FontName().ToCString(), face.FontFaceId(aspect)))
-        base = family.ToCString()
+            found.append((_font_name(face), _font_faces(face)[0][1]))
         self.assertEqual(found[0], (base, 3))
         self.assertEqual(len(found), 3)
         self.assertEqual(
@@ -206,10 +261,11 @@ class TestFontManager(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 manager.register_font(str(missing_font))
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_register_folder(self):
         """Expected to register fonts in folder"""
         manager = FontManager()
-        manager.manager.ClearFontDataBase()
+        _clear_fonts(manager)
 
         working_path = Path(__file__).resolve().parent
         src_path = Path("src/build123d")
@@ -223,12 +279,13 @@ class TestFontManager(unittest.TestCase):
         font_names = manager.register_folder(str(folder_path))
 
         result = manager.find_font(font_names[0], FontStyle.REGULAR)
-        self.assertEqual(font_name, result.FontName().ToCString())
+        self.assertEqual(font_name, _font_name(result))
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_register_folder_skips_corrupt_font(self):
         """A corrupt font does not prevent valid fonts from registering."""
         manager = FontManager()
-        manager.manager.ClearFontDataBase()
+        _clear_fonts(manager)
 
         working_path = Path(__file__).resolve().parent
         src_path = Path("src/build123d")
@@ -247,21 +304,19 @@ class TestFontManager(unittest.TestCase):
 
         self.assertIn(font_name, font_names)
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_register_system_fonts(self):
         """Re-registering the system fonts finds them all again.
 
-        The OCCT font manager is a process wide singleton whose content depends
-        on what ran before (OCCT's own scan, other tests), so both counts are
-        taken from the same reset state.
+        The font database is shared by the whole process and its content
+        depends on what ran before (the first scan, other tests), so both
+        counts are taken from the same reset state.
         """
         manager = FontManager()
 
         def reset_fonts():
-            manager.manager.RemoveFontAlias(
-                TCollection_AsciiString("singleline"),
-                TCollection_AsciiString("Relief SingleLine Clean"),
-            )
-            manager.manager.ClearFontDataBase()
+            _remove_singleline_alias(manager)
+            _clear_fonts(manager)
             manager.register_system_fonts()
             manager.__init__()  # add bundled fonts back in
 
@@ -272,6 +327,7 @@ class TestFontManager(unittest.TestCase):
         self.assertTrue(available_after)
         self.assertGreaterEqual(len(available_after), len(available_before))
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_check_font(self):
         """Expected to return system font with matching path if it exists or None"""
         manager = FontManager()
@@ -285,11 +341,10 @@ class TestFontManager(unittest.TestCase):
         good_font = manager.check_font(str(good_path))
         bad_font = manager.check_font(font_name)
 
-        aspect = FONT_ASPECT[FontStyle.REGULAR]
-
-        self.assertEqual(str(good_path), good_font.FontPath(aspect).ToCString())
+        self.assertEqual(str(good_path), _font_path(good_font, FontStyle.REGULAR))
         self.assertIsNone(bad_font)
 
+    @pytest.mark.differs_valid(reason=FONT_RECORD)
     def test_find_font(self):
         """Expected to return font with matching name if it exists"""
         manager = FontManager()
@@ -298,8 +353,8 @@ class TestFontManager(unittest.TestCase):
         good_font = manager.find_font(good_name, FontStyle.REGULAR)
         bad_font = manager.find_font("build123d", FontStyle.REGULAR)
 
-        self.assertEqual(good_name, good_font.FontName().ToCString())
-        self.assertNotEqual("build123d", bad_font.FontName().ToCString())
+        self.assertEqual(good_name, _font_name(good_font))
+        self.assertNotEqual("build123d", _font_name(bad_font))
 
 
 class TestFontHelpers(unittest.TestCase):

@@ -756,7 +756,7 @@ class TestFacesOfSolids(unittest.TestCase):
     """Faces as the kernel leaves them on a solid, and outlines as the planar
     offset leaves them, rather than shapes wrapped on for the purpose"""
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
+    @pytest.mark.kernel_gap("uv-write", reason="wraps a letter onto a cylinder")
     def test_a_letter_keeps_its_counters(self):
         """The offset of a glyph has dozens of short edges whose ends the
         kernel leaves a little apart; the outline is made good before it is
@@ -856,7 +856,7 @@ class TestFacesOfSolids(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "apex"):
                     pointed.offset_2d(2.0)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
+    @pytest.mark.kernel_gap("uv-write", reason="wraps a letter onto a cone")
     def test_a_kernel_offset_that_comes_back_in_pieces(self):
         """Mitred corners on the splines a wrapped letter unrolls into are
         more than the kernel's offset manages: an error, not a broken face

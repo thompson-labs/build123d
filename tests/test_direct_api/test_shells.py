@@ -50,9 +50,6 @@ class TestShells(unittest.TestCase):
         shell = Shell(face)
         self.assertTrue(shell.is_valid)
 
-    @pytest.mark.kernel_gap(
-        "sew", reason="the kernel's sewing joins edges 1e-5 apart at any tolerance"
-    )
     def test_shell_init_tolerance(self):
         # the lid sits 1e-5 above the box's sides: too far for the default
         # tolerance, within reach of a larger one

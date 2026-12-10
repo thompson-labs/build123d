@@ -75,9 +75,11 @@ from build123d.geometry import (
     VectorLike,
     logger,
 )
-from build123d.text import FONT_ASPECT, FontManager
+from build123d.text import FontFace, FontManager, SystemFont
 
 from .one_d import Edge, Wire, Mixin1D, DrawingViewOutput
+from . import _contacts
+from . import _glyphs
 from . import _kernel as kernel
 from ._kernel import Group, gap
 from .shape_core import (
@@ -93,6 +95,36 @@ from .three_d import Mixin3D, Solid
 from .two_d import Face, Shell
 from .utils import tuplify
 from .zero_d import Vertex
+
+
+def _touching_groups(faces: list[Face]) -> list[list[Face]]:
+    """The faces in groups whose bounding boxes overlap, each group in the
+    order of ``faces``"""
+    boxes = [face.bounding_box(optimal=False) for face in faces]
+    owner = list(range(len(faces)))
+
+    def root(index: int) -> int:
+        while owner[index] != index:
+            owner[index] = owner[owner[index]]
+            index = owner[index]
+        return index
+
+    for i, first in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            second = boxes[j]
+            if (
+                first.min.X <= second.max.X + TOLERANCE
+                and second.min.X <= first.max.X + TOLERANCE
+                and first.min.Y <= second.max.Y + TOLERANCE
+                and second.min.Y <= first.max.Y + TOLERANCE
+                and first.min.Z <= second.max.Z + TOLERANCE
+                and second.min.Z <= first.max.Z + TOLERANCE
+            ):
+                owner[root(j)] = root(i)
+    groups: dict[int, list[Face]] = {}
+    for index, face in enumerate(faces):
+        groups.setdefault(root(index), []).append(face)
+    return list(groups.values())
 
 
 class Compound(Mixin3D[Group]):
@@ -211,7 +243,7 @@ class Compound(Mixin3D[Group]):
         font: str = "Arial",
         font_path: PathLike[str] | str | None = None,
         font_style: FontStyle = FontStyle.REGULAR,
-    ) -> tuple[str, str, Any]:
+    ) -> tuple[str, str, SystemFont]:
         """Resolve a requested font to its name, path, and system font.
 
         Args:
@@ -222,10 +254,26 @@ class Compound(Mixin3D[Group]):
                 Defaults to FontStyle.REGULAR
 
         Returns:
-            tuple[str, str, Font_SystemFont]: resolved font name, resolved font
-                path, and OpenCascade system font
+            tuple[str, str, SystemFont]: resolved font name, resolved font
+                path, and the font as the FontManager knows it
         """
-        raise gap("text", "resolving a font")
+        requested_path = fspath(font_path) if font_path is not None else None
+        manager = FontManager()
+
+        if requested_path and manager.check_font(requested_path):  # pragma: no cover
+            face_names = manager.register_font(requested_path, True, False)
+            selected_name = font if font in face_names else face_names[0]
+        else:
+            selected_name = font
+
+        system_font = manager.find_font(selected_name, font_style)
+        if system_font is None:
+            raise ValueError("No font is available to draw text with")
+        return (
+            system_font.name,
+            system_font.path(font_style),
+            system_font,
+        )
 
     @classmethod
     def make_text(
@@ -277,7 +325,128 @@ class Compound(Mixin3D[Group]):
             )
 
         """
-        raise gap("text", "text")
+        # text placement genuinely has this many independent knobs, and users
+        # keep asking for more rather than fewer
+        # pylint: disable=too-many-arguments, too-many-positional-arguments
+
+        def position_glyph(glyph: Shape, path: Edge | Wire, position: float) -> Shape:
+            """Reposition a glyph shape on provided path
+
+            Local coordinates are used to calculate the position of the shape
+            relative to the path. Global coordinates to position the shape.
+            """
+
+            bbox = glyph.bounding_box()
+            face_bottom_center = Vector((bbox.min.X + bbox.max.X) / 2, 0, 0)
+            relative_position_on_wire = position + face_bottom_center.X / path.length
+            wire_tangent = path.tangent_at(relative_position_on_wire)
+            wire_angle = Vector(1, 0, 0).get_signed_angle(wire_tangent)
+            wire_position = path.position_at(relative_position_on_wire)
+
+            return glyph.translate(wire_position - face_bottom_center).rotate(
+                Axis(wire_position, (0, 0, 1)),
+                -wire_angle,
+            )
+
+        resolved_font, resolved_font_path, system_font = cls.resolve_font(
+            font, font_path, font_style
+        )
+
+        # Validate TextAlign parameters
+        if text_align[0] not in [TextAlign.LEFT, TextAlign.CENTER, TextAlign.RIGHT]:
+            raise ValueError(
+                "Horizontal TextAlign must be LEFT, CENTER, or RIGHT. "
+                f"Got {text_align[0]}"
+            )
+
+        if text_align[1] not in [
+            TextAlign.BOTTOM,
+            TextAlign.CENTER,
+            TextAlign.TOP,
+            TextAlign.TOPFIRSTLINE,
+        ]:
+            raise ValueError(
+                "Vertical TextAlign must be BOTTOM, CENTER, TOP, or TOPFIRSTLINE. "
+                f"Got {text_align[1]}"
+            )
+
+        logger.info(
+            "Creating text with font %s located at %s",
+            resolved_font,
+            resolved_font_path,
+        )
+
+        # Write text to shape
+        path, face_index, slant = system_font.file_for(font_style)
+        font_face = FontFace.open(path, face_index, slant, system_font.single_stroke)
+        text_flat = Compound(
+            Group(_glyphs.text_values(font_face, txt, float(font_size), text_align))
+        )
+
+        # Align the text from the bounding box
+        align_text = tuplify(align, 2)
+        text_flat = text_flat.translate(
+            Vector(*text_flat.bounding_box().to_align_offset(align_text))
+        )
+
+        # Place text on path
+        if text_path:
+            glyphs = text_flat.get_top_level_shapes()
+            text_flat = Compound(
+                [position_glyph(g, text_path, position_on_path) for g in glyphs]
+            )
+
+        def _make_face(edges: Iterable[Edge]) -> Face:
+            face = Face(Wire.combine(edges)[0])
+            if face.normal_at().Z < 0:  # flip up-side-down faces
+                face = -face  # pylint: disable=E1130
+            return face
+
+        # Outline single line text
+        # offset_2d distance is radius, treat single_line_width as diameter/overall height
+        if system_font.single_stroke and single_line_width > 0:
+            try:
+                outline = [
+                    e.offset_2d(single_line_width / 2) for e in text_flat.edges()
+                ]
+            except (RuntimeError, ValueError) as err:
+                # the kernel's offset of an open curve tighter than the width
+                # comes back in pieces, where OCCT trims the loops it makes
+                raise gap(
+                    "offset-2d",
+                    f"outlining strokes {single_line_width} wide",
+                ) from err
+            outline = [_make_face(o.edges()) for o in outline]
+            # The outlines of neighbouring strokes overlap. They are fused without
+            # the fuzzy tolerance that Compound's + applies, as with it the kernel
+            # leaves some of them overlapping instead of merging them.
+            # Strokes that cannot touch are fused apart: the kernel fuses the
+            # few faces of one letter where it may fail on a whole line.
+            pieces: list[Shape] = []
+            for group in _touching_groups(outline):
+                if len(group) > 1:
+                    try:
+                        merged = group[0].fuse(*group[1:])
+                    except ValueError as err:
+                        # the kernel's planar fuse can fail where the round
+                        # ends of two strokes lie on one circle
+                        raise gap(
+                            "stroke-fuse",
+                            "fusing the outlines of strokes that meet at a "
+                            "shared round end",
+                        ) from err
+                    pieces.extend(merged.get_top_level_shapes())
+                else:
+                    pieces.extend(group)
+            text_flat = Compound(pieces)
+            if any([not f.is_valid for f in text_flat.get_top_level_shapes()]):
+                raise ValueError(
+                    "single_line_width "
+                    f"({single_line_width}) is too large for the text and "
+                    "produces invalid faces. Try a smaller width"
+                )
+
+        return text_flat
 
     @classmethod
     def make_triad(cls, axes_scale: float) -> Compound:
@@ -462,6 +631,13 @@ class Compound(Mixin3D[Group]):
                 top = max(d for d in dims if d is not None)
                 if top == 3:
                     middle = Vector(*_mass_properties(single)["center"])
+                elif top == 2:  # the faces' centre, weighted by their area
+                    middle = Shape.combined_center(
+                        Shape.cast(face)
+                        for v in values
+                        if kernel.dimension(v) == top
+                        for face in kernel.entities(v, "Face")
+                    )
                 else:
                     middle = Shape.combined_center(
                         Shape.cast(v) for v in values if kernel.dimension(v) == top
@@ -675,8 +851,9 @@ class Compound(Mixin3D[Group]):
             include_touched: if True, include boundary contacts
                 (only relevant when Solids are involved)
         """
-        # Convert geometry objects
-        other = Shape.as_shape(other)
+        # Convert geometry objects, an Axis or a Plane reaching past the
+        # whole of this shape
+        other = _contacts.bounded(other, self)
 
         self_elements = self._global_elements()
         if not self_elements:

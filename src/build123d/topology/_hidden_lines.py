@@ -46,6 +46,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from .shape_core import Shape
 
 
+# pieces shorter than this are a speck where lines meet, not a line to draw
+_SHORTEST = 1e-5
+
+
 @dataclass
 class ViewLines:
     """The lines of a view, as edges in the view's plane"""
@@ -114,7 +118,7 @@ def view_lines(
         y_axis = Vector(drawing.y_axis)
         offset = (origin.dot(x_axis), origin.dot(y_axis))
         for line in drawing.lines:
-            for piece in line.pieces:
+            for piece in _line_pieces(line.pieces):
                 edges = screen_edges(piece.segments, piece.accuracy, offset)
                 if piece.visibility == "hidden":
                     if piece.covered:
@@ -140,6 +144,51 @@ def view_lines(
             for edge, _forward in _edges_of(value):
                 lines.visible.append(Edge(_flattened(kernel.to_free(edge), frame)))
     return lines
+
+
+@dataclass
+class _Piece:
+    """A run of a drawn line of one visibility"""
+
+    visibility: str
+    covered: bool
+    segments: list
+    accuracy: tuple
+
+
+def _line_pieces(pieces: list) -> list[_Piece]:
+    """The pieces of a drawn line, with an uncertain (covered) piece that
+    lies between hidden pieces of the line, or a hidden piece and the line's
+    end, joined to them as hidden
+
+    A piece of a hidden line that falls on another, visible, line in the
+    view can't be told apart from it by the drawing; it is the line's own
+    continuation, hidden like the rest of it, as OpenCASCADE draws it.
+    """
+    runs: list[_Piece] = []
+    for index, piece in enumerate(pieces):
+        visibility, covered = piece.visibility, piece.covered
+        if covered:
+            before = next((p for p in reversed(pieces[:index]) if not p.covered), None)
+            after = next((p for p in pieces[index + 1 :] if not p.covered), None)
+            sides = [p for p in (before, after) if p is not None]
+            if sides and all(p.visibility == "hidden" for p in sides):
+                visibility, covered = "hidden", False
+        if (
+            runs
+            and runs[-1].visibility == visibility == "hidden"
+            and not runs[-1].covered
+            and not covered
+            and runs[-1].accuracy[0] == piece.accuracy[0]
+        ):
+            last = runs[-1]
+            last.segments = list(last.segments) + list(piece.segments)
+            last.accuracy = (last.accuracy[0], max(last.accuracy[1], piece.accuracy[1]))
+            continue
+        runs.append(
+            _Piece(visibility, covered, list(piece.segments), tuple(piece.accuracy))
+        )
+    return runs
 
 
 def _edges_of(value: Any) -> list:
@@ -190,7 +239,9 @@ def screen_edges(
         # a curve drawn as the polyline through samples of it: one edge
         points = [point(segments[0][1])] + [point(segment[2]) for segment in segments]
         curve = _through_samples(points, accuracy[1])
-        return [] if curve is None else [Edge(curve)]
+        if curve is None or curve.length() <= _SHORTEST:
+            return []
+        return [Edge(curve)]
 
     edges = []
     for run in _conic_runs(segments):
@@ -199,10 +250,15 @@ def screen_edges(
                 curve = _ellipse_arc(run, point)
             else:
                 curve = _segment_curve(run[0], point)
+            if curve is not None:
+                # the kernel can't measure or classify a piece much shorter
+                # than its tolerance; such a piece is invisible in a drawing
+                curve.length()
+                curve.curve_type(1e-7)
         except kernel.KernelError:
             # a piece too small to make an edge of
             continue
-        if curve is not None:
+        if curve is not None and curve.length() > _SHORTEST:
             edges.append(Edge(curve))
     return edges
 

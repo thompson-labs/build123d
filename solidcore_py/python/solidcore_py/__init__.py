@@ -259,3 +259,8 @@ from solidcore_py._core import (  # noqa: E402
 )
 
 __all__ += ["face_closest_point", "face_silhouette_curves", "split_face_by_curves"]
+
+# Where faces meet
+from solidcore_py._core import face_intersections  # noqa: E402
+
+__all__ += ["face_intersections"]

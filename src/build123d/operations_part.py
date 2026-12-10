@@ -37,7 +37,11 @@ from typing_extensions import deprecated
 from build123d.build_enums import GeomType, Hit, Mode, Until, Kind, Side
 from build123d.build_part import BuildPart
 from build123d.geometry import Axis, Plane, Vector, VectorLike
-from build123d.sheet_utils import SheetMetalParameters, material_offsets
+from build123d.sheet_utils import (
+    SheetMetalParameters,
+    material_offsets,
+    side_faces_split,
+)
 from build123d.topology import (
     ShapeHistory,
     Compound,
@@ -844,6 +848,30 @@ def section(
     return Sketch(Compound(new_objects).wrapped)
 
 
+def _thickened(sheet: Shell, depth: float) -> Solid:
+    """A sheet shell thickened in one pass, or else face by face
+
+    The faces of a sheet meet tangentially, so the slab thickened from each
+    meets its neighbours' face to face along their shared edges, and the
+    slabs fuse into the thickened sheet. That is the way taken when the shell
+    can't be thickened whole.
+    """
+    try:
+        return side_faces_split(Solid.thicken(sheet, depth), sheet, depth)
+    except RuntimeError as err:  # including the kernel's gaps
+        faces = sheet.faces()
+        if len(faces) < 2:
+            raise
+        try:
+            slabs = [Solid.thicken(face, depth) for face in faces]
+            solids = slabs[0].fuse(*slabs[1:]).solids()
+        except RuntimeError:
+            raise err from None
+        if len(solids) != 1:
+            raise err
+        return side_faces_split(solids[0], sheet, depth)
+
+
 def _thicken_sheet(sheet: Shell, sheet_parameters: SheetMetalParameters) -> Part:
     """Create sheet material from a reference shell and its parameters.
 
@@ -861,11 +889,11 @@ def _thicken_sheet(sheet: Shell, sheet_parameters: SheetMetalParameters) -> Part
     thickness = sheet_parameters.thickness
     inside, outside = material_offsets(sheet_parameters)
     if outside == 0:  # the reference surface is the outside of the material
-        material = Solid.thicken(sheet, thickness)
+        material = _thickened(sheet, thickness)
     elif inside == 0:  # the reference surface is the inside of the material
-        material = Solid.thicken(sheet, -thickness)
+        material = _thickened(sheet, -thickness)
     else:  # the reference surface lies within the material
-        material = Solid.thicken(sheet.offset(outside), thickness)
+        material = _thickened(sheet.offset(outside), thickness)
 
     part = Part(Compound(material.solids()).wrapped)
     if not part.is_valid or not part.solids():

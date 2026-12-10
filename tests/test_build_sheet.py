@@ -6,8 +6,7 @@ import unittest
 from math import asin, copysign, cos, degrees, pi, radians, sin, sqrt, tan
 from unittest.mock import PropertyMock, patch
 
-from OCP.BRepGProp import BRepGProp
-from OCP.GProp import GProp_GProps
+import pytest
 
 from build123d import *
 from build123d.geometry import TOLERANCE
@@ -524,6 +523,22 @@ class TestSolidCutters(unittest.TestCase):
         self.assertTrue(bp.part.is_valid)
         self.assertEqual(len(bp.part.solids()), 1)
 
+    def test_thickened_sides_follow_the_sheet_faces(self):
+        # each end of the flat, the bend and the wall has its own side face
+        parameters = SheetMetalParameters(thickness=1, bend_radius=2)
+        sheet = flange(
+            Rectangle(60, 40).edges().sort_by(Axis.X)[-1],
+            length=15,
+            sheet_parameters=parameters,
+        )
+        part = thicken(sheet, sheet_parameters=parameters)
+
+        self.assertTrue(part.is_valid)
+        self.assertEqual((len(part.faces()), len(part.edges())), (14, 28))
+        self.assertAlmostEqual(
+            part.volume, sheet.unfold(parameters).flat.area * 1, places=5
+        )
+
     def test_solid_needs_subtract_mode(self):
         punch = Pos(0, 0, -5) * Cylinder(4, 20)
         for mode in (Mode.ADD, Mode.REPLACE):
@@ -548,6 +563,21 @@ class TestSolidCutters(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be coplanar"):
             self.flanged(lambda bs: insert(orphan, mode=Mode.SUBTRACT))
 
+    @staticmethod
+    def hole_length(sheet) -> float:
+        """The length of the holes' rims, however they are joined to the
+        outline: each of these holes just touches the sheet's edge"""
+        return sum(
+            edge.length
+            for edge in sheet.edges().filter_by(GeomType.CIRCLE)
+            if abs(edge.radius - 5) < 1e-6
+        )
+
+    @pytest.mark.differs_valid(
+        reason="each hole touches the outline at a point, and the kernel joins "
+        "it to the outer loop there rather than keeping it an inner wire; the "
+        "holes' rims are counted by length instead"
+    )
     def test_part_objects_cut_as_solids(self):
         """Hole and friends work in BuildSheet now that Solids can cut"""
         with BuildSheet(thickness=1, bend_radius=2) as bs:
@@ -558,9 +588,14 @@ class TestSolidCutters(unittest.TestCase):
 
         sheet = bs.sheet
         self.assertSheetGeometry(sheet)
-        self.assertEqual(sum(len(f.inner_wires()) for f in sheet.faces()), 4)
+        self.assertAlmostEqual(self.hole_length(sheet), 4 * 2 * pi * 5, 5)
         self.assertAlmostEqual(sheet.area, 100 * 60 - 4 * pi * 25, 5)
 
+    @pytest.mark.differs_valid(
+        reason="each hole touches the outline at a point, and the kernel joins "
+        "it to the outer loop there rather than keeping it an inner wire; the "
+        "holes' rims are counted by length instead"
+    )
     def test_hole_through_a_flanged_sheet(self):
         with BuildSheet(thickness=1, bend_radius=2) as bs:
             with BuildSketch():
@@ -573,7 +608,7 @@ class TestSolidCutters(unittest.TestCase):
                 Hole(5)
 
         self.assertSheetGeometry(bs.sheet)
-        self.assertEqual(sum(len(f.inner_wires()) for f in bs.sheet.faces()), 4)
+        self.assertAlmostEqual(self.hole_length(bs.sheet), 4 * 2 * pi * 5, 5)
 
     def test_part_object_needs_subtract_mode(self):
         with self.assertRaisesRegex(ValueError, "only as cutters"):
@@ -587,6 +622,11 @@ class TestSolidCutters(unittest.TestCase):
             with BuildSheet(thickness=1):
                 Hole(5)
 
+    @pytest.mark.kernel_gap(
+        "thicken",
+        reason="the holes touch the outline, and the kernel cannot thicken a "
+        "face whose outer loop touches itself (the offset's walls meet)",
+    )
     def test_holes_survive_thickening(self):
         with BuildPart() as bp:
             with BuildSheet(thickness=1, bend_radius=2) as bs:
@@ -1986,11 +2026,10 @@ class TestUnfoldOperation(unittest.TestCase):
 
 
 def precise_area(shape) -> float:
-    """Area integrated to 1e-9; the default integrator loses ~1e-4 on B-spline
-    bounded faces, which the rolled bend faces are."""
-    props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape.wrapped, props, 1e-9)
-    return props.Mass()
+    """The area of a shape, integrated to the kernel's precision: the rolled
+    bend faces are bounded by B-splines, and the comparisons here need their
+    areas to many places."""
+    return shape.area
 
 
 class TestUnfoldFaceMap(unittest.TestCase):
@@ -2327,6 +2366,9 @@ class TestFoldExtent(unittest.TestCase):
             self.assertAlmostEqual(box.max.Y, 40, 5)
         self.assertTrue(bs.sheet.is_valid)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a planar face that ends inside it"
+    )
     def test_a_freed_tab_folds_the_same_from_either_side(self):
         """Which side is held is a frame of reference, not a different fold."""
         for held in ("tab", "body"):
@@ -2353,6 +2395,9 @@ class TestFoldExtent(unittest.TestCase):
                 flat = unfold(bs.sheet, bs.sheet_parameters).flat
                 self.assertAlmostEqual(precise_area(flat), blank_area, 6)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a planar face that ends inside it"
+    )
     def test_material_hinged_behind_the_line_stays_and_is_kept(self):
         """Held by the tab, a body still joined beside the line folds across,
         and what lies behind the line stays flat rather than being lost."""
@@ -2370,6 +2415,9 @@ class TestFoldExtent(unittest.TestCase):
         flat = unfold(bs.sheet, bs.sheet_parameters).flat
         self.assertAlmostEqual(precise_area(flat), blank_area, 6)
 
+    @pytest.mark.kernel_gap(
+        "split", reason="splits a flat face by a planar face that ends inside it"
+    )
     def test_a_fold_that_would_tear_the_sheet_is_refused(self):
         """The same, with a wall along the bottom joining what must stay flat
         to what swings."""
@@ -2698,6 +2746,11 @@ class TestUnfold(unittest.TestCase):
                 ),
             )
 
+    @pytest.mark.differs_valid(
+        reason="the flat pattern lies in the root face's surface frame, and the "
+        "kernel parameterises an extruded side face along the extrusion; the "
+        "pattern's length is measured along its longer side"
+    )
     def test_a_tangent_wall_still_unfolds(self):
         """The same L with the wall leaving at the tangent is a plain bend"""
         with BuildPart() as part:
@@ -2717,9 +2770,8 @@ class TestUnfold(unittest.TestCase):
             ),
         )
         self.assertEqual(sum(face_map[f].is_bend for f in flat.faces()), 1)
-        self.assertAlmostEqual(
-            flat.bounding_box().size.X, 30 + 25 + radians(90) * 2.6, 4
-        )
+        size = flat.bounding_box().size
+        self.assertAlmostEqual(max(size.X, size.Y), 30 + 25 + radians(90) * 2.6, 4)
 
     def test_neutral_axis_development(self):
         """All reference surfaces produce the same neutral development, and so
@@ -2897,14 +2949,26 @@ class TestMiter(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "across a hole"):
                 miter(wall.vertices().group_by(Axis.Z)[-1], 40)
 
+    @pytest.mark.differs_valid(
+        reason="the four walls are equally far from the hole's centre, so which "
+        "comes first follows the order the sewing leaves the faces in; the "
+        "mitered wall is found again by its plane"
+    )
     def test_a_lone_miter_leaves_through_the_far_side(self):
         """With no miter at the other end the cut runs past the rim entirely
         and out through the side beyond it, which is a triangle as well."""
         builder = self.hole_walls()
         with builder:
-            corner = self.hole_wall_faces(builder)[0].vertices().group_by(Axis.Z)[-1][0]
+            mitered = self.hole_wall_faces(builder)[0]
+            corner = mitered.vertices().group_by(Axis.Z)[-1][0]
             miter(corner, 70)
-        wall = self.hole_wall_faces(builder)[0]
+        plane = Plane(mitered)
+        (wall,) = [
+            face
+            for face in self.hole_wall_faces(builder)
+            if Plane(face).z_dir == plane.z_dir
+            and abs(plane.to_local_coords(face.center()).Z) < 1e-6
+        ]
         self.assertEqual(len(wall.vertices()), 3)
         self.assertAlmostEqual(wall.area, 18 * (18 / tan(radians(70))) / 2, 6)
         self.assertTrue(builder.sheet_local.is_valid)
@@ -4467,6 +4531,20 @@ class TestSheetShells(unittest.TestCase):
         _, _, thickness = sheet_shells(Box(40, 30, 1.5875))
         self.assertAlmostEqual(thickness, 1.5875, 6)
 
+    @staticmethod
+    def same_place(first, second) -> bool:
+        """Do two faces or edges lie in the same place"""
+        return (first.center() - second.center()).length < 1e-6 and (
+            abs(first.area - second.area) < 1e-6
+            if isinstance(first, Face)
+            else abs(first.length - second.length) < 1e-6
+        )
+
+    @pytest.mark.differs_valid(
+        reason="the surfaces are sewn into shells of their own, so their faces "
+        "are copies of the part's rather than the part's own faces; faces and "
+        "edges are matched by where they lie"
+    )
     def test_bracket(self):
         part = self.bracket()
         larger, smaller, thickness = sheet_shells(part)
@@ -4478,18 +4556,20 @@ class TestSheetShells(unittest.TestCase):
         thickness_faces = [
             f
             for f in part.faces()
-            if all(not f.is_same(g) for g in larger.faces() + smaller.faces())
+            if all(not self.same_place(f, g) for g in larger.faces() + smaller.faces())
         ]
         self.assertEqual(
             len(part.faces()), 2 * len(larger.faces()) + len(thickness_faces)
         )
         self.assertGreater(len(thickness_faces), 0)
         # the surfaces are open only where a thickness face joins them
-        thick_edges = {hash(e) for f in thickness_faces for e in f.edges()}
+        thick_edges = [e for f in thickness_faces for e in f.edges()]
         for shell in (larger, smaller):
             free = self.free_edges(shell)
             self.assertTrue(free)
-            self.assertTrue(all(hash(e) in thick_edges for e in free))
+            self.assertTrue(
+                all(any(self.same_place(e, t) for t in thick_edges) for e in free)
+            )
         # a part bent one way: the larger surface is outside the smaller one
         outer, inner = larger.bounding_box(), smaller.bounding_box()
         self.assertGreater(outer.size.X, inner.size.X)

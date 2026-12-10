@@ -140,7 +140,6 @@ class TestVertexConvexity(unittest.TestCase):
 
     # -- corners of a face --
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_the_reflex_corner_of_an_ell(self):
         self.assertEqual(self.kinds(self.ell()).count("CONCAVE"), 1)
         self.assertEqual(self.kinds(self.ell()).count("CONVEX"), 5)
@@ -148,7 +147,6 @@ class TestVertexConvexity(unittest.TestCase):
         self.assertAlmostEqual(inner[0].X, 5.0, 6)
         self.assertAlmostEqual(inner[0].Y, 5.0, 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_a_hole_turns_the_corners_the_other_way(self):
         """An inner wire bounds the same material from the other side, so its
         corners are concave where the outline's are convex."""
@@ -158,7 +156,9 @@ class TestVertexConvexity(unittest.TestCase):
         self.assertEqual(self.kinds(holed).count("CONVEX"), 4)
 
     @pytest.mark.kernel_gap(
-        "convexity", reason="needs the convexity of a vertex at a corner of a face"
+        "seam-vertex",
+        reason="the kernel keeps the cylinder's seam across the cut, and the seam "
+        "vertex on the bottom circle has no single corner to classify",
     )
     def test_a_corner_on_a_curved_face(self):
         """The boundary is followed in the face's own parameters, so a curved
@@ -169,7 +169,6 @@ class TestVertexConvexity(unittest.TestCase):
         for vertex in bitten.vertices().filter_by(Convexity.CONCAVE):
             self.assertAlmostEqual(vertex.Z, 8.0, 6)
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_a_straight_boundary_is_smooth(self):
         """Where two edges meet in line there is no corner."""
         corners = [(0, 0, 0), (5, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
@@ -187,9 +186,6 @@ class TestVertexConvexity(unittest.TestCase):
         self.assertEqual(midpoint.convexity, Convexity.SMOOTH)
         self.assertEqual(self.kinds(face).count("CONVEX"), 4)
 
-    @pytest.mark.kernel_gap(
-        "convexity", reason="needs the convexity of a vertex at a corner of a face"
-    )
     def test_a_vertex_that_is_not_a_corner_is_reported(self):
         """A seam vertex has no single corner in the face's parameters."""
         tube = Solid.make_cylinder(5, 10).faces().filter_by(GeomType.CYLINDER)[0]
@@ -199,9 +195,6 @@ class TestVertexConvexity(unittest.TestCase):
 
     # -- vertices of a solid --
 
-    @pytest.mark.kernel_gap(
-        "convexity", reason="needs the convexity of a vertex at a corner of a face"
-    )
     def test_the_route_decides_the_question(self):
         """Through a face the vertex is a corner of that face; straight off the
         solid it is classified by the creases meeting there."""
@@ -220,7 +213,6 @@ class TestVertexConvexity(unittest.TestCase):
         rim = pocket.vertices().filter_by(Convexity.SADDLE)
         self.assertTrue(all(v.Z == 5 for v in rim))
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_a_saddle_where_convex_and_concave_creases_meet(self):
         """The inner corner of a cross is concave in plan and convex in
         elevation, so the vertex is neither."""
@@ -237,7 +229,6 @@ class TestVertexConvexity(unittest.TestCase):
 
     # -- vertices selected off a sketch --
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
     def test_a_sketch_vertex_is_a_corner_of_the_face_that_holds_it(self):
         """A sketch has no creases; its vertices classify as corners of its
         faces, so selecting from the sketch agrees with selecting from the
@@ -257,7 +248,9 @@ class TestVertexConvexity(unittest.TestCase):
             fillet(corners, 1)
         self.assertEqual(len(sketch.sketch.edges().filter_by(GeomType.CIRCLE)), 4)
 
-    @pytest.mark.kernel_gap("faces", reason="needs Face.make_rect")
+    @pytest.mark.kernel_gap(
+        "shared-vertices", reason="the two faces of the sketch share no vertex values"
+    )
     def test_a_vertex_shared_by_two_faces_of_a_sketch_is_ambiguous(self):
         pair = Sketch(list(Rectangle(4, 2).face().split(Plane.YZ, keep=Keep.BOTH)))
         shared = [v for v in pair.vertices() if abs(v.X) < 1e-6]

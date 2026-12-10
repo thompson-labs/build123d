@@ -665,10 +665,6 @@ Every function the survey found, by file, with its line at `v0.14.0` and its cap
 - `Trace.is_generated` (L367) -> H1
 - `Trace.is_descendant` (L371) -> H1
 
-`src/build123d/topology/kernel.py`
-
-- `list_shapes` (L36) -> V3
-
 `src/build123d/topology/one_d.py`
 
 - `_analyze_wire_fillet_corner` (L286) -> W3
@@ -974,7 +970,6 @@ Every function the survey found, by file, with its line at `v0.14.0` and its cap
 - `_make_topods_shell` (L142) -> F8
 - `_topods_material_side` (L171) -> Q29
 - `_extrude_topods_shape` (L202) -> P2
-- `_make_loft` (L243) -> P4
 - `_make_topods_face_from_wires` (L309) -> F1
 - `_make_topods_face_on_surface` (L369) -> F2
 - `delta` (L404) -> V3

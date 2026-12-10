@@ -355,7 +355,6 @@ class TestBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected exactly one face"):
                 p.face()
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_solid(self):
         s = Box(1, 1, 1).solid()
         self.assertTrue(isinstance(s, Solid))

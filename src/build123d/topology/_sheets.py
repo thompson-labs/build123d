@@ -403,11 +403,36 @@ def loop_wire(loop: Sequence[Any]) -> sc.Wire:
     return binding_wire(Chain(loop))
 
 
+def oriented_loops(face: Any) -> list[list[tuple[sc.Edge, Curve]]]:
+    """A face's loops, the outer one first: each edge in the order the loop
+    runs, with its curve running the way the loop uses it, so that the face's
+    material is on the left of the walk seen down its normal"""
+    view = face if isinstance(face, sc.Face) else kernel.face_view(face)
+    record = json.loads(view.body.to_record_json())
+    edges = view.body.edges()
+    loops = []
+    for loop in record["faces"][view.index]["loops"]:
+        found = []
+        for use in loop.get("edges", []):
+            curve = edges[use["edge"]].to_curve()
+            if not use.get("forward", True):
+                curve = curve.reversed()
+            found.append((edges[use["edge"]], curve))
+        loops.append(found)
+    return loops
+
+
 def face_loops(face: Any) -> list[sc.Wire]:
     """A face's loops as binding Wires, the outer one first, each running
     with the face's material on its left"""
-    view = face if isinstance(face, sc.Face) else kernel.face_view(face)
-    return [loop_wire(loop) for loop in view.loops()]
+    wires = []
+    for loop in oriented_loops(face):
+        curves = [curve for _edge, curve in loop]
+        try:
+            wires.append(sc.Wire(curves, sequence=True))
+        except KernelError:
+            wires.append(binding_wire(curves))
+    return wires
 
 
 def turns_left(wire: sc.Wire, normal: Sequence[float]) -> bool:
@@ -524,11 +549,16 @@ def extruded(value: Any, direction: Any) -> Body:
 def revolved(value: Any, angle: float, axis: Any) -> Body:
     """An edge or wire value revolved ``angle`` radians about an Axis: a sheet"""
     curves = curves_of(value)
+    # the kernel turns by a positive angle; a negative one is the same turn
+    # about the axis the other way round
+    direction = np.asarray(tuple(axis.direction), dtype=float)
+    if angle < 0:
+        angle, direction = -angle, -direction
     try:
         sheet = sc.revolve(
             curves,
             tuple(axis.position),
-            tuple(axis.direction),
+            tuple(direction),
             angle,
             cap=False,
         )
@@ -539,7 +569,7 @@ def revolved(value: Any, angle: float, axis: Any) -> Body:
     # the normal is the direction of turning crossed with the profile's, as
     # it is upstream, whichever way the kernel made it
     origin = np.asarray(tuple(axis.position), dtype=float)
-    turn_axis = np.asarray(tuple(axis.direction), dtype=float)
+    turn_axis = direction
     for curve in curves:
         start, end = curve.interval
         middle = (start + end) / 2
@@ -558,11 +588,16 @@ def revolved(value: Any, angle: float, axis: Any) -> Body:
 
 
 def swept(profile: Any, path: Any, transition: Any = None) -> Body:
-    """A profile edge or wire value swept along a path value: a sheet"""
+    """A profile edge or wire value swept along a path value: a sheet, through
+    the whole path wherever along it the profile sits"""
+    # pylint: disable=import-outside-toplevel
+    from .three_d import _open_section_at_path_start
+
     try:
-        return sc.sweep(
-            curves_of(profile), binding_wire(path).curves, frame="follow", cap=False
+        section, curves = _open_section_at_path_start(
+            curves_of(profile), list(binding_wire(path).curves)
         )
+        return sc.sweep(section, curves, frame="follow", cap=False)
     except KernelGapError:
         raise
     except KernelError as err:
@@ -1186,6 +1221,50 @@ def _joined_pair(one: sc.Curve, other: sc.Curve) -> sc.Curve | None:
             return None
         return sc.Curve.arc_through(one.start_point, one.end_point, other.end_point)
     return None
+
+
+def straight_chamfer(
+    wire: sc.Wire, distance: float, corners: Sequence[int], tolerance: float = 1e-7
+) -> sc.Wire | None:
+    """A closed loop of lines with its corners ``corners`` cut back by
+    ``distance`` along both lines, where two cuts may take the whole of a
+    line between them; None for any other loop, or a cut longer than its
+    line leaves room for
+
+    Corner ``i`` is where line ``i - 1`` meets line ``i``. A line taken whole
+    is left as a zero-length piece for :func:`tidied_loop` to remove.
+    """
+    curves = list(wire.curves)
+    if not wire.is_closed or not curves:
+        return None
+    if any(kernel.curve_type(c).kind != "line" for c in curves):
+        return None
+    starts = [np.asarray(c.start_point, dtype=float) for c in curves]
+    count = len(starts)
+    lengths = [
+        float(np.linalg.norm(starts[(i + 1) % count] - starts[i])) for i in range(count)
+    ]
+    # the length each line loses at its start and at its end
+    taken = [0.0] * count
+    for corner in corners:
+        taken[corner] += distance
+        taken[corner - 1] += distance
+    if any(t > length + tolerance for t, length in zip(taken, lengths)):
+        return None
+    points = []
+    for index, vertex in enumerate(starts):
+        if index in corners:
+            before, after = starts[index - 1], starts[(index + 1) % count]
+            points.append(vertex + (before - vertex) * distance / lengths[index - 1])
+            points.append(vertex + (after - vertex) * distance / lengths[index])
+        else:
+            points.append(vertex)
+    lines = [
+        sc.Curve.line(tuple(points[i]), tuple(points[(i + 1) % len(points)]))
+        for i in range(len(points))
+        if float(np.linalg.norm(points[(i + 1) % len(points)] - points[i])) > tolerance
+    ]
+    return sc.Wire(lines, sequence=True)
 
 
 def tidied_loop(wire: sc.Wire, tolerance: float = 1e-7) -> sc.Wire:

@@ -7,8 +7,7 @@ extrude/revolve/loft/sweep, import and export): read it with
 
 Everything kernel-facing goes through `src/build123d/topology/_kernel.py`
 (imported as `kernel`). Evaluation of edges, wires and faces is in
-`_evaluate.py`. `_occt.py` holds the OCP helpers that modules not yet ported
-still call; ported code never imports it.
+`_evaluate.py`. No module of the package imports OCP.
 
 ## 1. What `.wrapped` holds
 
@@ -251,8 +250,64 @@ a method, add its name to the `ported` set at the bottom of the module.
 | `seam-vertex`, `merge-faces` | a circle's seam vertex kept through a fuse; flat spline faces that `clean()` cannot merge |
 | `extrude-until` | an extrusion stopped by a target it reaches round (walls from the target's outline needed) |
 | `project` | projecting a face onto a shape |
+| `stroke-fuse` | single line text whose stroke outlines the kernel's planar fuse fails on (round ends on one circle) |
 
 Add new ids freely; keep them short and lower-case with hyphens.
+
+### Kernel failures in boolean messages
+
+A boolean the kernel refuses raises `ValueError` (a split, the kernel's
+error itself) whose message ends with the kernel's own account of it, from
+the attributes of the `KernelError` (`shape_core._kernel_failure`): the
+failure kind, the kernel
+routine and its code, and the remedy, e.g. `[failure NotOneFoot; in
+intersect::point_class::...::compute_point_parameters (code 6); no remedy
+named]`. The kernel error stays the `__cause__`. Gap ids used by tests of
+OCCT defects: `fillet-size` (a fillet the kernel builds only smaller),
+`tangent-chain-fillet` (a fillet that does not run on along tangent edges),
+`offset-curve` (an offset curve kept as such).
+
+### Types read from splines, and gaps found by the examples
+
+The kernel stores some exact curves and surfaces as splines: a moved or
+mirrored circle, ellipse or cylinder becomes a rational spline, and
+intersection curves are polynomial. `kernel.curve_type` and
+`kernel.surface_type` read such a spline as the analytic type when it is
+one within `GEOM_TYPE_TOLERANCE`: a rational spline or an intersection
+curve as an ellipse (a conic fitted in its plane, the larger radius
+first), a spline or swept face as a cylinder (an axis from its normals, a
+circle across it). Polynomial splines are not read as ellipses: a cubic
+Bezier can lie within the tolerance of an elliptical arc and is meant as
+a spline. Where a type still differs from upstream the gap is named in the
+scoreboard's `accepted.toml`:
+
+| id | what |
+|---|---|
+| `bezier-type` | the kernel keeps no Bezier kind: a Bezier edge reads `BSPLINE` |
+| `intersection-conic` | a plane and cylinder meet in a polynomial spline, read as `BSPLINE` (or as a circle when the arc is short and flat enough) where upstream has an ellipse |
+| `fillet-tight-arc` | a fillet along a corner arc of smaller radius than the fillet, which the kernel's blend refuses |
+| `draft` | a draft whose faces the kernel cannot offset (its own `KernelGapError`, passed on) |
+
+### Gaps and workarounds found by the documentation scripts
+
+| id | what |
+|---|---|
+| `blend-corner` | a chamfer of edges meeting at an angle whose corner the kernel's blend cannot build (`corner_edges_not_computed`); OCCT builds it |
+| `occt-adaptor` | `Edge.geom_adaptor()`, an OpenCASCADE curve adaptor, which the tutorials' picture scripts use to read a drawn edge's poles |
+
+Where the kernel refuses and the port can do the job itself:
+
+- A 2D chamfer whose cuts at both ends of a line take all of it: the kernel
+  refuses it (`the chamfer takes a whole curve`); for a loop of lines the
+  port cuts the corners itself (`_sheets.straight_chamfer`).
+- Sewing: the kernel can close a gap a little wider than the tolerance it is
+  given (faces 1e-5 apart at 1e-6). `Shell(faces)` checks every corner of
+  the faces against the sewn result and refuses a gap wider than its
+  tolerance, as upstream does.
+- Hidden lines: a piece too short for the kernel to measure or classify
+  (a few microns) is dropped; a piece of a hidden line that falls on a
+  visible line (marked uncertain) is drawn hidden, joined to the rest of its
+  line, as upstream draws it.
 
 ## 8. Test markers
 
@@ -341,6 +396,29 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 - Tangent constructions take an `Axis` as an endless line and solve for
   points, lines and circles analytically; other curve types raise
   `kernel_gap("tangent-constructions")`.
+
+### Wires from loose edges
+
+- `Wire.combine` takes the kernel's chains (`sc.Wire.chains`) and finishes a
+  wire where an edge added after the first brings it back to its start, so
+  a loop with a branch running on from its closing vertex comes out as the
+  closed loop and a wire of the rest, as OCCT's edge connector does
+  (`one_d._closed_loops`). A closed first edge does not finish the wire.
+- A branching wire (`Chain`) is made only of edges that form one connected
+  network; edges that do not reach the branch are fused as separate edges
+  (`one_d._branches`).
+- `clean()` joins neighbouring spline edges that run on without a turn
+  (tangents within 1e-9 rad) into one spline (`one_d._concatenated_splines`).
+- A position or tangent asked beyond the ends of a single circular edge
+  carries on round its circle (`_evaluate._round_circle`): text laid on an
+  arc that is shorter than the text runs past the arc's ends on the circle,
+  as OCCT's circle parameterisation does.
+- A builder's `vertices()` joins the free vertices that coincide: edges added
+  to a builder are fused upstream, which joins the ends that meet, while free
+  curves keep their own ends (`build_common._joined_vertices`).
+- Pieces of a hidden-line drawing shorter than 1e-5 are left out
+  (`_hidden_lines._SHORTEST`): they are where lines meet, and the kernel
+  cannot read the type of a curve that short.
 
 ## 11. Files, meshes and pickles
 
@@ -494,6 +572,86 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
   its speed is: a circle's label can sit over a rational quadratic spline
   (a section through a revolved body, a cylinder's rims), whose speed
   changes along each quarter, so `kernel.has_constant_speed` measures it.
+
+### Where faces meet
+
+`Shape.intersect` and `touch` between faces and shells use
+`sc.face_intersections(body, face, other, other_face)` (in
+`solidcore_py/src/intersections.rs`), the kernel's face/face intersection
+trimmed to both faces: the curves where they cross, as NURBS, and the points
+where they only touch. `topology/_contacts.py` runs it over the face pairs
+whose boxes meet and adds what it leaves out: where a curved face ends on
+the other face (the boundary arc of a cylinder lying on a plane), its edges
+are checked against the other face. Curves against curved faces are sampled
+against the face's closest point, so runs that lie on the face come back as
+edges and crossings as points. Faces that overlap are found apart from
+that: coplanar planar faces by `sc.boolean2d(..., "intersect")`, since the
+3D sheet boolean refuses faces that share stretches of edge; curved faces on
+one surface by a sheet boolean. An `Axis` or a `Plane` operand stands in as
+a long edge or a large square face, sized from the other shape's box
+(`_contacts.bounded`).
+
+### Text
+
+Text is drawn from font outlines read with fontTools (`build123d.text`,
+`topology/_glyphs.py`), following OCCT's `StdPrs_BRepFont` and
+`Font_TextFormatter` so that glyphs, advances and alignment agree with
+upstream:
+
+- Glyphs are read unhinted at 4800 px per em (72 pt at 4800 dpi) in 26.6
+  fixed point with FreeType's rounding, then scaled by `size / 4800`.
+  Quadratic segments (with implied on-curve midpoints) and cubic segments
+  become Bézier curves, straight runs lines; a closing line is added for
+  outline fonts, and single-stroke fonts keep their contours open.
+- Contours are turned counterclockwise and nested even-odd by containment;
+  each outer contour with the holes directly inside it makes a planar face.
+  One face makes a `Face`, several a compound; a single-stroke glyph is a
+  compound of wires.
+- Layout: advances with the `kern` table's pairs (the last character is
+  kerned against itself, as OCCT does), tabs of eight spaces, line spacing
+  from `hhea`, and OCCT's horizontal and vertical alignments.
+- Fonts are found by `FontManager`, which keeps OCCT's font aliases (`arial`
+  → Helvetica, FreeSans, DejaVu Sans, ...), names system fonts by
+  FreeType family and style, and synthesizes italic by a 10 degree shear when
+  a family has no italic face.
+- `single_line_width` outlines strokes with `offset_2d`; a stroke too wide for
+  the kernel's open-curve offset raises `gap("offset-2d")`.
+
+### Sheet metal
+
+`sheet_utils.py`, `operations_sheet.py` and `build_sheet.py` work on kernel
+values only:
+
+- **Development.** A plane develops by a frame fixed by the plane alone
+  (origin the foot of the perpendicular from the world origin, x
+  `_sheets.default_x_dir(normal)`), a cylinder by its recognised axis made
+  canonical (largest component positive, origin nearest the world origin),
+  with x the arc length at the developed radius and y along the axis. The
+  surface's own parameterisation is not used there: the kernel's may run u
+  along a cylinder's axis, and a face rebuilt by a boolean may come back on
+  another frame. Unfold lays the largest flat by its surface frame, as
+  upstream does, and places the rest by their shared edges; only planes and
+  cylinders unfold, the rest is refused with `gap("unfold")`.
+- **Rolling** a developed face back maps its loops onto the cylinder
+  (circles stay exact arcs, other curves are sampled) and trims the surface
+  with `sc.face_on_surface`. That face carries a loose tolerance and
+  `sc.sew` takes the tolerance of the first body it sews, so the rolled face
+  is given its carrier's tolerance first (`_with_tolerance_of`).
+- **Sewing** keeps no record; `history.sewn_record` reads one from the
+  geometry (faces by centre and area, edges by lying on one another), and
+  `_in_sheet` finds an edge or face of an older sheet in the current one by
+  its geometry, so a selection made before an operation still applies.
+- **Booleans of shells** resew their faces into shells, and a cut also
+  removes the faces lying on a cutter's boundary (`Shell._bool_op`,
+  `Face._bool_op`). A shell's split pieces are shells.
+- **Thickening** tries `sc.thicken` on the whole sheet, else thickens it
+  face by face and fuses the slabs. The kernel merges the coplanar side
+  faces of a flat and the bend beside it; `side_faces_split` imprints them
+  apart again along the lines where the sheet's faces meet its rim.
+- **Gaps met:** `split` (a face split by a surface), `section` (coplanar
+  faces touching along an edge, two cylinders), `thicken` (a sheet whose
+  walls meet once offset), `history` (what an operation did to a vertex)
+  and `unfold`.
 
 ## 13. Shape history (`Select.LAST` / `Select.NEW`)
 

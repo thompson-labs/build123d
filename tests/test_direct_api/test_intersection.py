@@ -847,6 +847,9 @@ class TestTouchMethod:
         # Inside is not a touch - touch is boundary contact only
         assert len(result) == 0
 
+    @pytest.mark.kernel_gap(
+        "unbounded-face", reason="makes a Face of a whole Plane, which has no bounds"
+    )
     def test_shell_tangent_touch(self):
         """Shell.touch(Face) for tangent contact (sphere touching plane)."""
         # Create a hemisphere shell
@@ -1157,6 +1160,7 @@ class TestConvertToShapes:
 class TestEmptyCompoundIntersect:
     """Tests for Compound._intersect() edge cases to cover composite.py line 741."""
 
+    @pytest.mark.occt_only(reason="builds an empty OCP TopoDS_Compound")
     def test_empty_compound_intersect(self):
         """Empty Compound.intersect() returns None.
 
@@ -1175,6 +1179,7 @@ class TestEmptyCompoundIntersect:
         result = empty.intersect(box)
         assert result == []
 
+    @pytest.mark.occt_only(reason="builds an empty OCP TopoDS_Compound")
     def test_empty_compound_intersect_with_face(self):
         """Empty Compound.intersect(Face) returns None."""
         from OCP.TopoDS import TopoDS_Compound

@@ -55,7 +55,6 @@ from build123d.topology import (
 
 
 class TestCompound(unittest.TestCase):
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_make_text(self):
         arc = Edge.make_three_point_arc((-50, 0, 0), (0, 20, 0), (50, 0, 0))
         text = Compound.make_text("test", 10, text_path=arc)
@@ -114,7 +113,6 @@ class TestCompound(unittest.TestCase):
         with self.assertRaises(ValueError):
             test_compound.center(CenterOf.GEOMETRY)
 
-    @pytest.mark.kernel_gap("text", reason="needs text")
     def test_triad(self):
         triad = Compound.make_triad(10)
         bbox = triad.bounding_box()
@@ -468,6 +466,22 @@ class TestCompoundTreeLocation(unittest.TestCase):
         source.children[0].parent = target
         self.assert_in_place(source, source_marker)
         self.assert_in_place(target, target_marker)
+
+
+class TestMovedCompoundSharing(unittest.TestCase):
+    """Moving a compound keeps the edges it shares with a part shared"""
+
+    def test_part_and_its_edges(self):
+        box = Box(1, 1, 1)
+        compound = Compound([box] + box.edges()[:3])
+        self.assertEqual(len(compound.edges()), 12)
+        for moved in (
+            compound.moved(Location((-20, -20))),
+            Pos(1, 2) * compound,
+            Compound([box] + box.edges()[:3]).move(Location((5, 0, 0))),
+        ):
+            self.assertEqual(len(moved.edges()), 12)
+            self.assertEqual(len(moved.vertices()), 8)
 
 
 if __name__ == "__main__":

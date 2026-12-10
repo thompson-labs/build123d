@@ -58,7 +58,14 @@ from build123d.build_sketch import BuildSketch
 from build123d.exporters3d import export_stl
 from build123d.geometry import Axis, Location, Plane, Pos, Rot, Rotation, Vector
 from build123d.importers import import_stl
-from build123d.objects_curve import JernArc, Line, Polyline, Spline, ThreePointArc
+from build123d.objects_curve import (
+    CenterArc,
+    JernArc,
+    Line,
+    Polyline,
+    Spline,
+    ThreePointArc,
+)
 from build123d.objects_part import Box, Cone, Cylinder, Sphere, Torus
 from build123d.objects_sketch import (
     Circle,
@@ -66,10 +73,11 @@ from build123d.objects_sketch import (
     Polygon,
     Rectangle,
     RegularPolygon,
+    SlotOverall,
     Text,
     Triangle,
 )
-from build123d.operations_generic import fillet, offset
+from build123d.operations_generic import fillet, mirror, offset
 from build123d.operations_part import extrude
 from build123d.operations_sketch import make_face
 from build123d.topology import (
@@ -2137,6 +2145,65 @@ class TestShellValidation(unittest.TestCase):
     def test_negate_rejects_an_empty_face(self):
         with self.assertRaisesRegex(ValueError, "Invalid Shape"):
             -Face()
+
+
+class TestFaceSweepThroughProfile(unittest.TestCase):
+    """An edge swept along a path that runs through it, not from it, makes a
+    surface along the whole path, through the edge where it is"""
+
+    def check(self, profile, path, low, high, area):
+        face = Face.sweep(profile, path)
+        box = face.bounding_box()
+        self.assertAlmostEqual(face.area, area, 4)
+        for got, want in zip((*box.min, *box.max), (*low, *high)):
+            self.assertAlmostEqual(got, want, 4)
+
+    def test_straight_path(self):
+        profile = Rot(90) * CenterArc((0, 0), 2, 0, 180)
+        self.check(profile, Line((0, 2), (0, -2)), (-2, -2, 0), (2, 2, 2), 8 * math.pi)
+
+    def test_line_across_a_line(self):
+        profile = Line((-1, 0), (1, 0))
+        self.check(profile, Line((0, 2), (0, -2)), (-1, -2, 0), (1, 2, 0), 8)
+
+    def test_curved_path(self):
+        profile = Rot(90) * CenterArc((0, 0), 2, 0, 180)
+        path = CenterArc((5, 0), 5, 90, 180)
+        self.check(profile, path, (-2, -7, 0), (5, 7, 2), 10 * math.pi**2)
+
+
+class TestFaceCylinderType(unittest.TestCase):
+    """The side of an arc stays a CYLINDER through mirroring and fusing"""
+
+    def test_mirrored_slot_ends(self):
+        with BuildSketch() as plan:
+            Rectangle(10, 10)
+            with Locations((5, 0)):
+                SlotOverall(190, 66, rotation=90)
+            mirror(about=Plane.YZ)
+        part = extrude(plan.sketch, 16)
+        curved = [f for f in part.faces() if f.geom_type != GeomType.PLANE]
+        self.assertEqual(len(curved), 4)
+        for face in curved:
+            self.assertEqual(face.geom_type, GeomType.CYLINDER)
+            self.assertAlmostEqual(face.radius, 33, 5)
+            self.assertAlmostEqual(abs(face.axis_of_rotation.direction.Z), 1, 6)
+
+    def test_spline_extrusion_is_not_a_cylinder(self):
+        edge = Spline((0, 0), (2, 1), (4, 0), (6, 2))
+        face = Face.extrude(edge, (0, 0, 3))
+        self.assertNotEqual(face.geom_type, GeomType.CYLINDER)
+
+
+class TestFaceExtrudeEllipticalArc(unittest.TestCase):
+    def test_extrude_elliptical_arc(self):
+        arc = Edge.make_ellipse(45, 30, start_angle=310, end_angle=230)
+        face = Face.extrude(arc, (0, 0, 50))
+        self.assertAlmostEqual(face.area, arc.length * 50, delta=1e-3 * face.area)
+        bbox = face.bounding_box()
+        self.assertAlmostEqual(bbox.min.X, -45, 5)
+        self.assertAlmostEqual(bbox.max.X, 45, 5)
+        self.assertAlmostEqual(bbox.max.Z, 50, 5)
 
 
 if __name__ == "__main__":
