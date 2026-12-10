@@ -451,6 +451,11 @@ def drawing_view(
     visible = one_d._merge_edges(
         one_d._drop_subset_edges(visible, None, tolerance), tolerance
     )
+    # A hidden line comes in more pieces than OpenCASCADE draws it in (split
+    # where the kernel's edge is, as at a seam), so its pieces are joined
+    # before those under a visible line are dropped: a line hidden along part
+    # of a visible one is drawn whole, as upstream draws it.
+    hidden = one_d._merge_edges(hidden, tolerance)
     hidden = one_d._drop_subset_edges(hidden, visible, tolerance)
     hidden = one_d._merge_edges(hidden, tolerance)
     return one_d.DrawingViewOutput(ShapeList(visible), ShapeList(hidden))
