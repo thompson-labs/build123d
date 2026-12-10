@@ -385,6 +385,12 @@ class Mixin3D(Shape[TOPODS]):
                     # asked where there is such a corner: it costs the kernel
                     # time on every chamfer
                     options["chamfer_corner"] = "facet"
+                else:
+                    # where two rounds meet at a sharp edge they do not round
+                    # and their mitre can't be joined, as at the rim of a
+                    # D-shaped hole, let the kernel turn them round the edge
+                    # as OCCT does; a blend whose mitre builds is unchanged
+                    options["turn"] = "mitre_first"
             else:
                 sides = []
                 for view in edges_here:

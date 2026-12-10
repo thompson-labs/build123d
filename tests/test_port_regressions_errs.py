@@ -42,3 +42,28 @@ class TestSweepFold:
             sweep(_section(path, 0.7), path=path)
         assert info.value.operation == "sweep-fold"
         assert "radius 0.374 " in str(info.value)
+
+
+class TestRoundsTurningRoundAnEdge:
+    def test_rim_of_d_shaped_hole(self):
+        """Rounding both rim edges of a D-shaped hole: the two rounds meet at
+        the sharp edge between the hole's flat and its curved wall, which is
+        not rounded. Their mitre can't be joined there; turned round the
+        edge, as OCCT does, the round builds."""
+        radius, flat = 1.03, 0.75
+        half = math.sqrt(radius**2 - flat**2)
+        d_shape = Wire(
+            [
+                Edge.make_three_point_arc((flat, half, 0), (-radius, 0, 0), (flat, -half, 0)),
+                Edge.make_line((flat, -half, 0), (flat, half, 0)),
+            ]
+        )
+        disc = Cylinder(3.55, 1.45)
+        disc -= Pos(0, 0, -1) * extrude(Face(d_shape), amount=3)
+        rim = [e for e in disc.edges() if abs(e.center().Z - 0.725) < 1e-6 and e.length < 7]
+        assert len(rim) == 2
+        rounded = disc.fillet(0.1, rim)
+        assert rounded.is_valid
+        # OCCT's volume for the same round
+        assert rounded.volume == pytest.approx(52.9556075, rel=1e-6)
+        assert rounded.volume < disc.volume

@@ -319,8 +319,11 @@ refusal of its input (`error_class` `defect`, or the failure kinds
 `kernel.gap("boolean", ...)` with the kernel's account of the failure, and
 `extrude(until=...)` raises `gap("extrude-until", ...)` for such a failure
 in its boolean with the target. Other boolean failures stay `ValueError`,
-as above. `Solid.fillet` raises `gap("blend-corner", ...)` when the
-kernel cannot join a corner (`corner_edges_not_computed`), and
+as above. `Solid.fillet` asks the kernel for `turn="mitre_first"`: rounds
+that meet at a sharp edge they do not round are mitred where the mitre
+builds, and otherwise turned round the edge (the rim of a D-shaped hole),
+as OCCT builds them. It raises `gap("blend-corner", ...)` when the
+kernel still cannot join a corner (`corner_edges_not_computed`), and
 `gap("fillet-size", ...)` when the kernel refuses a round along edges that
 close into smooth loops although the radius fits every face beside them
 (within each face's curvature radius and its width, twice its area over
