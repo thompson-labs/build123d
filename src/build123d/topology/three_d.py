@@ -2803,7 +2803,8 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
 
     As OpenCASCADE does, the sections are divided at the angles of each
     other's vertices about their centres, and each wall is ruled between
-    the pieces that face each other, a circular piece by its angle. The
+    the pieces that face each other, a line by its length and a circular
+    piece by its angle. The
     kernel's skin can't be given the divided sections whole: it pairs their
     corners itself and joins the pieces of a smooth run back up, which
     twists the loft. So each wall is lofted on its own and the walls are
@@ -2812,7 +2813,15 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     if len(sections) != 2:
         _refuse_unmatched_sections(sections)
     divided = _compatible_sections(sections)
-    loops = [[_angular(c) for c in loop] for loop in divided]
+    loops = [list(loop) for loop in divided]
+    for i, (first, second) in enumerate(zip(*divided)):
+        kinds = [c.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind for c in (first, second)]
+        if kinds == ["circle", "line"]:
+            loops[1][i] = _following(second, first)
+        elif kinds == ["line", "circle"]:
+            loops[0][i] = _following(first, second)
+        elif "circle" in kinds:
+            loops[0][i], loops[1][i] = _angular(first), _angular(second)
     walls = [
         _build("loft", ValueError, sc.loft, [[a], [b]], ruled=True, cap=False)
         for a, b in zip(*loops)
@@ -2823,6 +2832,70 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     if unsewn or (filled and body.kind != "solid"):
         raise ValueError("loft failed: the walls of the loft did not join up")
     return body
+
+
+def _arc_turning(arc: kernel.Curve, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Parameters spread evenly over a circular arc, and the fraction of its
+    angle the arc has turned through at each"""
+    found = arc.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    centre = np.asarray(found.origin, dtype=float)
+    axis = np.asarray(found.axis, dtype=float)
+    low, high = arc.interval
+    params = np.linspace(low, high, count + 1)
+    start = np.asarray(arc.point_at(low), dtype=float) - centre
+    across = np.cross(axis, start)
+    angles = np.unwrap(
+        [
+            math.atan2(float(offset @ across), float(offset @ start))
+            for offset in (np.asarray(arc.point_at(t), dtype=float) - centre for t in params)
+        ]
+    )
+    return params, (angles - angles[0]) / (angles[-1] - angles[0])
+
+
+def _following(line: kernel.Curve, arc: kernel.Curve) -> kernel.Curve:
+    """A line as a straight spline on the arc's parameters, at each of them
+    as far along the line as the arc has turned: a wall ruled between them
+    pairs points as OpenCASCADE's does, by the length of the line and the
+    angle of the arc"""
+    params, turned = _arc_turning(arc, 256)
+    low, high = arc.interval
+    spans, degree = 16, 3
+    inner = list(np.linspace(low, high, spans + 1)[1:-1])
+    knots = [low] * (degree + 1) + inner + [high] * (degree + 1)
+    basis = np.array([_bspline_basis(knots, degree, t) for t in params])
+    fractions = np.linalg.lstsq(basis, turned, rcond=None)[0]
+    fractions[0], fractions[-1] = 0.0, 1.0
+    start = np.asarray(line.start_point, dtype=float)
+    chord = np.asarray(line.end_point, dtype=float) - start
+    poles = [tuple(float(v) for v in start + chord * f) for f in fractions]
+    return sc.Curve.bspline(poles, [float(k) for k in knots])
+
+
+def _bspline_basis(knots: list[float], degree: int, t: float) -> list[float]:
+    """The values at ``t`` of the B-spline basis functions on ``knots``"""
+    count = len(knots) - degree - 1
+    # the span holding t; the last span holds the end
+    span = degree
+    while span < count - 1 and t >= knots[span + 1]:
+        span += 1
+    values = [0.0] * (degree + 1)
+    values[0] = 1.0
+    left = [0.0] * (degree + 1)
+    right = [0.0] * (degree + 1)
+    for j in range(1, degree + 1):
+        left[j] = t - knots[span + 1 - j]
+        right[j] = knots[span + j] - t
+        saved = 0.0
+        for r in range(j):
+            term = values[r] / (right[r + 1] + left[j - r])
+            values[r] = saved + right[r + 1] * term
+            saved = left[j - r] * term
+        values[j] = saved
+    row = [0.0] * count
+    for r in range(degree + 1):
+        row[span - degree + r] = values[r]
+    return row
 
 
 def _angular(curve: kernel.Curve) -> kernel.Curve:

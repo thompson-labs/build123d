@@ -180,7 +180,8 @@ class TestDrawingViewOverlaps(unittest.TestCase):
 
     @pytest.mark.differs_valid(
         reason="the kernel's loft splits its sides into more faces, so the view "
-        "has more lines; every one of them is still a line or the ellipse"
+        "has more lines; every one of them is still a line, and the loft keeps "
+        "the circle a circle, which a view from above draws as a circle"
     )
     def test_edges_are_analytic(self):
         """Straight and elliptical edges do not come back as splines"""
@@ -190,7 +191,9 @@ class TestDrawingViewOverlaps(unittest.TestCase):
         self.assertEqual(len(hidden), 0)
         kinds = [e.geom_type for e in visible]
         self.assertEqual(kinds.count(GeomType.LINE), len(kinds) - 1)
-        self.assertEqual(kinds.count(GeomType.ELLIPSE), 1)
+        self.assertEqual(
+            kinds.count(GeomType.ELLIPSE) + kinds.count(GeomType.CIRCLE), 1
+        )
 
         # a silhouette that is none of those stays a spline
         torus = Solid.make_torus(10, 3)

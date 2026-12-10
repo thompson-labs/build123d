@@ -510,7 +510,6 @@ class TestPlane(unittest.TestCase):
             "Plane: (origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 0, 1))",
         )
 
-    @pytest.mark.kernel_gap("faces", reason="needs a face from wires")
     def test_shift_origin_axis(self):
         cyl = Cylinder(1, 2, align=Align.MIN)
         top = cyl.faces().sort_by(Axis.Z)[-1]
