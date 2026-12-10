@@ -613,9 +613,14 @@ class TestSketchObjectCutters(unittest.TestCase):
     def flanged_tray() -> BuildSheet:
         bs = BuildSheet(thickness=1, bend_radius=2)
         bs.__enter__()
-        with BuildSketch():
-            Rectangle(100, 60)
-        flange(bs.edges().sort_by(Axis.X)[-1], length=20)
+        try:
+            with BuildSketch():
+                Rectangle(100, 60)
+            flange(bs.edges().sort_by(Axis.X)[-1], length=20)
+        except BaseException as err:
+            # leave no builder active for the tests that follow
+            bs.__exit__(type(err), err, err.__traceback__)
+            raise
         return bs
 
     def test_a_sketch_object_cuts_a_hole(self):
