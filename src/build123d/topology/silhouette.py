@@ -11,12 +11,12 @@ desc:
     fragments that face the viewer, and the shadows faces and curves cast on
     a plane. Internal; the projection operations build on these.
 
-    The contour of each face comes from the kernel's Contap_Contour, the
-    engine behind its hidden-line removal, as exact points carrying their
-    surface parameters, or as a line or circle on an analytic surface. The
-    points are written onto the face through a UVFrame so that the edge lies
-    on the surface exactly, which the kernel's own outline edges, fitted a
-    few parts in ten thousand off a torus or a B-spline surface, do not.
+    The contour of each face comes from the kernel's silhouette tracer, which
+    walks the curves where the surface's normal is square to the line of
+    sight and fits them within a millionth of the surface; a sphere's is the
+    exact circle. The traced curves cover the surface's parameter box, so
+    they are cut down to the face's own material. Faces are split along them
+    by the kernel's merge of curves on a surface.
 
 license:
 
@@ -38,57 +38,43 @@ license:
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
-from math import pi
-from typing import TYPE_CHECKING, cast
+from math import sqrt
+from typing import TYPE_CHECKING, Any, cast
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Splitter
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
-from OCP.BRepTopAdaptor import BRepTopAdaptor_TopolTool
-from OCP.Contap import Contap_Contour, Contap_IType, Contap_Line
-from OCP.collections import List_TopoDS_Shape
-from OCP.gp import gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Shell, TopoDS_Vertex
+import numpy as np
 
 from build123d.build_enums import GeomType
 from build123d.geometry import (
     TOLERANCE,
     Axis,
-    BoundBox,
     Location,
-    Matrix,
     Plane,
     Vector,
     VectorLike,
 )
 
-from .history import ShapeHistory
+from .history import KEPT, MODIFIED, ShapeHistory, _key
 from . import _kernel as kernel
+from . import _sheets
+from ._kernel import sc
 from .one_d import Edge, Wire, _curve_of, _projected_along
-from ._occt import (
-    _sew_topods_faces,
-    _topods_entities,
-    downcast,
-    get_top_level_topods_shapes,
-)
 from .shape_core import Shape, ShapeList
-from .utils import (
-    _extrude_topods_shape,
-    _make_topods_compound_from_shapes,
-    find_max_dimension,
-)
-from .uv_write import UVFrame
+from .utils import find_max_dimension
 from .zero_d import Vertex
 
 if TYPE_CHECKING:  # pragma: no cover
     from .two_d import Face, Shell
 
+_TRACE_TOLERANCE = 1e-7
+"""How near the surface the kernel's silhouette tracer fits a contour"""
 
-def _as_face(obj: TopoDS_Face) -> Face:
+_ON_FACE = 1e-6
+"""How near a face a point of a traced contour is to be on its material"""
+
+
+def _as_face(obj: Any) -> Face:
     """The kernel face wrapped. Faces are made through the class registry
     rather than by importing ``Face``, so that this module sits below two_d
     and the Face methods built on it can import it."""
@@ -131,93 +117,115 @@ class Viewer:
         assert self.eye is not None
         return (Vector(point) - self.eye).normalized()
 
-    def contour(self) -> Contap_Contour:
-        """The kernel's contour finder for this view."""
-        if self.direction is not None:
-            return Contap_Contour(gp_Vec(*self.direction))
-        assert self.eye is not None
-        return Contap_Contour(gp_Pnt(*self.eye))
-
 
 def contour_edges(face: Face, viewer: Viewer) -> ShapeList[Edge]:
     """The contour of ``face`` for the view, as edges on its surface.
 
     The contour is where the surface normal is perpendicular to the viewing
-    direction. The kernel walks it as points with their (u, v) on the surface,
-    already cut at the surface's seams and the face's boundary, or names the
-    line or circle it is on an analytic surface. Walking lines are
-    interpolated on the uv plane and written onto the face, so the edge's
-    pcurve is the contour itself; lines and circles are built from the
-    geometry, trimmed between the ends the kernel found.
+    direction. The kernel's silhouette tracer walks it over the surface's
+    parameter box and fits each curve within a millionth of the surface; the
+    curves are then cut down to the face's material, so that a hole in the
+    face takes its part of the contour with it. A sphere's contour is a
+    circle and is built as one. A plane has none.
     """
-    adaptor = BRepAdaptor_Surface(face.wrapped)
-    finder = viewer.contour()
-    finder.Perform(adaptor, BRepTopAdaptor_TopolTool(adaptor))
-    if finder.IsEmpty():
+    if face.is_empty or face.is_planar is not None:
         return ShapeList()
-
-    frame: UVFrame | None = None
+    view = kernel.face_view(face.wrapped)
+    exact = _sphere_contour(view, viewer)
+    if exact is not None:
+        curves = exact
+    else:
+        if viewer.direction is not None:
+            looking, perspective = tuple(viewer.direction), False
+        else:
+            assert viewer.eye is not None
+            looking, perspective = tuple(viewer.eye), True
+        curves = sc.face_silhouette_curves(
+            view.body, view.index, looking, perspective, _TRACE_TOLERANCE
+        )
     edges: ShapeList[Edge] = ShapeList()
-    for index in range(1, finder.NbLines() + 1):
-        line = finder.Line(index)
-        kind = line.TypeContour()
-        if kind == Contap_IType.Contap_Walking:
-            if frame is None:
-                frame = UVFrame(face, Matrix())
-            uv_points = _walking_points(line)
-            if len(uv_points) < 2:
-                continue
-            closed = (Vector(uv_points[0]) - Vector(uv_points[-1])).length < TOLERANCE
-            if closed:
-                uv_points.pop()
-            if len(uv_points) < 2:
-                continue
-            edges.append(frame.write_edge(Edge.make_spline(uv_points, periodic=closed)))
-        elif kind in (Contap_IType.Contap_Lin, Contap_IType.Contap_Circle):
-            edges.extend(_analytic_edges(line, kind))
-        # a Contap_Restriction runs along the face boundary: nothing to split
+    for curve in curves:
+        for piece in _on_the_face(view, curve):
+            edges.append(Edge(piece))
     return edges
 
 
-def _walking_points(line: Contap_Line) -> list[VectorLike]:
-    """The (u, v) points of a walking line on the uv plane, consecutive
-    duplicates dropped."""
-    points: list[Vector] = []
-    for index in range(1, line.NbPnts() + 1):
-        u, v = line.Point(index).Parameters()[-2:]
-        point = Vector(u, v, 0)
-        if not points or (point - points[-1]).length > TOLERANCE:
-            points.append(point)
-    return list(points)
+def _sphere_contour(view: Any, viewer: Viewer) -> list[Any] | None:
+    """The contour of a spherical face, the circle where the cone of sight
+    touches the sphere; None for any other surface or an eye inside it"""
+    found = view.surface_type(1e-9)
+    if found.kind != "sphere" or found.origin is None or found.radius is None:
+        return None
+    centre = np.asarray(found.origin, dtype=float)
+    radius = float(found.radius)
+    if viewer.direction is not None:
+        normal = np.asarray(tuple(viewer.direction), dtype=float)
+        middle, ring = centre, radius
+    else:
+        assert viewer.eye is not None
+        offset = np.asarray(tuple(viewer.eye), dtype=float) - centre
+        distance = float(np.linalg.norm(offset))
+        if distance <= radius * (1 + 1e-9):
+            return None
+        normal = offset / distance
+        middle = centre + normal * (radius * radius / distance)
+        ring = radius * sqrt(1 - (radius / distance) ** 2)
+    normal = normal / np.linalg.norm(normal)
+    x_dir = np.cross(normal, (0.0, 0.0, 1.0))
+    if np.linalg.norm(x_dir) < 1e-9:
+        x_dir = np.cross(normal, (1.0, 0.0, 0.0))
+    x_dir /= np.linalg.norm(x_dir)
+    return [sc.Curve.circle(tuple(middle), tuple(normal), tuple(x_dir), ring)]
 
 
-def _analytic_edges(line: Contap_Line, kind: Contap_IType) -> list[Edge]:
-    """A contour on a line or circle, between the ends the kernel found; a
-    circle whose ends meet, or without ends, is whole."""
-    parameters = sorted(
-        line.Vertex(index).ParameterOnLine() for index in range(1, line.NbVertex() + 1)
-    )
-    span = parameters[-1] - parameters[0] if len(parameters) >= 2 else 0.0
-    if kind == Contap_IType.Contap_Lin:
-        if span < TOLERANCE:
-            return []
-        return [
-            Edge(
-                BRepBuilderAPI_MakeEdge(
-                    line.Line(), parameters[0], parameters[-1]
-                ).Edge()
-            )
-        ]
-    circle = line.Circle()
-    start = parameters[0] % (2 * pi) if parameters else 0.0
-    if span < TOLERANCE or span >= 2 * pi - TOLERANCE:
-        # A whole circle, as two arcs meeting where the kernel put its ends,
-        # the surface's seam: a closed edge with no vertex there does not split
-        return [
-            Edge(BRepBuilderAPI_MakeEdge(circle, start, start + pi).Edge()),
-            Edge(BRepBuilderAPI_MakeEdge(circle, start + pi, start + 2 * pi).Edge()),
-        ]
-    return [Edge(BRepBuilderAPI_MakeEdge(circle, start, start + span).Edge())]
+def _on_the_face(view: Any, curve: Any) -> list[Any]:
+    """The pieces of a curve on a face's surface that lie on its material
+
+    The curve is sampled, the runs of samples on the face kept, and each end
+    of a run found by bisection where the curve leaves the face.
+    """
+    low, high = curve.interval
+    count = 64
+
+    def on(t: float) -> bool:
+        return view.project_point(curve.point_at(t), _ON_FACE) is not None
+
+    params = [low + (high - low) * i / count for i in range(count + 1)]
+    inside = [on(t) for t in params]
+    if all(inside):
+        return [curve]
+    pieces = []
+    i = 0
+    while i <= count:
+        if not inside[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 <= count and inside[j + 1]:
+            j += 1
+        start = params[i] if i == 0 else _boundary(on, params[i - 1], params[i])
+        end = params[j] if j == count else _boundary(on, params[j + 1], params[j])
+        if end - start > 1e-9 * (high - low):
+            pieces.append(curve.trimmed(start, end))
+        i = j + 1
+    if len(pieces) > 1 and inside[0] and inside[-1] and curve.is_closed():
+        # a closed curve whose seam is on the face: its first and last runs
+        # are one piece
+        first, last = pieces[0], pieces.pop()
+        pieces[0] = last.joined(first)
+    return pieces
+
+
+def _boundary(on: Any, outside: float, inside: float) -> float:
+    """Where between two parameters, one off the face and one on it, the
+    curve crosses the face's boundary"""
+    for _ in range(50):
+        middle = (outside + inside) / 2
+        if on(middle):
+            inside = middle
+        else:
+            outside = middle
+    return inside
 
 
 def silhouette_edges(face: Face, viewer: Viewer) -> ShapeList[Edge]:
@@ -239,17 +247,27 @@ def silhouette_edges(face: Face, viewer: Viewer) -> ShapeList[Edge]:
     return edges
 
 
+_ALONG_THE_BOUNDARY = 10 * TOLERANCE
+"""How near its boundary a contour edge runs along it: the traced contour and
+a B-spline face's own edges are each fitted within a tolerance, and on a
+fitted surface they part by a few of them"""
+
+
 def _off_the_boundary(face: Face, edges: ShapeList[Edge]) -> ShapeList[Edge]:
     """The contour edges that do not run along an edge the face already has,
-    as a cone's silhouette lines do when its side was built in halves; the
-    splitter has nothing to do there and mishandles the coincidence."""
+    as the silhouette of a fragment split along it does: there is nothing to
+    split there. A sliver of contour shorter than a hundred tolerances,
+    where the contour meets the boundary, is noise of the clipping and is
+    left out too"""
     boundary = face.edges()
     kept: ShapeList[Edge] = ShapeList()
     for edge in edges:
-        on_boundary = all(
+        if edge.length < 100 * TOLERANCE:
+            continue
+        on_boundary = bool(boundary) and all(
             min(bound.distance_to(edge.position_at(t)) for bound in boundary)
-            < TOLERANCE
-            for t in (0.0, 0.5, 1.0)
+            < _ALONG_THE_BOUNDARY
+            for t in (0.0, 0.25, 0.5, 0.75, 1.0)
         )
         if not on_boundary:
             kept.append(edge)
@@ -260,95 +278,136 @@ _GRAZING = 1e-3
 """A normal this nearly perpendicular to the view is taken as perpendicular"""
 
 
+def _poles(face: Face) -> list[Vector]:
+    """The points of a face's surface where it has no normal: a sphere's
+    poles and a cone's apex"""
+    found = kernel.surface_type(face.wrapped)
+    if found.kind == "sphere" and found.origin and found.axis and found.radius:
+        centre, axis = Vector(found.origin), Vector(found.axis)
+        return [centre + axis * found.radius, centre - axis * found.radius]
+    if found.kind == "cone" and found.apex is not None:
+        return [Vector(found.apex)]
+    return []
+
+
 def _normal_turns_through(face: Face, viewer: Viewer) -> bool:
     """Does the face's normal change sign against the viewing direction?
 
-    Tested at the points the kernel itself samples the surface at, chosen
-    from its type, degree and knots and the points Contap_Contour starts
-    walking a contour from, together with the face's own vertices, edge
-    midpoints and interior point. A planar face never turns.
+    Tested at the face's vertices, edge midpoints and interior point and over
+    a grid of its parameters. A planar face never turns.
     """
     if face.is_planar is not None:
         return False
     signs: set[bool] = set()
+    poles = _poles(face)
 
     def note(normal: Vector, point: Vector) -> None:
         # Along an edge that is itself the contour the normal is perpendicular
-        # to the view, up to the noise of the surface's evaluation, which on a
-        # B-spline fit runs well past the modelling tolerance
+        # to the view, up to the noise of the surface's evaluation
         along = normal.dot(viewer.direction_at(point))
         if abs(along) > _GRAZING:
             signs.add(along > 0)
 
-    anchors = [face.interior_point()] + [
-        edge.position_at(t) for edge in face.edges() for t in (0.0, 0.5, 1.0)
-    ]
-    # A degenerate edge is a pole of the surface, where it has no normal; the
-    # kernel evaluates one there anyway, pointing wherever its limit went, so
-    # an anchor on a pole says nothing about the face
-    poles = [Vector(v) for edge in _degenerate_edges(face) for v in edge.vertices()]
-
     def on_a_pole(point: Vector) -> bool:
         return any((point - pole).length < TOLERANCE for pole in poles)
 
+    anchors = [face.interior_point()] + [
+        edge.position_at(t) for edge in face.edges() for t in (0.0, 0.5, 1.0)
+    ]
     for point in anchors:
         if not on_a_pole(point):
             note(face.normal_at(point), point)
-    u_min, u_max, v_min, v_max = face._uv_bounds()
-    sampler = BRepTopAdaptor_TopolTool(BRepAdaptor_Surface(face.wrapped))
-    sampler.ComputeSamplePoints()
-    uv_sample, _ = gp_Pnt2d(), gp_Pnt()
-    for index in range(1, sampler.NbSamples() + 1):
-        sampler.SamplePoint(index, uv_sample, _)
-        u = (uv_sample.X() - u_min) / (u_max - u_min)
-        v = (uv_sample.Y() - v_min) / (v_max - v_min)
-        if face.is_inside(u, v):
-            # the kernel samples the far edge of a cone's surface, its apex
-            point = face.position_at(u, v)
-            if not on_a_pole(point):
-                note(face.normal_at(u, v), point)
+    count = 12
+    for i in range(count + 1):
+        for j in range(count + 1):
+            u, v = i / count, j / count
+            if face.is_inside(u, v):
+                point = face.position_at(u, v)
+                if not on_a_pole(point):
+                    note(face.normal_at(u, v), point)
     return len(signs) == 2
 
 
-def _degenerate_edges(face: Face) -> list[Edge]:
-    """The face's degenerate edges, each a side of its surface collapsed to a
-    point, as at a sphere's pole. ``Face.edges`` leaves them out."""
-    found: list[Edge] = []
-    explorer = TopExp_Explorer(face.wrapped, TopAbs_EDGE)
-    while explorer.More():
-        topods_edge = TopoDS.Edge(explorer.Current())
-        if BRep_Tool.Degenerated_s(topods_edge):
-            found.append(Edge(topods_edge))
-        explorer.Next()
-    return found
+def _probe(face: Any) -> np.ndarray:
+    """A point on a face view's material, away from its boundary"""
+    return np.asarray(tuple(_as_face(face).interior_point()), dtype=float)
+
+
+def _face_at(body: Any, point: np.ndarray) -> Any:
+    """The face of a body a point lies on"""
+    best, nearest = None, None
+    for face in body.faces():
+        distance = sc.face_closest_point(face.body, face.index, tuple(point))[1]
+        if nearest is None or distance < nearest:
+            best, nearest = face, distance
+    assert best is not None
+    return best
+
+
+def _split_units(shape: Shape) -> list[tuple[Any, list[Any] | None]]:
+    """The bodies to split for a shape, each with the faces of it to split,
+    or None for all of them. A face that cannot be taken out of its body on
+    its own, the only face of a closed body such as a sphere's, is split in
+    its body."""
+    units: list[tuple[Any, list[Any] | None]] = []
+    for item in kernel.top_level(shape.wrapped):
+        if isinstance(item, kernel.FaceView):
+            try:
+                units.append((kernel.to_free(item), None))
+            except kernel.KernelGapError:
+                units.append((item.body, [item]))
+            continue
+        units.extend((body, None) for body in kernel.bodies(item, "split by silhouette"))
+    return units
 
 
 def split_by_silhouette(shape: Shape, viewer: Viewer) -> tuple[Shape, ShapeHistory]:
     """``shape`` with each face split along its contour, and the record of
     which face became which fragments.
 
-    A face with no contour is left as it is.
-
-    The contour edges cut the shape through the kernel's boolean splitter. Its
-    feature splitter, which takes each cut with the face it belongs to, fails
-    on a cut that ends at a pole of the surface: the two meridians of a sphere
-    seen square to its axis, or the lines from the apex of a cone.
+    A face with no contour is left as it is. Each face is cut along its
+    contour edges by the kernel's merge of curves on a surface, face by face
+    in a copy of its body.
     """
-    tools = List_TopoDS_Shape()
-    for face in shape.faces():
-        for edge in silhouette_edges(face, viewer):
-            tools.Append(edge.wrapped)
-    if tools.Size() == 0:
+    if shape.is_empty:
         return shape, ShapeHistory(before=[shape.wrapped])
-    arguments = List_TopoDS_Shape()
-    arguments.Append(shape.wrapped)
-    splitter = BRepAlgoAPI_Splitter()
-    splitter.SetArguments(arguments)
-    splitter.SetTools(tools)
-    splitter.Build()
-    result = downcast(splitter.Shape())
-    history = ShapeHistory.from_boolean(splitter, [shape.wrapped])
-    return Shape.cast(result), history
+    results: list[Any] = []
+    step: dict[Any, list[tuple[Any, str]]] = {}
+    changed = False
+    for body, selected in _split_units(shape):
+        originals = list(body.faces()) if selected is None else selected
+        cuts = {}
+        for original in originals:
+            edges = silhouette_edges(_as_face(original), viewer)
+            if edges:
+                cuts[original] = (_probe(original), [_curve_of(e.wrapped) for e in edges])
+        if not cuts:
+            results.extend([body] if selected is None else selected)
+            continue
+        current = body
+        for original, (probe, curves) in cuts.items():
+            target = _face_at(current, probe)
+            try:
+                current, _regions = sc.split_face_by_curves(
+                    current, target.index, curves, 1e-6
+                )
+            except kernel.KernelError as error:
+                raise RuntimeError(
+                    f"a {_as_face(original).geom_type.name} face could not be "
+                    f"split along its silhouette: {error}"
+                ) from error
+        changed = True
+        fragments = []
+        for face in current.faces():
+            source = _face_at(body, _probe(face))
+            if selected is None or source in selected:
+                step[_key(face)] = [(source, MODIFIED if source in cuts else KEPT)]
+                fragments.append(face)
+        results.extend([current] if selected is None else fragments)
+    if not changed:
+        return shape, ShapeHistory(before=[shape.wrapped])
+    value = results[0] if len(results) == 1 else kernel.Group(results)
+    return Shape.cast(value), ShapeHistory([step], before=[shape.wrapped])
 
 
 def front_facing(faces: ShapeList[Face], viewer: Viewer) -> ShapeList[Face]:
@@ -385,14 +444,15 @@ def visible_faces(shape: Shape, viewer: Viewer) -> ShapeList[Face]:
     return front_facing(split.faces(), viewer)
 
 
-def _edge_on(face: Face, direction: VectorLike) -> bool:
+def _edge_on(face: Face, direction: VectorLike, tolerance: float = TOLERANCE) -> bool:
     """Whether a face casts no shadow along a direction.
 
     Only a surface swept along the direction has its normal perpendicular to
     it everywhere: a plane containing the direction, a cylinder with its axis
     along it, or a linear extrusion swept along it. Every other surface tilts
-    somewhere and casts a shadow there, so it is never edge-on; a free-form
-    surface is at most edge-on within tolerance, which is not worth chasing.
+    somewhere and casts a shadow there, so it is never edge-on. The normal of
+    a curved face is tested over a grid of the face's parameters, to within
+    ``tolerance``: a fitted surface is edge-on only within its fit.
     """
     if face.is_empty:
         return False
@@ -400,17 +460,46 @@ def _edge_on(face: Face, direction: VectorLike) -> bool:
     plane = face.is_planar
     if plane is not None:
         return abs(plane.z_dir.dot(direction)) < TOLERANCE
-    if face.geom_type == GeomType.CYLINDER:
-        axis = face.axis_of_rotation
-        assert axis is not None
-        along = axis.direction
-    elif face.geom_type == GeomType.EXTRUSION:
-        swept = face.extrusion_direction
-        assert swept is not None
-        along = swept
-    else:
-        return False
-    return along.cross(direction).length < TOLERANCE
+    view = kernel.face_view(face.wrapped)
+    (u0, u1), (v0, v1) = view.uv_bounds()
+    count = 8
+    for i in range(count + 1):
+        for j in range(count + 1):
+            normal = view.normal_at(
+                u0 + (u1 - u0) * i / count, v0 + (v1 - v0) * j / count
+            )
+            if abs(Vector(*normal).dot(direction)) > tolerance:
+                return False
+    return True
+
+
+def _extruded(face: Face, vector: Vector) -> Shape:
+    """A face swept straight along a vector into a solid
+
+    A curved face is closed off by its own copy moved along the vector and the
+    sheets its boundary edges sweep, sewn into a solid; a seam edge, which the
+    face meets on both sides, sweeps nothing. The face must not fold back on
+    itself along the vector, as no fragment split along its silhouette does.
+    """
+    from .three_d import Solid  # pylint: disable=import-outside-toplevel
+
+    if face.is_planar is not None:
+        return Solid.extrude(face, vector)
+    view = kernel.face_view(face.wrapped)
+    sheets: list[Any] = [face.wrapped, face.moved(Location(vector)).wrapped]
+    for loop in view.loops():
+        uses = Counter(edge.index for edge in loop)
+        sheets.extend(
+            _sheets.extruded(edge, tuple(vector)) for edge in loop if uses[edge.index] == 1
+        )
+    bodies = [body for sheet in sheets for body in kernel.bodies(sheet, "extrude")]
+    try:
+        sewn, closed, _open = sc.sew(bodies, TOLERANCE)
+    except kernel.KernelError as error:
+        raise RuntimeError(f"Unable to extrude a curved face: {error}") from error
+    if not closed:
+        raise RuntimeError("Unable to extrude a curved face: its sides do not close")
+    return Shape.cast(sewn)
 
 
 def _project_profile_by_extrusion(
@@ -420,21 +509,17 @@ def _project_profile_by_extrusion(
     direction, nearest first.
 
     The profile is extruded far enough to pass right through the target and the
-    extrusion is intersected with the target. The faces of the result that came
-    from the target, whether the boolean rebuilt them or left them untouched
-    inside the column, are sewn into the surfaces the column passes through, one
-    Face or Shell each, and ordered by distance along ``direction`` from the
-    profile. This is the core of :meth:`Face.project_to_shape`.
-
-    The boolean is run directly rather than through :meth:`Shape.intersect`,
-    whose ``UnifySameDomain`` clean could merge a target fragment into a coplanar
-    face of the extrusion before the fragment is attributed.
+    extrusion is intersected with the target. The faces of the result that lie
+    on the target's surface, whether the boolean trimmed them or left them
+    whole inside the column, are sewn into the surfaces the column passes
+    through, one Face or Shell each, and ordered by distance along
+    ``direction`` from the profile. This is the core of
+    :meth:`Face.project_to_shape`.
 
     A target face lying along the direction, inside the column or on its wall,
-    survives the boolean but has no area for a projection to land on, and
-    sewing joins the surfaces on either side of it into one region. Such faces
-    are dropped unless ``keep_edge_on`` asks for them: an extrusion stopping at
-    a stepped surface needs the risers to make a surface that cuts it.
+    has no area for a projection to land on, and sewing joins the surfaces on
+    either side of it into one region. Such faces are dropped unless
+    ``keep_edge_on`` asks for them.
 
     Args:
         profile (Face): the face swept along the direction
@@ -446,7 +531,6 @@ def _project_profile_by_extrusion(
 
     Raises:
         TypeError: the target is a Vertex
-        RuntimeError: sewing returned something other than faces and shells
 
     Returns:
         ShapeList[Face | Shell]: the surfaces met, nearest first; empty when the
@@ -456,61 +540,61 @@ def _project_profile_by_extrusion(
         raise TypeError("projection to a vertex is not supported")
     direction = Vector(direction)
     max_dimension = find_max_dimension([profile, target])
-    extrusion = _extrude_topods_shape(profile.wrapped, direction * max_dimension)
-
-    arguments, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-    arguments.Append(target.wrapped)
-    tools.Append(extrusion)
-    operation = BRepAlgoAPI_Common()
-    operation.SetArguments(arguments)
-    operation.SetTools(tools)
-    operation.SetRunParallel(True)
-    operation.Build()
-    result = operation.Shape()
-    if result.IsNull():
+    extrusion = _extruded(profile, direction.normalized() * max_dimension)
+    common = target.intersect(extrusion)
+    if common is None:
         return ShapeList()
-
-    history = ShapeHistory.from_boolean(
-        operation, before=[target.wrapped], brought=[extrusion]
+    common_faces = (
+        [face for piece in common for face in piece.faces()]
+        if isinstance(common, list)
+        else common.faces()
     )
-    trace = history.trace([target.wrapped])
+    surfaces = [f for f in target.faces() if not f.is_empty]
     # Whatever the column covers lies within it. A column too thin for the
-    # kernel, swept from a sliver lying nearly along the direction, can come
+    # kernel, swept from a sliver lying nearly along the direction, could come
     # back with a whole face of the target instead, which is no projection
-    column = BoundBox.from_topo_ds(extrusion, optimal=False)
-    target_faces = [
-        TopoDS.Face(face)
-        for face in _topods_entities(result, "Face")
-        if (trace.is_modified(face) or trace.is_untouched(face))
-        and (keep_edge_on or not _edge_on(_as_face(TopoDS.Face(face)), direction))
-        and column.covers(BoundBox.from_topo_ds(face))
-    ]
+    column = extrusion.bounding_box(optimal=False)
+    target_faces: list[Face] = []
+    for face in common_faces:
+        if face.area < TOLERANCE**2:
+            continue
+        probe = face.interior_point()
+        if not any(surface.distance_to(probe) < TOLERANCE for surface in surfaces):
+            continue
+        if not keep_edge_on and _edge_on(face, direction):
+            continue
+        if not column.covers(face.bounding_box()):
+            continue
+        target_faces.append(face)
     if not target_faces:
         return ShapeList()
 
-    # Sewing can hand back a vertex or edge of a face as a free sub-shape
-    # beside the faces and shells; those carry no surface and are dropped
+    from .two_d import Face as FaceClass  # pylint: disable=import-outside-toplevel
+    from .two_d import Shell as ShellClass  # pylint: disable=import-outside-toplevel
+
     regions: ShapeList[Face | Shell] = ShapeList()
-    for region in get_top_level_topods_shapes(_sew_topods_faces(target_faces)):
-        if isinstance(region, (TopoDS_Face, TopoDS_Shell)):
-            regions.append(cast("Face | Shell", Shape.cast(region)))
-        elif not isinstance(region, (TopoDS_Vertex, TopoDS_Edge)):
-            raise RuntimeError(f"Invalid sewn shape {type(region)}")
+    groups = (
+        [ShapeList(target_faces)]
+        if len(target_faces) == 1
+        else FaceClass.sew_faces(target_faces)
+    )
+    for group in groups:
+        if len(group) == 1:
+            regions.append(group[0])
+        else:
+            regions.append(ShellClass(list(group)))
     return regions.sort_by(Axis(profile.center(), direction))
 
 
 def _as_one_shape(faces: ShapeList[Face]) -> Shape:
     """The faces bundled as a single shape, for operations that take one"""
-    return Shape.cast(_make_topods_compound_from_shapes([f.wrapped for f in faces]))
+    return Shape.cast(kernel.Group(f.wrapped for f in faces))
 
 
 def _shadows(faces: ShapeList[Face], direction: Vector, reach: float) -> list[Shape]:
     """The volume behind each face along the direction, as far as ``reach``:
     what the face hides from a viewer looking along the direction."""
-    return [
-        Shape.cast(_extrude_topods_shape(face.wrapped, direction * reach))
-        for face in faces
-    ]
+    return [_extruded(face, direction * reach) for face in faces]
 
 
 def visible_regions(
@@ -586,6 +670,8 @@ def silhouette_on_plane(shape: Shape, plane: Plane) -> ShapeList[Face]:
     Returns:
         ShapeList[Face]: planar faces lying in ``plane``, holes included
     """
+    from .two_d import Face as FaceClass  # pylint: disable=import-outside-toplevel
+
     above = plane.to_local_coords(shape.center()).Z > 0
     direction = -plane.z_dir if above else plane.z_dir
     front = visible_faces(shape, Viewer.along(direction))
@@ -595,13 +681,11 @@ def silhouette_on_plane(shape: Shape, plane: Plane) -> ShapeList[Face]:
     # already past the plane, and move the result back onto the plane
     footprint = plane.to_local_coords(shape).bounding_box(optimal=False)
     depth = footprint.min.Z - 1 if above else footprint.max.Z + 1
-    half_width, half_height = footprint.size.X + 0.5, footprint.size.Y + 0.5
+    width, height = 2 * footprint.size.X + 1, 2 * footprint.size.Y + 1
     screen = plane.from_local_coords(
-        _as_face(
-            BRepBuilderAPI_MakeFace(
-                gp_Pln(), -half_width, half_width, -half_height, half_height
-            ).Face()
-        ).moved(Location((footprint.center().X, footprint.center().Y, depth)))
+        FaceClass.make_rect(width, height).moved(
+            Location((footprint.center().X, footprint.center().Y, depth))
+        )
     )
     flat = [
         face

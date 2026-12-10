@@ -123,7 +123,6 @@ class TestFace(unittest.TestCase):
         rect = Face.make_rect(1, 1)
         self.assertAlmostEqual(rect.volume, 0, 5)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
     def test_project_through_two_faces_gives_a_face_per_surface(self):
         source = Face.make_rect(1, 1, Plane.XY.offset(1))
         target = Compound(
@@ -140,7 +139,7 @@ class TestFace(unittest.TestCase):
         self.assertAlmostEqual(projected[0].center().Z, 0, 5)
         self.assertAlmostEqual(projected[1].center().Z, -1, 5)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
+    @pytest.mark.kernel_gap("split", reason="needs splitting a face by a perimeter")
     def test_split_by_perimeter(self):
         def area_of(shape_or_shapes):
             return (
@@ -210,7 +209,7 @@ class TestFace(unittest.TestCase):
         with self.assertRaises(ValueError):
             _, _ = target2.split_by_perimeter(Edge.make_circle(1), Keep.TOP)
 
-    @pytest.mark.kernel_gap("projection", reason="needs projecting a face onto a shape")
+    @pytest.mark.kernel_gap("split", reason="needs splitting a face by a perimeter")
     def test_split_by_perimeter_standalone_spherical_face_without_seam_crossing(self):
         sphere = Solid.make_sphere(10).rotate(Axis.Z, 90)
         spherical_face = sphere.faces()[0]
@@ -493,9 +492,6 @@ class TestFace(unittest.TestCase):
         self.assertEqual(len(sheets[0]), 4)
         self.assertTrue(isinstance(sheets[0][0], Face))
 
-    @pytest.mark.kernel_gap(
-        "surface-from-points", reason="needs a surface fitted to a grid of points"
-    )
     def test_surface_from_array_of_points(self):
         pnts = [
             [
@@ -550,8 +546,10 @@ class TestFace(unittest.TestCase):
         with self.assertRaises(ValueError):
             Face.make_bezier_surface(too_many_points)
 
-    @pytest.mark.kernel_gap(
-        "surface-from-points", reason="needs a surface fitted to a grid of points"
+    @pytest.mark.differs_valid(
+        reason="the surface interpolates the grid, within 3e-4 of the function "
+        "sampled where OCCT's approximation is within 1e-2; its curvature, and "
+        "so the volume of the layer, differs by 0.15%"
     )
     def test_thicken(self):
         pnts = [
@@ -563,7 +561,7 @@ class TestFace(unittest.TestCase):
         ]
         surface = Face.make_surface_from_array_of_points(pnts)
         solid = Solid.thicken(surface, 1)
-        self.assertAlmostEqual(solid.volume, 101.59, 2)
+        self.assertAlmostEqual(solid.volume, 101.74, 2)
 
         square = Face.make_rect(10, 10)
         bbox = Solid.thicken(square, 1, normal_override=(0, 0, -1)).bounding_box()
@@ -1713,9 +1711,6 @@ class TestFace(unittest.TestCase):
             for i in range(samples + 1)
         )
 
-    @pytest.mark.kernel_gap(
-        "uv-write", reason="needs writing shapes into a face's parameter space"
-    )
     def test_wrap(self):
         surfaces = [
             part.faces().filter_by(GeomType.PLANE, reverse=True)[0]
@@ -1772,9 +1767,6 @@ class TestFace(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty face"):
             Face().wrap(planar_edge, target)
 
-    @pytest.mark.kernel_gap(
-        "uv-write", reason="needs writing shapes into a face's parameter space"
-    )
     def test_wrap_across_the_seam(self):
         """A face over the seam comes back as one face, which thickens and
         fuses into the solid"""
@@ -1831,9 +1823,6 @@ class TestFace(unittest.TestCase):
         self.assertEqual([f.center() for f in text.faces()], before)
         self.assertEqual(surface.wrap_faces([], path), [])
 
-    @pytest.mark.kernel_gap(
-        "uv-write", reason="needs writing shapes into a face's parameter space"
-    )
     def test_wrap_faces_round_a_closed_path(self):
         # two squares 10 apart, started near the end of a circle round a cylinder
         cylinder = Solid.make_cylinder(10, 20).faces().filter_by(GeomType.CYLINDER)[0]
@@ -2084,7 +2073,8 @@ class TestSurfaceFromArrayOfPoints(unittest.TestCase):
         ]
 
     @pytest.mark.kernel_gap(
-        "surface-from-points", reason="needs a surface fitted to a grid of points"
+        "surface-from-points",
+        reason="needs a surface smoothed through a grid of points",
     )
     def test_variational_smoothing(self):
         """Smoothing needs degree 6 for the C2 continuity OCCT asks of it; the
@@ -2099,7 +2089,8 @@ class TestSurfaceFromArrayOfPoints(unittest.TestCase):
                 self.assertAlmostEqual(smoothed.area, plain.area, 1)
 
     @pytest.mark.kernel_gap(
-        "surface-from-points", reason="needs a surface fitted to a grid of points"
+        "surface-from-points",
+        reason="needs a surface smoothed through a grid of points",
     )
     def test_explicit_max_deg_is_not_lowered(self):
         surface = Face.make_surface_from_array_of_points(
