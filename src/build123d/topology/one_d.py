@@ -787,6 +787,27 @@ def _native_derivative(edge: Any, parameter: float, order: int) -> np.ndarray:
     return result
 
 
+def _one_sided_offset_reversed(
+    side: Side, distance: float, normal: Vector, is_straight: bool
+) -> bool:
+    """Does upstream's offset of an open wire to one side run against it?
+
+    Upstream offsets the wire all round and keeps the side asked for, which
+    then runs the way the outline round it does. A straight wire's offset
+    runs back along it on the right. Otherwise the side the distance puts
+    the offset on (the other one for a negative distance) is taken about
+    the normal of the plane of the wire that points along its largest
+    component; the offset runs back along the wire on the left.
+    """
+    if is_straight:
+        return side == Side.RIGHT
+    left = (side == Side.LEFT) == (distance >= 0)
+    leading = max((normal.X, normal.Y, normal.Z), key=abs)
+    if leading < 0:
+        left = not left
+    return left
+
+
 def _merge_collinear(
     wire: Any, tolerance: float = TOLERANCE, kept: list[np.ndarray] | None = None
 ) -> Any:
@@ -2292,6 +2313,13 @@ class Mixin1D(Shape[TOPODS]):
                     "other side"
                 )
             offset_wire = found[0]
+            if not closed and _one_sided_offset_reversed(
+                side, distance, normal, is_straight
+            ):
+                curves = _oriented_curves(offset_wire.wrapped)
+                offset_wire = Wire(
+                    _wire_value([c.reversed() for c in reversed(curves)], sequenced=True)
+                )
             if closed:
                 self0 = line.position_at(0)
                 self1 = line.position_at(1)
