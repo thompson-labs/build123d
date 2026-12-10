@@ -1310,6 +1310,15 @@ def tidied_loop(
     a whole curve, and with the pieces of one line or one circle that meet
     made one; with ``splines``, also the splines that meet smoothly"""
     curves = [c for c in wire.curves if c.length() > tolerance]
+    if (
+        splines
+        and wire.is_closed
+        and len(curves) > 1
+        and _joined_pair(curves[-1], curves[0], splines) is not None
+    ):
+        # where the loop may be joined all round into one closed curve, OCCT
+        # keeps the vertex between its first two curves: start there
+        curves = curves[1:] + curves[:1]
     merged: list[sc.Curve] = []
     for curve in curves:
         both = _joined_pair(merged[-1], curve, splines) if merged else None
