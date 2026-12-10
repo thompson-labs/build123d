@@ -55,12 +55,15 @@ license:
 from __future__ import annotations
 
 import copy
+import json
 import math
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
 
 import numpy as np
 from typing_extensions import Self, deprecated
+from scipy.interpolate import BSpline
+from scipy.sparse.linalg import splu
 
 from bd_materials import FinishedMaterial
 
@@ -2867,14 +2870,40 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
             raise ValueError(
                 "The vertices must be at the beginning and end of the list"
             )
-        raise gap("loft", "a loft between two vertices")
+        if not filled:
+            raise gap("loft", "an open loft between two vertices")
+        sections = [_free_curves(obj.wrapped) for obj in objs[1:-1]]
+        ends = (tuple(Vector(objs[0])), tuple(Vector(objs[-1])))
+        return _skinned_divided_loft(sections, filled, ruled, ends)
 
     if not vertex_count:
         sections = [_free_curves(obj.wrapped) for obj in objs]
         if len({len(s) for s in sections}) > 1:
-            return _divided_loft(sections, filled)
+            if len(sections) == 2:
+                return _divided_loft(sections, filled)
+            return _skinned_divided_loft(sections, filled, ruled)
+        given = sections
         sections = _compatible_sections(sections)
-        return _build("loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled)
+        try:
+            body = _build(
+                "loft", ValueError, sc.loft, sections, ruled=ruled, cap=filled
+            )
+        except ValueError as failed:
+            # the kernel's skin gave up: each wall skinned on its own
+            try:
+                return _skinned_divided_loft(given, filled, ruled)
+            except (KernelGapError, ValueError):
+                raise failed
+        count = len(sections[0])
+        if count > 1 and len(body.faces()) != count + (2 if filled else 0):
+            # the kernel's skin paired the sections' corners its own way,
+            # splitting a wall at a corner it moved, which twists the loft:
+            # each wall skinned on its own pairs them as given
+            try:
+                return _skinned_divided_loft(given, filled, ruled)
+            except (KernelGapError, ValueError):
+                return body
+        return body
 
     if not filled:
         raise gap("loft", "an open loft to a vertex")
@@ -2882,13 +2911,13 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
         objs = objs[::-1]
     apex = tuple(Vector(objs[-1]))
     sections = [_free_curves(obj.wrapped) for obj in objs[:-1]]
+    if len({len(s) for s in sections}) > 1 or (ruled and len(sections) > 1):
+        return _skinned_divided_loft(sections, filled, ruled, (None, apex))
+    given = sections
     if len(sections) > 1:
-        _refuse_unmatched_sections(sections)
         sections = _compatible_sections(sections)
     if len(sections) == 1:
         return _build("loft", ValueError, sc.loft_to_point, sections[0], apex)
-    if ruled:
-        raise gap("loft", "a ruled loft through several sections to a vertex")
     # the rows placed along the loft by the distances between their centres
     centres = [
         np.mean([p for c in s for p in _curve_samples(c, 16)], axis=0) for s in sections
@@ -2901,15 +2930,23 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
             "the sections and the vertex of a loft can't all be at one place"
         )
     params = [sum(steps[:i]) / total for i in range(len(centres))]
-    return _build(
-        "loft",
-        ValueError,
-        sc.loft_to_point,
-        sections[0],
-        apex,
-        stations=sections[1:],
-        params=params,
-    )
+    try:
+        return _build(
+            "loft",
+            ValueError,
+            sc.loft_to_point,
+            sections[0],
+            apex,
+            stations=sections[1:],
+            params=params,
+        )
+    except ValueError as failed:
+        # the kernel's skin to a point can fail to close: each wall skinned
+        # on its own
+        try:
+            return _skinned_divided_loft(given, filled, ruled, (None, apex))
+        except (KernelGapError, ValueError):
+            raise failed
 
 
 def _sweep(
@@ -3401,16 +3438,6 @@ def _split_at_angles(
     return curves[begin:] + curves[:begin]
 
 
-def _refuse_unmatched_sections(sections: list[list[kernel.Curve]]) -> None:
-    """Refuse a loft through more than two sections with different numbers
-    of edges (see :func:`_divided_loft`)"""
-    if len({len(s) for s in sections}) > 1:
-        raise gap(
-            "loft-matching",
-            "a loft through more than two sections with different numbers of edges",
-        )
-
-
 def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     """A loft between two sections with different numbers of edges
 
@@ -3423,8 +3450,6 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     twists the loft. So each wall is lofted on its own and the walls are
     sewn to the caps.
     """
-    if len(sections) != 2:
-        _refuse_unmatched_sections(sections)
     divided = _compatible_sections(sections)
     # a piece of a circle keeps the circle's knots, and the kernel splits a
     # wall at each of them: make each piece an arc of its own
@@ -3444,10 +3469,386 @@ def _divided_loft(sections: list[list[kernel.Curve]], filled: bool) -> Body:
     ]
     caps = [_build("loft", ValueError, sc.planar_face, loop) for loop in loops]
     pieces = walls + caps if filled else walls
-    body, _closed, unsewn = _build("loft", ValueError, sc.sew, pieces, 1e-6)
+    body, unsewn = _sewn(pieces, 1e-6)
     if unsewn or (filled and body.kind != "solid"):
         raise ValueError("loft failed: the walls of the loft did not join up")
     return body
+
+
+def _skinned_divided_loft(
+    sections: list[list[kernel.Curve]],
+    filled: bool,
+    ruled: bool,
+    apexes: tuple[Any, Any] = (None, None),
+) -> Body:
+    """A loft through more than two sections with different numbers of
+    edges, through sections with different numbers of edges to a vertex,
+    or between two vertices
+
+    As OpenCASCADE does, every section is divided at the angles of all the
+    sections' vertices about their centres, so the sections have pieces
+    that face each other. The kernel's skin can't be given them (see
+    :func:`_divided_loft`), so each wall is skinned here through its pieces:
+    the pieces of a wall put on one cubic spline space (a line by its
+    length, a circular piece by its angle, any other curve by its own
+    parameter), and their poles interpolated across the sections on
+    parameters shared by every wall (the chord lengths between the rows of
+    poles, averaged over all of them). Neighbouring walls so meet on one
+    curve through the sections' shared vertices, and the walls are sewn to
+    the caps. Smooth walls are cubic across the sections (quadratic through
+    three); ruled walls are straight between each section and the next. A
+    vertex at the start or the end (``apexes``) is a row of poles all at it.
+    Sections that are each one closed curve are divided in two, facing.
+    """
+    divided = _compatible_sections(sections, halves=True)
+    if len({len(d) for d in divided}) != 1:
+        raise gap(
+            "loft-matching",
+            "a loft through sections with different numbers of edges "
+            "that are not planar",
+        )
+    start, end = (None if a is None else np.asarray(a, dtype=float) for a in apexes)
+    size = _sections_size(divided, [a for a in (start, end) if a is not None])
+    tolerance = 1e-8 * size
+
+    if len(divided[0]) == 1:
+        # one closed curve each: two walls, so that no wall meets itself
+        divided = [
+            list(loop[0].split_at(sum(loop[0].interval) / 2)) for loop in divided
+        ]
+    count = len(divided[0])
+    # the vertices every wall shares with the one before, one per section
+    corners = [
+        [np.asarray(loop[k].start_point, dtype=float) for k in range(count)]
+        for loop in divided
+    ]
+    # each wall's pieces as the poles of one cubic spline space
+    walls_u: list[tuple[list[float], list[np.ndarray]]] = []
+    for k in range(count):
+        pieces = [loop[k] for loop in divided]
+        ends = [(row[k], row[(k + 1) % count]) for row in corners]
+        walls_u.append(_common_spline_space(pieces, ends, tolerance))
+
+    def across(u_poles: list[np.ndarray]) -> list[np.ndarray]:
+        """the rows of poles of one wall, with a row at each vertex"""
+        count = len(u_poles[0])
+        first = [] if start is None else [np.repeat(start[None, :], count, axis=0)]
+        last = [] if end is None else [np.repeat(end[None, :], count, axis=0)]
+        return first + u_poles + last
+
+    # the parameters of the rows across the loft, shared by every wall: the
+    # chord lengths between the rows of poles, averaged over every pole, as
+    # OpenCASCADE's skin takes them
+    steps = np.concatenate(
+        [
+            np.linalg.norm(
+                np.diff(np.stack(across(_cubic_poles(u_poles))), axis=0), axis=2
+            )
+            for _knots, u_poles in walls_u
+        ],
+        axis=1,
+    )
+    totals = steps.sum(axis=0)
+    if np.any(steps.mean(axis=1) <= 1e-9 * size) or np.any(totals <= 0):
+        raise ValueError("loft failed: two of its sections are at one place")
+    params = np.concatenate([[0.0], (np.cumsum(steps, axis=0) / totals).mean(axis=1)])
+    params[-1] = 1.0
+    rows = len(params)
+
+    faces = []
+    if ruled:
+        v_knots = [0.0, 0.0, 1.0, 1.0]
+        for u_knots, u_poles in walls_u:
+            grid = across(u_poles)
+            for s in range(rows - 1):
+                poles = np.stack([grid[s], grid[s + 1]], axis=1)
+                faces.append(_wall_face(poles, u_knots, v_knots))
+    else:
+        degree = min(3, rows - 1)
+        inner = [
+            float(np.mean(params[j : j + degree])) for j in range(1, rows - degree)
+        ]
+        v_knots = [0.0] * (degree + 1) + inner + [1.0] * (degree + 1)
+        basis = np.array(
+            [_bspline_basis(v_knots, degree, float(t)) for t in params]
+        )
+        for u_knots, u_poles in walls_u:
+            rows_of = np.stack(across(u_poles), axis=0)  # rows, poles, 3
+            poles = np.stack(
+                [
+                    np.linalg.solve(basis, rows_of[:, i])
+                    for i in range(rows_of.shape[1])
+                ],
+                axis=0,
+            )
+            faces.append(_wall_face(poles, u_knots, v_knots))
+    sheets = [face for face, _first, _last in faces]
+    if filled:
+        caps = []
+        if start is None:
+            caps.append([f[1] for f in faces[:: rows - 1 if ruled else 1]])
+        if end is None:
+            caps.append(
+                [f[2] for f in faces[rows - 2 :: rows - 1]]
+                if ruled
+                else [f[2] for f in faces]
+            )
+        for loop in caps:
+            sheets.append(_build("loft", ValueError, sc.planar_face, loop))
+    body, unsewn = _sewn(sheets, 1e-6 * size)
+    if unsewn or (filled and body.kind != "solid"):
+        raise ValueError("loft failed: the walls of the loft did not join up")
+    if filled and (body.volume() <= 0 or not body.check("basic").valid):
+        # the kernel orients a sewn solid, and checks it, by rays it fires
+        # through it, which can miss a long thin wall they graze; and long
+        # walls to a point can need a wider tolerance than the body's
+        raise gap(
+            "loft-matching",
+            "a loft through sections with different numbers of edges that "
+            "the kernel can't orient or check",
+        )
+    return body
+
+
+def _sewn(sheets: list[Body], tolerance: float) -> tuple[Body, list[int]]:
+    """Sheets sewn together: ``(body, record indices of open edges)``
+
+    The kernel gives a planar face a fixed tolerance and a ruled one a
+    tolerance by its size; a body sewn from both keeps each face's own,
+    finer than the body's, which its check refuses. Remade from its record,
+    every face takes the body's."""
+    body, _closed, unsewn = _build("loft", ValueError, sc.sew, sheets, tolerance)
+    if len({sheet.tolerance() for sheet in sheets}) > 1:
+        body = _build("loft", ValueError, sc.Body.from_record_json, body.to_record_json())
+    return body, unsewn
+
+
+def _cubic_poles(rows: list[np.ndarray]) -> list[np.ndarray]:
+    """Rows of the poles of straight pieces (two each) as those of the
+    same lines as cubics; any others as they are"""
+    if len(rows[0]) != 2:
+        return rows
+    return [a + np.outer(np.arange(4) / 3, b - a) for a, b in rows]
+
+
+def _sections_size(
+    sections: list[list[kernel.Curve]], apexes: list[np.ndarray]
+) -> float:
+    """The diagonal of the box around a loft's sections and vertices"""
+    points = [p for loop in sections for c in loop for p in _curve_samples(c, 8)]
+    points.extend(apexes)
+    cloud = np.asarray(points)
+    return float(np.linalg.norm(cloud.max(axis=0) - cloud.min(axis=0))) or 1.0
+
+
+def _wall_face(
+    poles: np.ndarray, u_knots: list[float], v_knots: list[float]
+) -> tuple[Body, kernel.Curve, kernel.Curve]:
+    """A wall of a skinned loft from its poles (indexed along the sections'
+    pieces, then across the sections), and its curves at the first and last
+    row, as the face's own edges have them"""
+    # pylint: disable-next=import-outside-toplevel
+    from ._surface_fit import spline_face
+
+    def row(control: np.ndarray) -> kernel.Curve:
+        return sc.Curve.bspline(
+            [(float(p[0]), float(p[1]), float(p[2])) for p in control],
+            [float(k) for k in u_knots],
+        )
+
+    def point(control: np.ndarray) -> bool:
+        return bool(np.all(control == control[0]))
+
+    if point(poles[:, 0]) and point(poles[:, -1]):
+        # between two vertices: the face is made from the rows across the
+        # sections, which are curves
+        turned = np.transpose(poles, (1, 0, 2))
+        face = _build("loft", ValueError, spline_face, turned, v_knots, u_knots)
+    else:
+        face = _build("loft", ValueError, spline_face, poles, u_knots, v_knots)
+    return face, row(poles[:, 0]), row(poles[:, -1])
+
+
+def _piece_points(curve: kernel.Curve, fractions: np.ndarray) -> np.ndarray:
+    """Points of a loft section's piece at fractions of it: a line by its
+    length, a circular piece by its angle (as OpenCASCADE's circles run),
+    any other curve by its own parameter"""
+    found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    start = np.asarray(curve.start_point, dtype=float)
+    end = np.asarray(curve.end_point, dtype=float)
+    if found.kind == "line":
+        return start + np.outer(fractions, end - start)
+    if found.kind == "circle":
+        centre = np.asarray(found.origin, dtype=float)
+        axis = np.asarray(found.axis, dtype=float)
+        offset = start - centre
+        across = np.cross(axis, offset)
+        low, high = curve.interval
+        turned = np.unwrap(
+            [
+                math.atan2(float((p - centre) @ across), float((p - centre) @ offset))
+                for p in (
+                    np.asarray(curve.point_at(low + (high - low) * i / 16), dtype=float)
+                    for i in range(17)
+                )
+            ]
+        )
+        sweep = float(turned[-1] - turned[0])
+        angles = fractions * sweep
+        return (
+            centre
+            + np.outer(np.cos(angles), offset)
+            + np.outer(np.sin(angles), across)
+        )
+    low, high = curve.interval
+    return np.array(
+        [curve.point_at(low + (high - low) * float(f)) for f in fractions], dtype=float
+    )
+
+
+def _own_cubic_knots(curve: kernel.Curve) -> tuple[list[tuple[float, int]], bool]:
+    """The inner knots of a loft section's piece, over [0, 1], with their
+    multiplicities in a cubic spline space (a knot of a spline is where it
+    may bend more sharply), and whether a cubic spline on them holds the
+    piece exactly: a line, or a polynomial spline of degree 3 or less"""
+    found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    if found.kind == "line":
+        return [], True
+    if found.kind == "circle":
+        return [], False  # taken by its angle, as smooth as it is
+    record = json.loads(curve.to_record_json())["curve"]
+    controls = record.get("points") or record.get("homogeneous")
+    low, high = curve.interval
+    if record.get("kind") not in ("spline", "rational_spline") or high - low <= 0:
+        return [], False
+    knots = [float(k) for k in record["knots"]]
+    degree = len(knots) - len(controls) - 1
+    inner: dict[float, int] = {}
+    for k in knots:
+        if low + 1e-12 < k < high - 1e-12:
+            key = (k - low) / (high - low)
+            inner[key] = inner.get(key, 0) + 1
+    # a knot of multiplicity m is continuous to order degree - m
+    found_knots = [
+        (k, min(3, max(1, 3 - (degree - m)))) for k, m in sorted(inner.items())
+    ]
+    return found_knots, record["kind"] == "spline" and 1 <= degree <= 3
+
+
+# the most knots a wall's pieces are put on together; beyond it they are
+# fitted on knots spread as theirs are
+_MOST_SHARED_KNOTS = 2000
+
+
+def _common_spline_space(
+    pieces: list[kernel.Curve],
+    ends: list[tuple[np.ndarray, np.ndarray]],
+    tolerance: float,
+) -> tuple[list[float], list[np.ndarray]]:
+    """The pieces of one wall of a loft, one per section, as cubic splines
+    on one knot vector over [0, 1], each starting and ending exactly at its
+    given ends: ``(knots, poles of each)``
+
+    A piece a cubic spline on the knots holds exactly is fitted exactly;
+    any other is approximated on more and more even spans until it is
+    within ``tolerance`` (or, on the most spans, ten times it).
+
+    Raises:
+        KernelGapError: a piece that can't be fitted closely enough
+    """
+    if all(
+        p.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind == "line" for p in pieces
+    ):
+        # straight pieces: a wall ruled straight along them
+        return [0.0, 0.0, 1.0, 1.0], [np.vstack([a, b]) for a, b in ends]
+    own = [_own_cubic_knots(p) for p in pieces]
+    fixed: dict[float, int] = {}
+    for k, m in sorted(km for own_knots, _ in own for km in own_knots):
+        last = next(reversed(fixed), None) if fixed else None
+        if last is not None and k - last < 1e-6:
+            fixed[last] = max(fixed[last], m)
+        else:
+            fixed[k] = m
+    exact = all(is_exact for _knots, is_exact in own)
+    if len(fixed) > _MOST_SHARED_KNOTS:
+        # pieces whose knots fall apart (splines through different points),
+        # beyond what one wall carries well: on knots spread as theirs are,
+        # twice as many as the most of one piece
+        every = sorted(k for own_knots, _ in own for k, _m in own_knots)
+        most = max(len(own_knots) for own_knots, _ in own)
+        spread = np.quantile(every, (np.arange(2 * most) + 0.5) / (2 * most))
+        sharp = {k: m for k, m in fixed.items() if m > 1}
+        fixed = {float(k): 1 for k in spread}
+        fixed.update(sharp)
+        exact = False
+    spans = 0 if exact else 8
+    while spans <= 512:
+        inner = dict(fixed)
+        for j in range(1, spans):
+            k = j / spans
+            if all(abs(f - k) > 1e-9 for f in fixed):
+                inner[k] = 1
+        knots: list[float] = [0.0] * 4
+        for k in sorted(inner):
+            knots += [k] * min(3, inner[k])
+        knots += [1.0] * 4
+        poles_count = len(knots) - 4
+        samples = max(8 * poles_count, 64)
+        # evenly, and at every knot and three times between each two, so
+        # that every span is sampled however short
+        spots = np.unique(knots)
+        fractions = np.unique(
+            np.concatenate(
+                [np.linspace(0.0, 1.0, samples + 1), spots]
+                + [spots[:-1] + q * np.diff(spots) for q in (0.25, 0.5, 0.75)]
+            )
+        )
+        checks = (fractions[:-1] + fractions[1:]) / 2
+        basis = BSpline.design_matrix(fractions, knots, 3).tocsc()
+        check_basis = BSpline.design_matrix(checks, knots, 3).tocsc()
+        # the ends pinned to the shared vertices, the rest by least squares,
+        # every piece on one factored normal matrix (or, where knots come
+        # too close for it, on the samples themselves)
+        middle_basis = basis[:, 1:-1]
+        first = basis[:, [0]].toarray()
+        last = basis[:, [-1]].toarray()
+        points_of = [_piece_points(piece, fractions) for piece in pieces]
+        rhs = np.hstack(
+            [
+                points - first * start - last * end
+                for points, (start, end) in zip(points_of, ends)
+            ]
+        )
+        try:
+            middles = splu((middle_basis.T @ middle_basis).tocsc()).solve(
+                np.asarray(middle_basis.T @ rhs)
+            )
+        except RuntimeError:
+            middles = np.linalg.lstsq(middle_basis.toarray(), rhs, rcond=None)[0]
+        fitted = []
+        worst = 0.0
+        for i, (piece, (start, end)) in enumerate(zip(pieces, ends)):
+            poles = np.vstack([start, middles[:, 3 * i : 3 * i + 3], end])
+            fitted.append(poles)
+            worst = max(
+                worst,
+                float(np.linalg.norm(basis @ poles - points_of[i], axis=1).max()),
+                float(
+                    np.linalg.norm(
+                        check_basis @ poles - _piece_points(piece, checks), axis=1
+                    ).max()
+                ),
+            )
+        if worst <= tolerance:
+            return knots, fitted
+        if spans == 512 and worst <= 10 * tolerance:
+            return knots, fitted  # as close as these spans come
+        spans = max(8, spans * 2)
+    raise gap(
+        "loft-matching",
+        "a loft through sections with different numbers of edges whose pieces "
+        "can't be fitted closely",
+    )
 
 
 def _own_arc(curve: kernel.Curve) -> kernel.Curve:
@@ -3556,18 +3957,61 @@ def _angular(curve: kernel.Curve) -> kernel.Curve:
     return sc.Curve.interpolate(points, 3)[0]
 
 
+def _chained(loop: list[kernel.Curve]) -> list[kernel.Curve]:
+    """A closed loop's curves each turned to start where the one before
+    ends, as a wire's edges may not be; the loop as it is when they don't
+    meet end to end"""
+    if len(loop) < 2:
+        return loop
+    ends = [
+        (np.asarray(c.start_point, dtype=float), np.asarray(c.end_point, dtype=float))
+        for c in loop
+    ]
+    size = max(float(np.linalg.norm(a - b)) for a, b in ends) or 1.0
+    close = 1e-6 * size
+
+    def meets(p: np.ndarray, q: np.ndarray) -> bool:
+        return float(np.linalg.norm(p - q)) <= close
+
+    # the first the way round that reaches the second
+    first_start, first_end = ends[0]
+    second = ends[1]
+    flips = [not (meets(first_end, second[0]) or meets(first_end, second[1]))]
+    reach = first_start if flips[0] else first_end
+    for a, b in ends[1:]:
+        if meets(reach, a):
+            flips.append(False)
+            reach = b
+        elif meets(reach, b):
+            flips.append(True)
+            reach = a
+        else:
+            return loop
+    if not flips[0] and not any(flips):
+        return loop
+    start = ends[0][1] if flips[0] else ends[0][0]
+    if not meets(reach, start):
+        return loop
+    return [c.reversed() if f else c for c, f in zip(loop, flips)]
+
+
 def _compatible_sections(
-    sections: list[list[kernel.Curve]],
+    sections: list[list[kernel.Curve]], halves: bool = False
 ) -> list[list[kernel.Curve]]:
     """Loft sections made to run the same way round and start together,
-    with the same number of curves where that is possible"""
+    with the same number of curves where that is possible
+
+    With ``halves``, sections that are each one closed curve are divided in
+    two, at the angle of the first one's start and opposite it, rather than
+    at the starts of all of them."""
+    sections = [_chained(s) for s in sections]
     frames = [_loop_frame(s) for s in sections]
     if any(f is None for f in frames):
         return sections  # not planar: left as given
     centers = [f[0] for f in frames]  # type: ignore[index]
     normals = [f[1] for f in frames]  # type: ignore[index]
     # every normal along the loft, as the first leads to the second
-    lead = centers[1] - centers[0]
+    lead = centers[1] - centers[0] if len(centers) > 1 else normals[0]
     if np.linalg.norm(lead) > 1e-9 and normals[0].dot(lead) < 0:
         normals[0] = -normals[0]
     for i in range(1, len(normals)):
@@ -3635,10 +4079,27 @@ def _compatible_sections(
             ):
                 angles.append(angle)
     origin_angle = angles[0]
+    if halves and counts == {1}:
+        angles = [origin_angle, origin_angle + math.pi]
     angles.sort(key=lambda a: (a - origin_angle) % (2 * math.pi))
     divided = []
     for s, c, x, y in zip(sections, centers, x_dirs, y_dirs):
         found = _split_at_angles(s, angles, c, x, y)
+        if found is not None and halves and counts == {1} and len(found) == 3:
+            # cut at its own start as well: the pieces either side joined
+            def off_angles(point: Any) -> bool:
+                theta = _polar_angle(point, c, x, y)
+                return all(
+                    abs(((theta - a + math.pi) % (2 * math.pi)) - math.pi) > 1e-6
+                    for a in angles
+                )
+
+            j = next(i for i in range(2) if off_angles(found[i].end_point))
+            found[j : j + 2] = [found[j].joined(found[j + 1])]
+        if found is None and counts == {1}:
+            # one closed curve each: the kernel's skin starts each at its
+            # point nearest the start of the one before
+            return sections
         if found is None:
             raise gap(
                 "loft",
@@ -3647,5 +4108,7 @@ def _compatible_sections(
             )
         divided.append(found)
     if len({len(d) for d in divided}) != 1:
+        if counts == {1}:
+            return sections
         raise gap("loft", "a loft between sections that could not be matched")
     return divided

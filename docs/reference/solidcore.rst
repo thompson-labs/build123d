@@ -169,7 +169,7 @@ message ends with the gap's id in brackets, which is also
     * - ``uv-face``, ``uv-write``, ``uv-tessellation``
       - writing shapes into a face's parameter space, and parameter-space copies the kernel does not provide
     * - ``loft-matching``
-      - a loft through more than two sections with different numbers of edges
+      - a loft through sections with different numbers of edges that are not planar, have pieces that can't be fitted closely, or come out as walls the kernel can't orient or check
     * - ``sweep-fold``
       - a sweep whose section reaches past the radius of the path's tightest bend, so that its wall folds through itself (OCCT builds such a body without noticing)
     * - ``extrude-until``, ``draft``, ``thicken``, ``unfold``

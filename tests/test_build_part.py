@@ -980,7 +980,6 @@ class TestLoft(unittest.TestCase):
             loft(sections=[s.sketch, v1], ruled=True)
         self.assertAlmostEqual(test.part.volume, 1, 5)
 
-    @pytest.mark.kernel_gap("loft", reason="needs a loft between two vertices")
     def test_loft_vertices(self):
         with BuildPart() as test:
             v1 = Vertex(0, 0, 3)
