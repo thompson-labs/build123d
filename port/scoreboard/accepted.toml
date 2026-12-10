@@ -71,6 +71,15 @@ reason = "The brace is split along the left side of its rectangle; upstream's sp
 fields = ["edge_types"]
 reason = "the funnel's five rulings where its walls meet are straight: stock keeps them as B-spline isolines of the ruled walls, the port reads them as lines; the faces, counts, volume and lengths agree"
 
+[["docs/how_to/build_sketch.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass"]
+evidence = "True values without either kernel: Green's theorem in numpy over the exact edges (line ends; each spline's poles and knots evaluated with scipy's B-spline basis, 32-point Gauss-Legendre on every polynomial span, exact for the quadratic pieces), the same over the glyph outlines read from the font file (fontTools) and over stock's own edges (both agree to 1e-9): the label (a rounded rectangle less the text) has area 1284.990803508, centre [-0.018975768, -0.051521432, 0]; stock gives 1285.613926679 by default and 1284.990803508 with eps 1e-9, the fork 1284.990803508."
+reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of a glyph's quadratic Beziers into one exact multi-span B-spline; OCCT's default surface integration (no tolerance given) integrates a planar face bounded by such splines with a fixed number of Gauss points that does not follow their knots, and misses its area by 2e-4 to 1.3e-3 relative (with eps 1e-9 it agrees with the exact area to 1e-12)."
+
+["docs/how_to/build_sketch.py".expected]
+"global:label" = { area = 1284.990803508, center_of_mass = [-0.018975768, -0.051521432, 0.0] }
+
 ["docs/how_to/debugging_examples.py"]
 fields = ["counts"]
 reason = "shared-vertices: the edges of a BuildLine are free curves that share no vertex objects, so a line of 8 edges meeting end to end counts 16 vertices where the fused OCCT compound counts 8"
@@ -82,6 +91,23 @@ reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean jo
 ["docs/how_to/topology_selection/group_properties_with_keys.py"]
 fields = ["counts", "edge_types", "face_types", "edge_length"]
 reason = "seam-vertex: the counterbore of two holes cuts a sliver of a cylinder (area 3.5) that crosses its surface's seam at angle 0, at (-17.5, -8) and (-17.5, 8); the kernel splits a face at its seam, so each is two faces with a 0.8775 long seam line between them and the circles and splines across the seam split; that is 2 faces, 10 edges, 8 vertices and 1.755 of edge length more, volume and area unchanged"
+
+[["docs/tutorials/bracket_drawing.py"]]
+fields = ["edge_types"]
+reason = "bezier-type: the kernel keeps no Bezier kind, so the 122 quadratic Bezier edges of the view labels (algebra Text, not cleaned) and the 2 single Beziers left in the title block's text read BSPLINE. Counts, lengths and areas agree."
+
+[["docs/tutorials/bracket_drawing.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass"]
+evidence = "True values without either kernel: Green's theorem in numpy over the exact edges (line ends; each spline's poles and knots evaluated with scipy's B-spline basis, 32-point Gauss-Legendre on every polynomial span, exact for the quadratic pieces), the same over the glyph outlines read from the font file (fontTools) and over stock's own edges (both agree to 1e-9). dimensions 42.328290132 (default 42.319380141, eps 1e-9 42.328289982), height_dimension and width_dimension 12.012576020 each (default 12.010020922, tight 12.012575970), length_dimension 18.303138092 (default 18.299338297, tight 18.303138042), sheet 484.943250735 with centre [15.638611434, -17.535540789, 0] (default 484.993045909 and [15.645366262, -17.535138300, 0], tight 484.943250735 and [15.638611457, -17.535540722, 0]); the remaining 5e-8 differences come from text placed 1e-7 apart."
+reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of a glyph's quadratic Beziers into one exact multi-span B-spline; OCCT's default surface integration (no tolerance given) integrates a planar face bounded by such splines with a fixed number of Gauss points that does not follow their knots, and misses its area by 2e-4 to 1.3e-3 relative (with eps 1e-9 it agrees with the exact area to 1e-12); the dimension labels and the title block's text are such faces."
+
+["docs/tutorials/bracket_drawing.py".expected]
+"global:dimensions" = { area = 42.328290132 }
+"global:height_dimension" = { area = 12.01257602 }
+"global:length_dimension" = { area = 18.303138092 }
+"global:sheet" = { area = 484.943250735, center_of_mass = [15.638611434, -17.535540789, 0.0] }
+"global:width_dimension" = { area = 12.01257602 }
 
 ["docs/tutorials/dimensioned_drawing.py"]
 fields = ["counts"]
@@ -110,6 +136,58 @@ reason = "seam-vertex: the kernel splits the two elliptical edges where the smok
 ["examples/benchy_v2024.py"]
 fields = ["counts", "edge_types"]
 reason = "seam-vertex: the kernel splits the two elliptical edges where the smoke stack meets the sloping roof at their seam (ELLIPSE 10 to 12, 2 more edges and vertices). Volume, area, edge length and bounding box agree."
+
+[["examples/build123d_customizable_logo_algebra.py"]]
+fields = ["edge_types", "face_types"]
+reason = "surface-kind: the sides of the extruded glyphs are surfaces of linear extrusion upstream (EXTRUSION) and B-spline surfaces in the kernel, which has no extrusion kind (BSPLINE); bezier-type: the kernel keeps no Bezier kind, so the glyphs' single Bezier edges read BSPLINE. Counts, lengths and areas agree."
+
+[["examples/build123d_customizable_logo_algebra.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass"]
+evidence = "True values without either kernel: Green's theorem in numpy over the exact edges (line ends; each spline's poles and knots evaluated with scipy's B-spline basis, 32-point Gauss-Legendre on every polynomial span, exact for the quadratic pieces), the same over the glyph outlines read from the font file (fontTools) and over stock's own edges (both agree to 1e-9): build 29.481638662 with centre [9.452850862, -4.719205762, 0] (default 29.471797050, eps 1e-9 29.481638662). The compound's solids are the prism '3d' (section 28.541952789, height 2.256005859): centre [13.848043502, 3.447191478, 1.128002930]; stock gives [14.758667467, 4.356810018, 1.304951065] by default and [14.758995621, 4.357117854, 1.304998569] with eps 1e-9. extension_lines mixes a Wire with Edges, so stock's unwrapped_shapetype makes it a COMPOUND and center() integrates the volume of a compound of edges: zero mass, centre (0, 0, 0), which is not even on the drawing. Its true centre, the length-weighted centroid of its lines and arcs (20.932577599 long, by quadrature of the exact curves), is [9.251017253, -2.632006836, 0]."
+reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of a glyph's quadratic Beziers into one exact multi-span B-spline; OCCT's default surface integration (no tolerance given) integrates a planar face bounded by such splines with a fixed number of Gauss points that does not follow their knots, and misses its area by 2e-4 to 1.3e-3 relative (with eps 1e-9 it agrees with the exact area to 1e-12) (build holds the cleaned text 'customizable'). A compound that mixes solids with open faces and wires has its mass in its solids: its centre of mass is theirs, [13.848043502, 3.447191478, 1.128002930]. Stock's Compound.center() integrates volume (BRepGProp.VolumeProperties) over every face of the compound, open ones included, about the rough barycentre of all its vertices, so the flat sketches and text add moments of no volume: for the builder-mode logo the solids alone give [13.849542, 3.44112, 1.128003] and volume 64.41 in stock, the whole compound [14.466694, 3.738706, 1.231007] and a 'volume' of 58.10."
+
+["examples/build123d_customizable_logo_algebra.py".expected]
+"global:build" = { area = 29.481638662, center_of_mass = [9.452850862, -4.719205762, 0.0] }
+"global:cmpd" = { center_of_mass = [13.848043502, 3.447191478, 1.12800293] }
+"global:extension_lines" = { center_of_mass = [9.251017253, -2.632006836, 0.0] }
+"show[0]:compound" = { center_of_mass = [13.848043502, 3.447191478, 1.12800293] }
+
+[["examples/build123d_logo.py"]]
+fields = ["face_types"]
+reason = "surface-kind: the sides of the extruded glyphs '3d' are surfaces of linear extrusion upstream (EXTRUSION 6) and B-spline surfaces in the kernel, which has no extrusion kind (BSPLINE 6). Counts, lengths and areas agree."
+
+[["examples/build123d_logo.py"]]
+kind = "stock-defect"
+fields = ["area", "center_of_mass", "volume"]
+evidence = "True values without either kernel: Green's theorem in numpy over the exact edges (line ends; each spline's poles and knots evaluated with scipy's B-spline basis, 32-point Gauss-Legendre on every polynomial span, exact for the quadratic pieces), the same over the glyph outlines read from the font file (fontTools) and over stock's own edges (both agree to 1e-9): build 12.838607571 (default 12.830895495, eps 1e-9 12.838607571), logo_text 49.920248665 (default 49.909254883, tight 49.920248665), two 13.987677729 (default 13.969919386, tight 13.987677729). The extruded glyphs '3d' are a prism of section 28.541952788564906 (by the same quadrature) and height 0.3 x 7.52001953125 = 2.256005859375, so volume 64.390812729007, area 2 x 28.541952789 + 70.707031314 (perimeter) x 2.256005859 = 216.599382520 and centre [13.848043502, 3.447191478, 1.128002930]; stock gives volume 64.412273 by default and 65.125168 with eps 1e-9 (its integration over the extrusions of the joined splines does not converge: 62.82 at eps 1e-6, 65.89 at 1e-9 for the same part); quadrature over stock's own geometry gives 64.390813586 (its font height is 1e-7 higher). logo adds the faces of two, build and three_d: area 243.425667820 (default 243.265048012, tight 244.103511838)."
+reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of a glyph's quadratic Beziers into one exact multi-span B-spline; OCCT's default surface integration (no tolerance given) integrates a planar face bounded by such splines with a fixed number of Gauss points that does not follow their knots, and misses its area by 2e-4 to 1.3e-3 relative (with eps 1e-9 it agrees with the exact area to 1e-12). A compound that mixes solids with open faces and wires has its mass in its solids: its centre of mass is theirs, [13.848043502, 3.447191478, 1.128002930]. Stock's Compound.center() integrates volume (BRepGProp.VolumeProperties) over every face of the compound, open ones included, about the rough barycentre of all its vertices, so the flat sketches and text add moments of no volume: for the builder-mode logo the solids alone give [13.849542, 3.44112, 1.128003] and volume 64.41 in stock, the whole compound [14.466694, 3.738706, 1.231007] and a 'volume' of 58.10."
+
+["examples/build123d_logo.py".expected]
+"global:build" = { area = 12.838607571, center_of_mass = [9.34542432, -2.911464815, 0.0] }
+"global:build_text" = { area = 12.838607571, center_of_mass = [0.094407068, -0.279457979, 0.0] }
+"global:logo" = { area = 243.42566782, center_of_mass = [13.848043502, 3.447191478, 1.12800293], volume = 64.390812729 }
+"global:logo_text" = { area = 49.920248665, center_of_mass = [11.462696292, 3.571604988, 0.0] }
+"global:three_d" = { area = 216.59938252, center_of_mass = [13.848043502, 3.447191478, 1.12800293], volume = 64.390812729 }
+"global:two" = { area = 13.987677729, center_of_mass = [5.060352377, 3.341615358, 0.0] }
+"show[1]:two" = { area = 13.987677729, center_of_mass = [5.060352377, 3.341615358, 0.0] }
+"show[2]:three_d" = { area = 216.59938252, center_of_mass = [13.848043502, 3.447191478, 1.12800293], volume = 64.390812729 }
+"show[4]:build" = { area = 12.838607571, center_of_mass = [9.34542432, -2.911464815, 0.0] }
+
+[["examples/build123d_logo_algebra.py"]]
+fields = ["edge_types", "face_types"]
+reason = "surface-kind: the sides of the extruded glyphs are surfaces of linear extrusion upstream (EXTRUSION) and B-spline surfaces in the kernel, which has no extrusion kind (BSPLINE); bezier-type: the kernel keeps no Bezier kind, so the glyphs' single Bezier edges read BSPLINE. Counts, lengths and areas agree."
+
+[["examples/build123d_logo_algebra.py"]]
+kind = "stock-defect"
+fields = ["center_of_mass"]
+evidence = "A compound that mixes solids with open faces and wires has its mass in its solids: its centre of mass is theirs, [13.848043502, 3.447191478, 1.128002930]. Stock's Compound.center() integrates volume (BRepGProp.VolumeProperties) over every face of the compound, open ones included, about the rough barycentre of all its vertices, so the flat sketches and text add moments of no volume: for the builder-mode logo the solids alone give [13.849542, 3.44112, 1.128003] and volume 64.41 in stock, the whole compound [14.466694, 3.738706, 1.231007] and a 'volume' of 58.10. Here (algebra mode, no clean) stock's volume of the solids is right, 64.390813586, and its compound centre [14.565261049, 3.795551884, 1.247909088] at both default and eps 1e-9 integration. extension_lines mixes a Wire with Edges, so stock's unwrapped_shapetype makes it a COMPOUND and center() integrates the volume of a compound of edges: zero mass, centre (0, 0, 0), which is not even on the drawing. Its true centre, the length-weighted centroid of its lines and arcs (20.932577599 long, by quadrature of the exact curves), is [9.251017253, -2.632006836, 0]."
+reason = "Stock's Compound.center() picks the integration by the kinds of the compound's children: a compound mixing kinds is integrated as a volume over all its faces, which for open faces and wires is not a centre of mass."
+
+["examples/build123d_logo_algebra.py".expected]
+"global:cmpd" = { center_of_mass = [13.848043502, 3.447191478, 1.12800293] }
+"global:extension_lines" = { center_of_mass = [9.251017253, -2.632006836, 0.0] }
+"show[0]:compound" = { center_of_mass = [13.848043502, 3.447191478, 1.12800293] }
 
 ["examples/clock.py"]
 fields = ["counts", "edge_types"]
