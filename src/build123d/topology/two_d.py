@@ -207,6 +207,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         if SkipClean.clean:
             sum_shape = sum_shape.clean()
+            sum_shape = _on_first_frames(sum_shape, all_faces)
 
         self.copy_attributes_to(sum_shape, ["wrapped", "_NodeMixin__children"])
 
@@ -3698,6 +3699,70 @@ def _doubled_edges(body: Any, tolerance: float) -> bool:
                 return True
         seen.setdefault(ends, []).append(middle)
     return False
+
+
+def _on_first_frames(shell: Shape, faces: list[Any]) -> Shape:
+    """A sewn and cleaned sheet with each planar face merged from several of
+    the given ``faces`` put on the frame of the first of them that it covers.
+
+    Upstream's unify builds a merged face on the surface of the first face it
+    merges; the kernel's merge keeps the surface of any one of them, so which
+    way a merged face's frame runs (which lays a flat pattern, for one) would
+    depend on the kernel's own face order. A face whose first source faces
+    the other way keeps its frame.
+    """
+    value = shell.wrapped
+    body = value.body if isinstance(value, sc.Shell) else value
+    if not isinstance(body, kernel.Body) or body.kind != "sheet":
+        return shell
+    if isinstance(value, sc.Shell) and len(body.shells()) != 1:
+        return shell
+    sources = []
+    for face in faces:
+        view = kernel.face_view(face)
+        frame = _sheets.face_frame(view)
+        if frame is not None:
+            try:
+                inside = tuple(Face(face).interior_point())
+            except RuntimeError:
+                continue
+            sources.append((frame, np.asarray(inside, dtype=float)))
+    frames: list[Any] = []
+    changed = False
+    for view in body.faces():
+        frame = _sheets.face_frame(view)
+        frames.append(frame)
+        if frame is None:
+            continue
+        origin, x_dir, y_dir = frame
+        normal = np.cross(x_dir, y_dir)
+        covered = [
+            source
+            for source, inside in sources
+            if abs(abs(float(np.dot(np.cross(source[1], source[2]), normal))) - 1.0)
+            <= 1e-9
+            and abs(float(np.dot(inside - origin, normal))) <= TOLERANCE
+            and view.project_point(tuple(inside), TOLERANCE) is not None
+        ]
+        if len(covered) < 2:
+            continue
+        first = covered[0]
+        if float(np.dot(np.cross(first[1], first[2]), normal)) < 0:
+            continue
+        if (
+            np.linalg.norm(first[0] - origin) <= TOLERANCE
+            and np.linalg.norm(first[1] - x_dir) <= 1e-9
+        ):
+            continue
+        frames[-1] = first
+        changed = True
+    if not changed:
+        return shell
+    reframed = _sheets.reframe(body, frames)
+    record = shell._history_here()
+    step = ShapeHistory().add_same(body, reframed)
+    record = step if record is None else record.merge(step)
+    return Shell(reframed)._made_by(record)
 
 
 def _shell_value(value: Any) -> Any:
