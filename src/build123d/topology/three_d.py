@@ -91,7 +91,8 @@ from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
 from .silhouette import Viewer, front_facing, split_by_silhouette
 from .history import ShapeHistory
 from . import _kernel as kernel
-from . import _contacts, _hidden_lines, _sheets
+from . import _coaxial_blend, _contacts, _hidden_lines, _sheets
+from ._coaxial_blend import CircleBlend, blend_circles, circle_blend
 from ._kernel import (
     Body,
     Group,
@@ -402,21 +403,7 @@ class Mixin3D(Shape[TOPODS]):
             edges_here = by_body[id(body)]
             if size2 is None:
                 edges_here = _tangent_chains(edges_here)
-                function, arguments = sc.blend, (body, edges_here, size)
-                options: dict = {"kind": kind}
-                if kind == "chamfer" and _has_closed_corner(edges_here):
-                    # where every edge at a corner is chamfered, cut the corner
-                    # off with a facet (a triangle at three edges), as OCCT does,
-                    # rather than run the chamfer planes on to a point. Only
-                    # asked where there is such a corner: it costs the kernel
-                    # time on every chamfer
-                    options["chamfer_corner"] = "facet"
-                else:
-                    # where two rounds meet at a sharp edge they do not round
-                    # and their mitre can't be joined, as at the rim of a
-                    # D-shaped hole, let the kernel turn them round the edge
-                    # as OCCT does; a blend whose mitre builds is unchanged
-                    options["turn"] = "mitre_first"
+                sides = None
             else:
                 sides = []
                 for view in edges_here:
@@ -424,29 +411,96 @@ class Mixin3D(Shape[TOPODS]):
                     if side not in view.faces():
                         raise ValueError("Some edges are not part of the face")
                     sides.append(side)
-                function, arguments = sc.chamfer_sides, (body, edges_here, sides, size)
-                options = {"distance2": size2}
-            record = None
-            if records is not None:
+            # full circles between coaxial planes, cylinders and cones are
+            # blended by a boolean with a revolved tool first: the kernel's
+            # blend is slow on them
+            start, rest, rest_sides, steps = body, edges_here, sides, []
+            circles = _circle_blends(edges_here, kind, size, size2, sides)
+            if circles:
+                chosen = {circle.edge for circle in circles}
+                others = [v for v in edges_here if v not in chosen]
+                other_sides = (
+                    None
+                    if sides is None
+                    else [s for v, s in zip(edges_here, sides) if v not in chosen]
+                )
+                done = blend_circles(body, circles, others, other_sides)
+                if done is not None:
+                    start, rest, rest_sides, steps = done
+            if not rest:
+                result, record = start, None
+            else:
                 try:
-                    result, record = function(*arguments, history=True, **options)
+                    result, record = self._blend_kernel(
+                        start, rest, kind, size, size2, rest_sides, records is not None
+                    )
                 except KernelGapError:
                     raise
                 except KernelError:
-                    # the kernel can fail to record a blend it can build
-                    record = None
-            if record is None:
-                result = function(*arguments, **options)
+                    if start is body:
+                        raise
+                    # the kernel could not blend the other edges after the
+                    # circles: blend them all together, as it would have
+                    start, rest, steps = body, edges_here, []
+                    result, record = self._blend_kernel(
+                        body, edges_here, kind, size, size2, sides, records is not None
+                    )
             blended.append(result)
             if record is not None:
-                side_by_side.update(
+                steps.append(
                     ShapeHistory.from_kernel(
-                        record, [body], result, blended=edges_here
-                    )._flattened()
+                        record, [start], result, blended=rest
+                    ).steps[0]
                 )
+            if records is not None and steps and (record is not None or not rest):
+                side_by_side.update(ShapeHistory(steps)._flattened())
         if records is not None:
             records.append(ShapeHistory([side_by_side], before=[self.wrapped]))
         return blended
+
+    @staticmethod
+    def _blend_kernel(
+        body: Body,
+        edges: list,
+        kind: str,
+        size: float,
+        size2: float | None,
+        sides: list | None,
+        recorded: bool,
+    ) -> tuple[Body, Any]:
+        """``body`` with ``edges`` blended by the kernel, and its record of
+        what it did if ``recorded`` and the kernel could keep one"""
+        if size2 is None:
+            function, arguments = sc.blend, (body, edges, size)
+            options: dict = {"kind": kind}
+            if kind == "chamfer" and _has_closed_corner(edges):
+                # where every edge at a corner is chamfered, cut the corner
+                # off with a facet (a triangle at three edges), as OCCT does,
+                # rather than run the chamfer planes on to a point. Only
+                # asked where there is such a corner: it costs the kernel
+                # time on every chamfer
+                options["chamfer_corner"] = "facet"
+            else:
+                # where two rounds meet at a sharp edge they do not round
+                # and their mitre can't be joined, as at the rim of a
+                # D-shaped hole, let the kernel turn them round the edge
+                # as OCCT does; a blend whose mitre builds is unchanged
+                options["turn"] = "mitre_first"
+        else:
+            function, arguments = sc.chamfer_sides, (body, edges, sides, size)
+            options = {"distance2": size2}
+        record = None
+        if recorded:
+            try:
+                result, record = function(*arguments, history=True, **options)
+            except KernelGapError:
+                raise
+            except KernelError:
+                # the kernel can fail to record a blend it can build
+                record = None
+        if record is None:
+            result = function(*arguments, **options)
+        return result, record
 
     # ---- Instance Methods ----
 
@@ -2263,6 +2317,36 @@ class DraftAngleError(RuntimeError):
 
 
 Shape.register_shape_constructor("Solid", Solid)
+
+
+def _circle_blends(
+    edges: list, kind: str, size: float, size2: float | None, sides: list | None
+) -> list[CircleBlend]:
+    """The edges to chamfer that are full circles between coaxial planes,
+    cylinders and cones, each with the revolved tool that chamfers it, leaving
+    out any whose faces another edge to blend also has: where blends meet, the
+    kernel builds them together"""
+    if kind != "chamfer" or not _coaxial_blend.ENABLED:
+        return []
+    candidates = [
+        view
+        for view in edges
+        if view.is_closed
+        and view.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind == "circle"
+    ]
+    found: dict = {}
+    while candidates:
+        others = set(edges) - set(candidates)
+        taken = {face for view in others for face in view.faces()}
+        apart = [v for v in candidates if not any(f in taken for f in v.faces())]
+        for view in apart:
+            if view not in found:
+                side = None if sides is None else sides[edges.index(view)]
+                found[view] = circle_blend(view, size, size2, side)
+        if len(apart) == len(candidates) and all(found[v] for v in apart):
+            break
+        candidates = [v for v in apart if found[v] is not None]
+    return [found[view] for view in candidates]
 
 
 def _has_closed_corner(edges: list) -> bool:
