@@ -51,6 +51,7 @@ from build123d.strict import (
     set_strict,
 )
 from solidcore_py import KernelError, KernelGapError
+from build123d.topology._kernel import BlendGapError
 from .version import version as __version__
 
 modify_copyreg()
@@ -307,6 +308,7 @@ __all__ = [
     # Kernel errors and strict mode
     "KernelError",
     "KernelGapError",
+    "BlendGapError",
     "InvalidResultError",
     "StrictModeError",
     "UnexpectedEmptyError",

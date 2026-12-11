@@ -69,6 +69,7 @@ from solidcore_py import (  # re-exported for the topology modules
 )
 
 __all__ = [
+    "BlendGapError",
     "Body",
     "Chain",
     "Curve",
@@ -113,6 +114,38 @@ def gap(gap_id: str, what: str) -> KernelGapError:
     error.kind = "Gap"
     error.detail = what
     error.remedy = "unsupported"
+    return error
+
+
+class BlendGapError(KernelGapError, ValueError):
+    """A fillet or chamfer that fails whatever its size
+
+    Raised by ``fillet`` and ``chamfer`` when the blend also fails at much
+    smaller sizes, or when none of the edges given has a crease to blend, so
+    that a smaller radius or length will not help. It is a ``ValueError``,
+    as the failure of a blend that is too large is, and a
+    ``KernelGapError``: what the kernel cannot build here does not depend on
+    the size asked.
+    """
+
+
+def blend_gap(gap_id: str, message: str, change: str = "edges") -> BlendGapError:
+    """The error for a fillet or chamfer that fails whatever its size
+
+    Args:
+        gap_id: the short name of the failure, e.g. ``"blend-any-size"``
+        message: the whole message, ending with what to try instead
+        change: which part of the input to change
+
+    Returns:
+        BlendGapError: to be raised by the caller
+    """
+    error = BlendGapError(f"{message} [{gap_id}]")
+    error.operation = gap_id
+    error.kind = "Gap"
+    error.detail = message
+    error.remedy = "change_input"
+    error.change = change
     return error
 
 

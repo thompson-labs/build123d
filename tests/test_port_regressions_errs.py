@@ -139,3 +139,66 @@ class TestBooleanMakingAnInvalidBody:
         monkeypatch.setattr(shape_core, "_kernel_boolean", boolean)
         with pytest.raises(ValueError):
             Box(2, 2, 2) - Pos(1, 1, 1) * Box(2, 2, 2)
+
+
+def _plate_with_lobe():
+    """A plate with a disc on its top edge: the disc's wall meets one side of
+    the plate tangentially (x = 24) and cuts through the other (x = -20)"""
+    plate = Pos(2, 0, -22) * Box(44, 8, 44)
+    lobe = Rot(-90, 0, 0) * Cylinder(24, 8)
+    return plate + lobe
+
+
+class TestBlendFailuresThatDoNotDependOnSize:
+    """A fillet or chamfer that fails whatever its size must not say "try a
+    smaller value": a retry loop that halves the size then runs down to
+    nothing. It raises BlendGapError, which is still a ValueError (as the
+    failure of a blend that is too large) and a KernelGapError."""
+
+    def test_error_is_both_kinds(self):
+        assert issubclass(BlendGapError, ValueError)
+        assert issubclass(BlendGapError, KernelGapError)
+
+    @pytest.mark.parametrize("operation", [fillet, chamfer])
+    def test_edge_without_a_crease(self, operation):
+        """The edge where the disc's wall runs tangentially into the plate's
+        side has no crease to blend, at any size."""
+        body = _plate_with_lobe()
+        tangent = [
+            e
+            for e in body.edges().filter_by(Axis.Y)
+            if abs(e.center().X - 24) < 1e-6 and abs(e.center().Z) < 1e-6
+        ]
+        assert len(tangent) == 1
+        with pytest.raises(BlendGapError) as info:
+            operation(tangent, 1)
+        message = str(info.value)
+        assert "smaller" not in message.replace("a smaller", "")
+        assert "will not help" in message
+        assert "tangentially" in message
+        assert info.value.remedy == "change_input"
+
+    def test_kernel_failure_at_every_size(self):
+        """Chamfering the edge where the plate's side cuts the disc's wall
+        together with the disc's front rim: the kernel fails to join the
+        chamfers at their corner at 1.2, 0.12 and 0.012 alike."""
+        body = _plate_with_lobe()
+        sharp = [e for e in body.edges().filter_by(Axis.Y) if abs(e.center().X + 20) < 1e-6]
+        rim = [e for e in body.edges().filter_by(GeomType.CIRCLE) if e.center().Y < 0]
+        with pytest.raises(ValueError) as info:
+            chamfer(sharp + rim, 1.2)
+        assert isinstance(info.value, BlendGapError)
+        message = str(info.value)
+        assert "try a smaller" not in message
+        assert "fails with length 0.12 and 0.012 too" in message
+        assert "fewer of them" in message
+
+    def test_failure_that_depends_on_size_keeps_its_message(self):
+        """A round wider than the box is a failure of size: the message still
+        says to try a smaller value, and the error is no BlendGapError."""
+        with pytest.raises(ValueError, match="try a smaller value") as info:
+            fillet(Box(10, 10, 10).edges(), 6)
+        assert not isinstance(info.value, KernelGapError)
+        with pytest.raises(ValueError, match="try a smaller length") as info:
+            chamfer(Box(10, 10, 10).edges(), 6)
+        assert not isinstance(info.value, KernelGapError)

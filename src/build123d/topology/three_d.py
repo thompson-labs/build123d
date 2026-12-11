@@ -102,6 +102,7 @@ from ._kernel import (
     KernelError,
     KernelGapError,
     KernelRefusalError,
+    blend_gap,
     gap,
     sc,
 )
@@ -226,6 +227,24 @@ def _tangent_chains(edges: list) -> list:
                     chosen.append(other)
                     pending.append(other)
     return chosen
+
+
+#: A fillet or chamfer the kernel fails to build is tried again at these
+#: fractions of its size, to tell a failure caused by the size from one that
+#: does not depend on it
+_SMALLER_BLENDS = (0.1, 0.01)
+
+#: The smallest size a failed fillet or chamfer is tried again at: far above
+#: the kernel's tolerance, so a failure there is not one of resolution
+_SMALLEST_BLEND = 1e-4
+
+#: The kind of the error for a fillet or chamfer of edges none of which has a
+#: crease to blend
+_NO_CREASE = "NoCrease"
+
+#: The kind of the error for a fillet or chamfer the kernel built but whose
+#: result is not valid
+_NOT_VALID = "NotValid"
 
 
 def _tighter_arcs(edges: Iterable[Edge], radius: float) -> list[float]:
@@ -429,7 +448,9 @@ class Mixin3D(Shape[TOPODS]):
         if edges and not by_body:
             # as upstream: nothing given can be blended, which is an error,
             # not the shape handed back unchanged
-            raise KernelError(f"there are no suitable edges for {operation}")
+            error = KernelError(f"there are no suitable edges for {operation}")
+            error.kind = _NO_CREASE
+            raise error
         kind = "round" if operation == "fillet" else "chamfer"
         blended = []
         side_by_side: dict = {}
@@ -549,6 +570,108 @@ class Mixin3D(Shape[TOPODS]):
             result = function(*arguments, **options)
         return result, record
 
+    def _blend_failure(
+        self,
+        operation: str,
+        err: KernelError,
+        edge_list: list[Edge],
+        size: float,
+        size2: float | None = None,
+        face: Face | None = None,
+    ) -> ValueError:
+        """The error for a fillet or chamfer the kernel could not build
+
+        A :class:`BlendGapError` when the failure does not depend on the size
+        asked: none of the edges has a crease to blend, or the blend fails at
+        much smaller sizes too. Otherwise the ``ValueError`` that suggests a
+        smaller size, as upstream's.
+        """
+        noun = operation
+        measure = "radius" if operation == "fillet" else "length"
+        if getattr(err, "kind", None) == _NO_CREASE:
+            return blend_gap(
+                "blend-no-crease",
+                f"Failed creating a {noun}: none of the edges given has a crease"
+                f" to blend (each is a seam, or an edge where its two faces meet"
+                f" tangentially), so a smaller {measure} will not help; give"
+                f" edges where two faces meet at an angle",
+            )
+        # the kernel says when a smaller size would build (remedy "resize"),
+        # and a blend it built that is not valid is reported as upstream
+        # does; for any other failure, try much smaller sizes to tell whether
+        # the size is the cause
+        smaller = (
+            []
+            if getattr(err, "remedy", None) == "resize"
+            or getattr(err, "kind", None) == _NOT_VALID
+            else self._fails_smaller(operation, edge_list, size, size2, face)
+        )
+        if not smaller:
+            if operation == "fillet":
+                return ValueError(
+                    f"Failed creating a fillet with radius of {size}, try a"
+                    f" smaller value or use max_fillet() to find the largest"
+                    f" valid fillet radius"
+                )
+            return ValueError(
+                "Failed creating a chamfer, try a smaller length value(s)"
+            )
+        asked = f"{size:g}" if size2 is None else f"{size:g} and {size2:g}"
+        tried = " and ".join(f"{value:g}" for value in smaller)
+        message = (
+            f"Failed creating a {noun} with {measure} {asked}: it fails with"
+            f" {measure} {tried} too, so a smaller {measure} will not help."
+        )
+        if operation == "fillet" and self._builds("chamfer", edge_list, size):
+            message += f" A chamfer of the same edges with length {size:g} builds."
+        if len(edge_list) > 1:
+            message += (
+                f" The {len(edge_list)} edges are blended together: a {noun} of"
+                f" fewer of them at a time, or of other edges, may build."
+            )
+        detail = " ".join(str(err).split())
+        if detail:
+            message += f" The kernel reports: {detail[:200]}"
+        return blend_gap("blend-any-size", message)
+
+    def _builds(
+        self,
+        operation: str,
+        edge_list: list[Edge],
+        size: float,
+        size2: float | None = None,
+        face: Face | None = None,
+    ) -> bool:
+        """Does the kernel build a valid fillet or chamfer of ``edge_list``
+        of this size?"""
+        try:
+            bodies = self._blend(operation, edge_list, size, size2=size2, face=face)
+            return self._make_3d_result(bodies).is_valid
+        except KernelError:
+            return False
+
+    def _fails_smaller(
+        self,
+        operation: str,
+        edge_list: list[Edge],
+        size: float,
+        size2: float | None,
+        face: Face | None,
+    ) -> list[float]:
+        """The smaller sizes a failed fillet or chamfer was tried at, if it
+        fails at every one of them; empty if one builds (the size is the
+        cause) or the sizes would be too small to try"""
+        tried = []
+        for fraction in _SMALLER_BLENDS:
+            smaller = size * fraction
+            if smaller < _SMALLEST_BLEND:
+                return []
+            other = None if size2 is None else size2 * fraction
+            if self._builds(operation, edge_list, smaller, other, face):
+                return []
+            tried.append(smaller)
+        return tried
+
     # ---- Instance Methods ----
 
     def center(self, center_of: CenterOf = CenterOf.MASS) -> Vector:
@@ -596,6 +719,11 @@ class Mixin3D(Shape[TOPODS]):
             face (Face, optional): identifies the side where length is measured. The edge(s)
                 must be part of the face
 
+        Raises:
+            ValueError: The chamfer could not be created.
+            BlendGapError: The chamfer fails whatever its length, so a smaller
+                one will not help (a ``ValueError`` and a ``KernelGapError``).
+
         Returns:
             Solid | Part:  Chamfered solid or 3D composite
         """
@@ -618,7 +746,9 @@ class Mixin3D(Shape[TOPODS]):
                 )
             )
             if not new_shape.is_valid:
-                raise KernelError("the chamfered shape is not valid")
+                invalid = KernelError("the chamfered shape is not valid")
+                invalid.kind = _NOT_VALID
+                raise invalid
         except KernelGapError:
             raise
         except KernelError as err:
@@ -629,8 +759,13 @@ class Mixin3D(Shape[TOPODS]):
                     "blend-corner",
                     "a chamfer of edges whose corner the kernel cannot join",
                 ) from err
-            raise ValueError(
-                "Failed creating a chamfer, try a smaller length value(s)"
+            raise self._blend_failure(
+                "chamfer",
+                err,
+                edge_list,
+                length,
+                length2 if asymmetric else None,
+                face if asymmetric else None,
             ) from err
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
         return new_shape._made_by(records[0] if records else None)
@@ -702,6 +837,8 @@ class Mixin3D(Shape[TOPODS]):
 
         Raises:
             ValueError: The fillet could not be created.
+            BlendGapError: The fillet fails whatever its radius, so a smaller
+                one will not help (a ``ValueError`` and a ``KernelGapError``).
 
         Returns:
             Solid | Part: Filleted solid or 3D composite
@@ -713,7 +850,9 @@ class Mixin3D(Shape[TOPODS]):
                 self._blend("fillet", edge_list, radius, records)
             )
             if not new_shape.is_valid:
-                raise KernelError("the filleted shape is not valid")
+                invalid = KernelError("the filleted shape is not valid")
+                invalid.kind = _NOT_VALID
+                raise invalid
         except KernelGapError:
             raise
         except KernelError as err:
@@ -762,11 +901,7 @@ class Mixin3D(Shape[TOPODS]):
                     f"a fillet of radius {radius} round closed smooth edges, which"
                     " fits the faces but the kernel builds only smaller",
                 ) from err
-            raise ValueError(
-                f"Failed creating a fillet with radius of {radius}, try a"
-                f" smaller value or use max_fillet() to find the largest valid fillet"
-                f" radius"
-            ) from err
+            raise self._blend_failure("fillet", err, edge_list, radius) from err
         self.copy_attributes_to(new_shape, ["wrapped", "_NodeMixin__children"])
         return new_shape._made_by(records[0] if records else None)
 
