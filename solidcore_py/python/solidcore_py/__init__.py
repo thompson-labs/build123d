@@ -264,3 +264,43 @@ __all__ += ["face_closest_point", "face_silhouette_curves", "split_face_by_curve
 from solidcore_py._core import face_intersections  # noqa: E402
 
 __all__ += ["face_intersections"]
+
+# The kernel's opt-in fixes: every one is on from import (see README.md); the SOLIDCORE_FIXES
+# environment variable or set_fixes() chooses others.
+import os as _os  # noqa: E402
+
+from solidcore_py._core import fix_names, fixes, set_fixes  # noqa: E402
+
+
+def _fixes_named(value: str) -> list[str]:
+    """The fixes a SOLIDCORE_FIXES value names.
+
+    Comma-separated words read in order: ``all`` turns every fix on, ``none`` every fix off,
+    a fix's name turns it on and ``-name`` turns it off. The set starts empty, or with every
+    fix on when the first word is a ``-name``: ``-keep_exact_pcurves`` is every fix but one.
+    """
+    words = [w.strip() for w in value.split(",") if w.strip()]
+    known = fix_names()
+    on = set(known) if words and words[0].startswith("-") else set()
+    for word in words:
+        name = word.lstrip("-")
+        if word == "all":
+            on = set(known)
+        elif word == "none":
+            on = set()
+        elif name not in known:
+            raise ValueError(
+                f"SOLIDCORE_FIXES names {name!r}, which is not one of the kernel's fixes: "
+                + ", ".join(known)
+            )
+        elif word.startswith("-"):
+            on.discard(name)
+        else:
+            on.add(name)
+    return sorted(on)
+
+
+if "SOLIDCORE_FIXES" in _os.environ:
+    set_fixes(_fixes_named(_os.environ["SOLIDCORE_FIXES"]))
+
+__all__ += ["fix_names", "fixes", "set_fixes"]

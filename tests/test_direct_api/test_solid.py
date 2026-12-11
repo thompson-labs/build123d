@@ -608,9 +608,34 @@ class TestSolidFilletAlongTightArc(unittest.TestCase):
         cylinder = Solid.make_cylinder(5, 20)
         with self.assertRaises(ValueError):
             cylinder.fillet(10, cylinder.edges().sort_by(Axis.Z)[-1:])
+
+    def test_round_taller_than_a_rim_rolls_over_its_wall(self):
+        # a round of 1.5 on a disc 1 thick runs past the wall's foot: the
+        # kernel carries it on to where it meets the bottom face (stock OCCT
+        # refuses it); the solid is then the disc turned under the torus
         disc = Solid.make_cylinder(10, 1)
-        with self.assertRaises(ValueError):
-            disc.fillet(1.5, disc.edges().sort_by(Axis.Z)[-1:])
+        rounded = disc.fillet(1.5, disc.edges().sort_by(Axis.Z)[-1:])
+        self.assertTrue(rounded.is_valid)
+        # the profile's outer side is x = 8.5 + sqrt(r^2 - t^2), t = z + 0.5,
+        # r = 1.5: turned about the axis for z from 0 to 1, t from 0.5 to 1.5
+        r = 1.5
+        ends = [8.5 + math.sqrt(r**2 - t**2) for t in (0.5, 1.5)]
+
+        def integral(t: float) -> float:
+            # of (8.5 + sqrt(r^2 - t^2))^2 dt
+            root = t / 2 * math.sqrt(r**2 - t**2) + r**2 / 2 * math.asin(t / r)
+            return (8.5**2 + r**2) * t + 2 * 8.5 * root - t**3 / 3
+
+        volume = math.pi * (integral(1.5) - integral(0.5))
+        self.assertAlmostEqual(rounded.volume, volume, 9)
+        box = rounded.bounding_box()
+        self.assertAlmostEqual(box.max.X, ends[0], 6)
+        self.assertEqual(
+            sorted(f.geom_type.name for f in rounded.faces()),
+            ["PLANE", "PLANE", "TORUS"],
+        )
+        top = rounded.faces().sort_by(Axis.Z)[-1]
+        self.assertAlmostEqual(top.area, math.pi * ends[1] ** 2, 6)
 
 
 class TestFilletRoundADetent(unittest.TestCase):

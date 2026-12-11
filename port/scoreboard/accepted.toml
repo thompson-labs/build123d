@@ -51,12 +51,12 @@ fields = ["counts", "edge_length", "edge_types", "face_types"]
 reason = "seam-vertex: the kernel splits the R15 boss cylinder where it crosses its seam (2 faces and a 21 mm seam line for 1 face; edge length +21.000) and leaves a 0.086 mm arc at the seam of the R27.5 arc (CIRCLE 19 to 22). Volume, area and bounding box agree."
 
 ["docs/challenges/ttt/ttt-24-SPO-06-Buffer_Stand.py"]
-fields = ["edge_length", "edge_types"]
-reason = "intersection-conic: where the counterbores and the bow meet the plates, a plane meets a cylinder; the kernel stores the 12 elliptical arcs upstream has as polynomial splines (BSPLINE), and in `stand` reads the 4 short ones (3.198 long) as circles, which they match within the recognition tolerance. Where the counterbores are cut, `Plane(seat)` takes its x direction from the seat's 6 degree side line, (0, 0.1045, 0.9945), where upstream has the sketch's (0, 1, 0), so the counterbores are turned about their axes and the seam line of each R0.625 bore, which ends on the sloping face, is 0.49984 long for 0.48494: edge length +0.0298 in `stand` (2 bores), +0.757 in `part` (x25.4). Counts, areas and volumes agree."
+fields = ["edge_length"]
+reason = "Where the counterbores are cut, `Plane(seat)` takes its x direction from the seat's 6 degree side line, (0, 0.1045, 0.9945), where upstream has the sketch's (0, 1, 0), so the counterbores are turned about their axes and the seam line of each R0.625 bore, which ends on the sloping face, is 0.49984 long for 0.48494: edge length +0.0298 in `stand` (2 bores), +0.757 in `part` (x25.4). Counts, areas and volumes agree."
 
 ["docs/challenges/ttt/ttt-24-SPO-06-Buffer_Stand_algebra.py"]
-fields = ["edge_length", "edge_types"]
-reason = "intersection-conic: where the counterbores and the bow meet the plates, a plane meets a cylinder; the kernel stores the 12 elliptical arcs upstream has as polynomial splines (BSPLINE), and in `stand` reads the 4 short ones (3.198 long) as circles, which they match within the recognition tolerance. Where the counterbores are cut, `Plane(seat)` takes its x direction from the seat's 6 degree side line, (0, 0.1045, 0.9945), where upstream has the sketch's (0, 1, 0), so the counterbores are turned about their axes and the seam line of each R0.625 bore, which ends on the sloping face, is 0.49984 long for 0.48494: edge length +0.0298 in `stand` (2 bores), +0.757 in `part` (x25.4). Counts, areas and volumes agree."
+fields = ["edge_length"]
+reason = "Where the counterbores are cut, `Plane(seat)` takes its x direction from the seat's 6 degree side line, (0, 0.1045, 0.9945), where upstream has the sketch's (0, 1, 0), so the counterbores are turned about their axes and the seam line of each R0.625 bore, which ends on the sloping face, is 0.49984 long for 0.48494: edge length +0.0298 in `stand` (2 bores), +0.757 in `part` (x25.4). Counts, areas and volumes agree."
 
 [["docs/challenges/ttt/ttt-ppp0102.py"]]
 fields = ["edge_types", "face_types"]
@@ -111,8 +111,8 @@ fields = ["edge_types", "face_types"]
 reason = "where the R8 fillet along the ceiling's straight edges runs on round the rounded ends it is a torus, major radius 17.888544 (8*sqrt(5)) about the end's vertical axis, minor radius 8, centre 22 high: the port keeps it as a torus (TORUS 2) and its boundary arcs as circles (half circles of radius 17.8885 and 23.851, 56.1985 and 74.9314 long, and a 6.7285 arc of the R8 section; CIRCLE 24 for 19 + BSPLINE 5), where upstream approximates them as B-splines (BSPLINE 2 faces and 5 edges). Upstream's faces lie within 2.2e-6 of that torus (225 points each, fitted); the areas (445.155), volume and lengths agree."
 
 ["docs/challenges/ttt/ttt-ppp0110_algebra.py"]
-fields = ["counts", "edge_types", "face_types"]
-reason = "where the R8 fillet along the ceiling's straight edges runs on round the rounded ends it is a torus, major radius 17.888544 (8*sqrt(5)) about the end's vertical axis, minor radius 8, centre 22 high: the port keeps it as a torus (TORUS 2) and its boundary arcs as circles (half circles of radius 17.8885 and 23.851, 56.1985 and 74.9314 long, and a 6.7285 arc of the R8 section; CIRCLE 24 for 19 + BSPLINE 5), where upstream approximates them as B-splines (BSPLINE 2 faces and 5 edges). Upstream's faces lie within 2.2e-6 of that torus (225 points each, fitted); the areas (445.155), volume and lengths agree. The fuse of the two halves at y=-50 leaves a vertex on the 2 lines where the inner wall's plane meets the R32 cylinder inside the wall (x=+-31.375, z=12.293): two collinear 50 long lines for each 100 long one, +2 edges and +2 vertices (LINE 22 for 20); the faces on either side are one face each, and the builder version, which cleans the part after the fillet, joins them."
+fields = ["edge_types", "face_types"]
+reason = "where the R8 fillet along the ceiling's straight edges runs on round the rounded ends it is a torus, major radius 17.888544 (8*sqrt(5)) about the end's vertical axis, minor radius 8, centre 22 high: the port keeps it as a torus (TORUS 2) and its boundary arcs as circles (half circles of radius 17.8885 and 23.851, 56.1985 and 74.9314 long, and a 6.7285 arc of the R8 section; CIRCLE 24 for 19 + BSPLINE 5), where upstream approximates them as B-splines (BSPLINE 2 faces and 5 edges). Upstream's faces lie within 2.2e-6 of that torus (225 points each, fitted); the areas (445.155), volume and lengths agree."
 
 [["docs/how_to/build_line.py"]]
 fields = ["edge_types"]
@@ -176,6 +176,10 @@ reason = "flat-pattern types: in the 12 blank and flat-pattern shapes unfold lay
 ["docs/how_to/topology_selection/filter_axisplane.py"]
 fields = ["counts", "edge_types"]
 reason = "curve-type: text outlines are quadratic Bézier edges; OCCT's clean joins runs of them into longer B-splines (fewer edges) and reads the rest as BEZIER, the kernel keeps every Bézier, has no Bézier type, reads them as BSPLINE and reads the ones within 1e-4 of a circle as CIRCLE; areas agree"
+
+["docs/how_to/topology_selection/filter_nested.py"]
+fields = ["edge_types"]
+reason = "parabola-type: where the 45 degree chamfers of a hole's straight sides meet the 45 degree cones of its rounded ends, a plane parallel to a line of the cone, the 8 edges are parabolas (PARABOLA in stock); the kernel stores a parabola as a polynomial quadratic span, which cannot be told from a Bezier or a 3-point spline, so they read BSPLINE. Each is 0.724625994 long in both, every point of stock's parabolas lies within 5e-8 of the port's edges, and counts, areas and volume agree"
 
 ["docs/how_to/topology_selection/group_properties_with_keys.py"]
 fields = ["counts", "edge_types", "face_types", "edge_length"]
@@ -256,8 +260,8 @@ reason = "stock's clean (UnifySameDomain with ConcatBSplines) joins each run of 
 "global:width_dimension" = { area = 12.01257602 }
 
 ["docs/tutorials/key_cap.py"]
-fields = ["edge_types"]
-reason = "8 edges where the offset walls meet the dished top are circular arcs of radius about 40: stock keeps them as the B-splines of the offset, the port reads them as circles within its recognition tolerance (lengths agree to 1e-4, as does every count, area and volume)"
+fields = ["edge_types", "face_types"]
+reason = "8 edges where the offset walls meet the dished top are circular arcs of radius about 40: stock keeps them as the B-splines of the offset, the port reads them as circles within its recognition tolerance (lengths agree to 1e-4, as does every count, area and volume). The 4 rounds (r 1) where the drafted walls meet the spherical dish (r 40) are tori: a ball touching a plane and a sphere has its centre on a circle about the axis through the sphere's centre square to the plane. The kernel builds each as that torus (every sampled point within 2e-14 of it), stock as a B-spline within 1.1e-6 of it, so 4 faces read TORUS for BSPLINE; areas agree"
 
 ["docs/tutorials/lego_block.py"]
 kind = "stock-defect"

@@ -321,6 +321,24 @@ def test_analytic_labels():
     assert line.kind == "line" and line.source == "label"
 
 
+@pytest.fixture
+def all_fixes():
+    """The kernel with every one of its opt-in fixes, for this test only"""
+    before = sc.fixes()
+    sc.set_fixes(sc.fix_names())
+    yield
+    sc.set_fixes(before)
+
+
+@pytest.fixture
+def no_fixes():
+    """The kernel with none of its opt-in fixes, for this test only"""
+    before = sc.fixes()
+    sc.set_fixes([])
+    yield
+    sc.set_fixes(before)
+
+
 def _rims(body: sc.Body) -> list[sc.Edge]:
     return [e for e in body.edges() if e.curve_type().kind == "circle"]
 
@@ -363,8 +381,19 @@ def test_recognition_of_an_extruded_circle():
     assert close(sc.extrude([rim], (0, 0, 1), 3).volume(), math.pi * 4 * 3)
 
 
-def test_recognition_of_a_chamfered_rim_needs_a_tolerance():
-    # the chamfer of a circular rim is a blend whose surface is a cone only to about 3e-5
+def test_chamfer_of_a_rim_is_stored_as_its_cone(all_fixes):
+    # with the kernel's fixes on (the default) the chamfer of a circular rim is an exact cone
+    c = sc.make_cylinder(5, 10)
+    cham = sc.chamfer(c, _rims(c)[:1], 1.0)
+    band = next(f for f in cham.faces() if f.surface_type().stored == "cone")
+    exact = band.surface_type()
+    assert exact.kind == "cone" and exact.exact
+    assert close(exact.half_angle, math.pi / 4, 1e-12)
+
+
+def test_recognition_of_a_chamfered_rim_needs_a_tolerance(no_fixes):
+    # without the kernel's fixes the chamfer of a circular rim is a blend whose surface is
+    # a cone only to about 3e-5
     c = sc.make_cylinder(5, 10)
     cham = sc.chamfer(c, _rims(c)[:1], 1.0)
     band = next(f for f in cham.faces() if f.surface_type().stored == "blend")
@@ -417,7 +446,20 @@ def test_step_and_smb_keep_recognised_types():
     assert close(step.volume(), b.volume(), 1e-6)
     assert sorted(f.surface_type().kind for f in step.faces()) == kinds
     smb = sc.Body.from_smb(b.to_smb())
-    assert smb.to_record_json() == b.to_record_json()
+    assert sorted(f.surface_type().kind for f in smb.faces()) == kinds
+    # .smb keeps every surface exactly; a round's definition (how the kernel built it) is
+    # not written, so a round comes back as the rational spline the record holds for it
+    original, back = json.loads(b.to_record_json()), json.loads(smb.to_record_json())
+    assert len(back["faces"]) == len(original["faces"])
+    for was, now in zip(original["faces"], back["faces"], strict=True):
+        if was["surface"]["kind"] == "blend":
+            assert now["surface"] == was["nurbs"]
+            assert {k: v for k, v in now.items() if k != "surface"} == {
+                k: v for k, v in was.items() if k not in ("surface", "nurbs")
+            }
+        else:
+            assert now == was
+    assert back["edges"] == original["edges"]
 
 
 def test_step_several_bodies():

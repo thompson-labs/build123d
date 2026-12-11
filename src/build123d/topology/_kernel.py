@@ -1323,6 +1323,25 @@ def surface_type(value: Any) -> Any:
         cone = _fitted_cone(view, found.stored)
         if cone is not None:
             return cone
+    if (
+        found.kind == "torus"
+        and found.radius is not None
+        and found.minor_radius is not None
+        and found.origin is not None
+        and found.axis is not None
+        and abs(found.radius) <= 1e-9 * max(1.0, found.minor_radius)
+    ):
+        # a round whose ball's centre stays put (a cylinder's end rounded by
+        # its own radius) is a torus with no hole: the sphere it is
+        return FittedSurfaceType(
+            "sphere",
+            tuple(float(v) for v in found.origin),
+            tuple(float(v) for v in found.axis),
+            float(found.minor_radius),
+            found.stored,
+            source=found.source,
+            exact=found.exact,
+        )
     return found
 
 

@@ -141,6 +141,26 @@ Every kernel call releases the interpreter. solidcore's session runs calls on di
 at once, each on a kernel of its own, so Python threads working on different bodies run in
 parallel.
 
+## The kernel's fixes
+
+solidcore has opt-in fixes of defects in the behaviour it reproduces, each off by default in the
+kernel and named by its `UpstreamFixes` flag (`fix_names()` lists them). The binding turns every
+one on when it is loaded, as the kernel's own application runs: a circular arc extruded square to
+its plane is a cylinder, a chamfer round a circle is a cone, a round on a sphere is exact. The
+setting is the session's: it holds for calls from every thread.
+
+- `SOLIDCORE_FIXES`, read when the package is imported, chooses others: comma-separated words
+  read in order, `all`, `none`, a fix's name to turn it on or `-name` to turn it off; a list
+  starting with `-name` starts from all of them. An unknown name fails the import.
+- `set_fixes(names)` runs the kernel with exactly the fixes named from the next call on (a
+  `ValueError` for an unknown name, which changes nothing); `fixes()` gives those on now.
+
+```python
+import solidcore_py as sc
+
+sc.set_fixes([n for n in sc.fix_names() if n != "keep_exact_pcurves"])
+```
+
 ## Building
 
 ```sh

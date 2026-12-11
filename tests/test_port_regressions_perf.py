@@ -40,10 +40,21 @@ def no_kernel_blend(monkeypatch):
     monkeypatch.setattr(_kernel.sc, "chamfer_sides", refuse)
 
 
+@pytest.fixture
+def kernel_without_cone_fix():
+    """The kernel without its fix that builds a chamfer round a circle as its
+    cone, the configuration the boolean shortcut is for"""
+    before = _kernel.sc.fixes()
+    _kernel.sc.set_fixes([n for n in before if n != "fillet_chamfer_cone_on_arc"])
+    yield
+    _kernel.sc.set_fixes(before)
+
+
+@pytest.mark.usefixtures("kernel_without_cone_fix")
 class TestCoaxialChamfer:
     """A chamfer of a full circle where a plane meets a coaxial cylinder or
     cone is a boolean with a revolved triangle, not the kernel's blend (which
-    takes up to seconds on one)"""
+    takes up to seconds on one without its fix ``fillet_chamfer_cone_on_arc``)"""
 
     def test_shaft_ends(self, no_kernel_blend):
         shaft = Cylinder(3, 10)

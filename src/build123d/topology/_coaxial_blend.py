@@ -15,9 +15,11 @@ desc:
     angle: a triangle in the corner between the two faces' straight sections.
     Turned about the axis, it is a ring the chamfer removes from a convex edge
     or adds to a concave one, and the boolean leaves the one conical face a
-    chamfer makes. The kernel's general blend takes up to seconds on such an
-    edge, the boolean a fraction of that. (Its rounds are quick: a fillet is
-    left to it.)
+    chamfer makes. Without its fix ``fillet_chamfer_cone_on_arc`` the
+    kernel's general blend takes up to seconds on such an edge, the boolean a
+    fraction of that. (Its rounds are quick: a fillet is left to it.) With the
+    fix, on by default, the kernel builds the cone itself, quicker than the
+    boolean, and the boolean is not used.
 
     Every result is checked before it is used: the tool must add exactly its
     blend face, the body must keep every face it had, and the volume must
@@ -56,12 +58,20 @@ from .history import ShapeHistory
 
 # off, every chamfer goes to the kernel's blend (to compare the two)
 ENABLED = True
+# the kernel's fix that makes a chamfer round a circle its cone
+_KERNEL_CONE_FIX = "fillet_chamfer_cone_on_arc"
 # the surfaces whose section through a coaxial circle is a straight line
 _STRAIGHT_SECTIONS = ("plane", "cylinder", "cone")
 # within this angle (radians) two directions are taken as parallel
 _ANGLE = 1e-9
 # each face is checked to reach the blend's far side at this many angles
 _MERIDIANS = 4
+
+
+def wanted() -> bool:
+    """Whether coaxial circles are chamfered by the boolean: unless the
+    kernel builds a chamfer round a circle as its cone itself"""
+    return ENABLED and _KERNEL_CONE_FIX not in sc.fixes()
 
 
 @dataclass

@@ -15,6 +15,8 @@ mod curve;
 // curves, wires and planar profiles
 mod curve_ext;
 mod errors;
+// The kernel's opt-in fixes
+mod fixes;
 mod geomtype;
 mod history;
 mod mesh;
@@ -53,6 +55,7 @@ const SOLIDCORE_REVISION: &str = "a9c4f93bac9a09b7b94494b8a0db81f254e613d8";
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SOLIDCORE_REVISION", SOLIDCORE_REVISION)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    fixes::register(m)?;
     body::register(m)?;
     topology::register(m)?;
     curve::register(m)?;

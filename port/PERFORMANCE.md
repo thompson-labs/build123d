@@ -99,9 +99,13 @@ Nearly all the remaining time is inside kernel calls:
   for the whole script on stock. `fast_grid_holes_algebra.py` spends 15.6 s
   in the single extrude of a plate with 625 holes and 1.8 s making its
   faces. In `objects_2d.py`, 101 booleans of faces take 27 s.
-- **Circular chamfers** are 25 to 40 times slower than fillets of the same
-  edges: the kernel proves each section of the chamfer it generates.
-  Fillets (`blend`) take 2 to 10 s on the larger examples.
+- **Circular chamfers** were 25 to 40 times slower than fillets of the same
+  edges while the kernel traced and proved each section of the chamfer. With
+  its fix `fillet_chamfer_cone_on_arc`, on by default, it builds the cone a
+  chamfer round an arc is, as quick as the fillet (a cylinder's rim 530 ms
+  to 30 ms, 100 hole rims 45 s to 3 s, a rounded outline 3-5x faster;
+  `selecting_and_finishing.py` 30 s to 19 s). Fillets (`blend`) take 2 to
+  10 s on the larger examples.
 - **Taking a face out of its body.** `Face.to_sheet` copies the whole body
   and removes the other faces, so splitting a sheet result of many faces
   costs time in the square of their number: 31 s over 1742 faces in

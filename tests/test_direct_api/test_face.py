@@ -1909,10 +1909,6 @@ class TestSurfaceOffset(unittest.TestCase):
                 self.assertAlmostEqual(moved.center().Z, amount, 6)
                 self.assertAlmostEqual(moved.area, face.area, 6)
 
-    @pytest.mark.kernel_gap(
-        "surface-kind",
-        reason="the offset of a spline cylinder is not recognised as a cylinder",
-    )
     def test_cylindrical_face_changes_radius(self):
         """A translation would leave the radius alone"""
         face = self.quarter_cylinder()

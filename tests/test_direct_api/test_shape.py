@@ -234,11 +234,6 @@ class TestShape(unittest.TestCase):
                     self.assertGreater(min(heights(top)), -1e-6)
                     self.assertLess(max(heights(bottom)), 1e-6)
 
-    @pytest.mark.kernel_gap(
-        "faces",
-        reason="needs Shell.extrude to orient its faces as OpenCASCADE does; "
-        "they face the other way, which swaps the sides of the split",
-    )
     def test_split_by_non_planar_face(self):
         box = Solid.make_box(1, 1, 1)
         tool = Circle(1).wire()

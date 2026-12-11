@@ -130,10 +130,24 @@ def face_crossings(
                     other, view, tolerance
                 )
             for curve in list(found) + along:
-                if not any(_covered(curve, kept, tolerance) for kept in curves):
+                middle = _point_curve(curve, tolerance)
+                if middle is not None:
+                    # where the faces only touch the kernel may give a curve
+                    # of no length: a point where they touch
+                    points.append(middle)
+                elif not any(_covered(curve, kept, tolerance) for kept in curves):
                     curves.append(curve)
             points.extend(touching)
     return curves, unique_points(points, max(tolerance, 1e-7))
+
+
+def _point_curve(curve: Any, tolerance: float) -> Point | None:
+    """The point a curve stays at, if it has no length within ``tolerance``"""
+    samples = _samples(curve)
+    middle = samples[len(samples) // 2]
+    if np.max(np.linalg.norm(samples - middle, axis=1)) > max(tolerance, 1e-7):
+        return None
+    return tuple(float(c) for c in middle)
 
 
 def _is_planar(view: sc.Face) -> bool:

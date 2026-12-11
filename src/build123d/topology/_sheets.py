@@ -546,13 +546,31 @@ def extruded(value: Any, direction: Any) -> Body:
         [0.0, 0.0, 1.0, float(vector[2])],
         [0.0, 0.0, 0.0, 1.0],
     ]
-    far = [kernel.moved(curve, shift) for curve in curves_of(value)]
+    curves = curves_of(value)
+    far = [kernel.moved(curve, shift) for curve in curves]
     try:
-        return sc.extrude(far, tuple(-vector / distance), distance, cap=False)
+        sheet = sc.extrude(far, tuple(-vector / distance), distance, cap=False)
     except KernelGapError:
         raise
     except KernelError as err:
         raise RuntimeError(f"Unable to extrude: {err}") from err
+    # the kernel stores the wall of a circular arc as a cylinder, which it
+    # may face away from the axis whichever way the arc is swept: turn the
+    # sheet over where its normal is not the direction crossed with the curve
+    for curve in curves:
+        start, end = curve.interval
+        middle = (start + end) / 2
+        point = np.asarray(curve.point_at(middle), dtype=float)
+        expected = np.cross(vector, np.asarray(curve.derivative_at(middle)))
+        if np.linalg.norm(expected) < 1e-9:
+            continue
+        for face in sheet.faces():
+            found = face.normal_at_point(tuple(point))
+            if found is not None:
+                if float(np.dot(found, expected)) < 0:
+                    sheet = reversed_sheet(sheet)
+                return sheet
+    return sheet
 
 
 def revolved(value: Any, angle: float, axis: Any) -> Body:

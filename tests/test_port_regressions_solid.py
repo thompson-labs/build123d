@@ -33,13 +33,21 @@ def _turned_volume(gap: float) -> float:
 
 
 class TestRevolveNearAxis:
-    @pytest.mark.parametrize("gap", [1e-4, 1e-6])
+    @pytest.mark.parametrize("gap", [1e-6])
     def test_point_just_off_axis_is_refused(self, gap):
         """A profile point a hair off the axis turns into circles shorter
         than the kernel's edge tolerance, and the solid it makes fails the
         kernel's check: refused, not returned invalid."""
         with pytest.raises(KernelGapError, match="revolve-near-axis"):
             Solid.revolve(_profile(gap), 360, Axis.Z)
+
+    @pytest.mark.parametrize("gap", [1e-4, 1e-5, 2e-6])
+    def test_point_near_axis_is_kept(self, gap):
+        """Circles a few micrometres round are still the kernel's to make"""
+        solid = Solid.revolve(_profile(gap), 360, Axis.Z)
+        assert solid.is_valid
+        assert solid.volume == pytest.approx(_turned_volume(gap), rel=1e-9)
+        assert len(solid.faces()) == 4
 
     def test_point_on_axis_is_kept(self):
         solid = Solid.revolve(_profile(0.0), 360, Axis.Z)

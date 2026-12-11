@@ -224,6 +224,29 @@ joins). Known differences from OCCT that tests meet:
 - fillet and chamfer skip seams and edges where the faces meet tangentially
   (OCCT blends nothing there either).
 
+The kernel runs with every one of its opt-in fixes on (`UpstreamFixes`, off
+by default in the kernel; the binding turns them all on when it is loaded,
+as the kernel's own application runs). `SOLIDCORE_FIXES` chooses others
+(`none`, a list of names, or `-name` for all but one) and
+`solidcore_py.set_fixes` changes them for every thread; see the binding's
+README. What they change that the port meets:
+
+- the wall of a circular arc extruded square to its plane is a cylinder,
+  not a surface of extrusion (booleans that failed on such walls, a fuse
+  of a slab with a turn of its own profile, now build);
+- a chamfer round a circular arc is the cone it is, built instead of
+  traced (a rounded outline's chamfer 3-5x faster, a cylinder's rim 18x);
+  the boolean shortcut for coaxial circles (`_coaxial_blend`) is then
+  slower than the kernel and is used only with that fix off;
+- a round between a plane and a sphere is the exact torus (OCCT: a
+  B-spline), and a cylinder's end rounded by its own radius a torus with
+  no hole, read as the sphere it is;
+- a round taller than the wall beside it runs on past the wall's foot to
+  the next face (a disc 1 thick rounded 1.5 on its rim); OCCT refuses it;
+- the kernel keeps the exact pcurves of faces it makes on a surface's
+  parameter rectangle, so a revolve whose profile comes within 2e-6 of
+  the axis builds (1e-6 is still refused, `revolve-near-axis`).
+
 ## 7. Errors
 
 | Situation | Raised |
@@ -604,7 +627,10 @@ Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 - **Extruded and revolved faces** follow OCCT's orientation: an extruded
   face's normal is direction x tangent, with u along the curve; a revolved
   face's normal is the turning direction x the profile tangent
-  (`_sheets.extruded`, `_sheets.revolved`).
+  (`_sheets.extruded`, `_sheets.revolved`). Both check the normal of the
+  sheet the kernel returns and turn it over when it faces the other way
+  (the kernel's cylinder for an arc's wall faces away from its axis
+  whichever way the arc is swept).
 - **Planar offsets.** `offset()` of a planar face offsets each loop with
   the binding's `Wire.offset_2d` to the side worked out from which way the
   loop turns (`_sheets.turns_left`), not `"outside"`/`"inside"`, which fail
@@ -718,7 +744,9 @@ that: coplanar planar faces by `sc.boolean2d(..., "intersect")`, since the
 3D sheet boolean refuses faces that share stretches of edge; curved faces on
 one surface by a sheet boolean. An `Axis` or a `Plane` operand stands in as
 a long edge or a large square face, sized from the other shape's box
-(`_contacts.bounded`).
+(`_contacts.bounded`). A curve of no length the kernel gives where two
+faces only touch (a plane touching a cylinder at the end of its edge) is
+taken as a touching point.
 
 ### Text
 

@@ -2533,7 +2533,7 @@ def _circle_blends(
     cylinders and cones, each with the revolved tool that chamfers it, leaving
     out any whose faces another edge to blend also has: where blends meet, the
     kernel builds them together"""
-    if kind != "chamfer" or not _coaxial_blend.ENABLED:
+    if kind != "chamfer" or not _coaxial_blend.wanted():
         return []
     candidates = [
         view
