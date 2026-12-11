@@ -1,3 +1,11 @@
+> [!WARNING]
+> **Experimental fork: build123d on the [solidcore](https://github.com/tangency-labs/solidcore) kernel.**
+> This branch runs build123d on solidcore, a Rust B-rep kernel, instead of OpenCASCADE. It is not
+> supported by build123d's maintainers, and it can refuse, or differ from stock build123d on, some models.
+> What works, what differs and why: [`port/STATUS.md`](port/STATUS.md) and [`port/README.md`](port/README.md).
+> Install from a checkout with `pip install ./solidcore_py .` (building the binding needs a Rust toolchain).
+> Report problems with this fork in this repository's issues, not upstream.
+
 <h1 align="center">
     <img alt="build123d logo" src="https://github.com/gumyr/build123d/raw/dev/docs/assets/build123d_logo/logo-banner.svg">
 </h1>
