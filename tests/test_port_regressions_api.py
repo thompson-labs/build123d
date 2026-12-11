@@ -85,3 +85,83 @@ class TestAsymmetricChamferWithoutReference:
         inner = [v for v in wire.vertices() if v.X == 10]
         assert not _chamfer_warnings(lambda: chamfer(inner, 1, 3))
         assert len(_chamfer_warnings(lambda: chamfer(wire.vertices(), 1, 3))) == 1
+
+
+class TestLocationFromMatrix:
+    """A placement given as a 4x4 matrix (a rotation in the first three
+    columns, a translation in the fourth) becomes a Location, and a Location
+    gives its matrix back. Only rigid placements are Locations."""
+
+    # a quarter turn about Z, then a move to (5, 6, 7)
+    ROWS = [[0, -1, 0, 5], [1, 0, 0, 6], [0, 0, 1, 7]]
+
+    @pytest.mark.parametrize(
+        "matrix",
+        [
+            ROWS,
+            ROWS + [[0, 0, 0, 1]],
+            tuple(tuple(row) for row in ROWS),
+            Matrix(ROWS),
+        ],
+        ids=["3x4", "4x4", "tuples", "Matrix"],
+    )
+    def test_rigid_matrix(self, matrix):
+        location = Location(matrix)
+        assert location == Location((5, 6, 7), (0, 0, 90))
+        box = location * Box(1, 2, 3, align=Align.MIN)
+        bbox = box.bounding_box()
+        assert tuple(bbox.min) == pytest.approx((3, 6, 7))
+        assert tuple(bbox.max) == pytest.approx((5, 7, 10))
+
+    def test_keyword(self):
+        assert Location(matrix=self.ROWS) == Location((5, 6, 7), (0, 0, 90))
+
+    def test_round_trip(self):
+        location = Location((1, 2, 3), (10, 20, 30))
+        matrix = location.to_matrix()
+        assert isinstance(matrix, Matrix)
+        assert [matrix[3, c] for c in range(4)] == [0, 0, 0, 1]
+        assert Location(matrix) == location
+        rows = [[matrix[r, c] for c in range(4)] for r in range(4)]
+        assert Location(rows) == location
+        assert [matrix[r, 3] for r in range(3)] == pytest.approx([1, 2, 3])
+
+    def test_rotation_written_to_six_places(self):
+        """A rotation of 45 degrees about Z written out to six decimal places
+        is a placement too, made exactly orthonormal"""
+        c = 0.707107
+        location = Location([[c, -c, 0, 0], [c, c, 0, 0], [0, 0, 1, 0]])
+        assert location.orientation.Z == pytest.approx(45, abs=1e-4)
+        rows = [[location.to_matrix()[r, k] for k in range(3)] for r in range(3)]
+        for i in range(3):
+            for j in range(3):
+                dot = sum(rows[k][i] * rows[k][j] for k in range(3))
+                assert dot == pytest.approx(1.0 if i == j else 0.0, abs=1e-12)
+
+    @pytest.mark.parametrize(
+        "rows, words",
+        [
+            ([[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0]], "scales by 2"),
+            ([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]], "unevenly"),
+            ([[1, 0.5, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]], "shears"),
+            ([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]], "mirrors"),
+            ([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 0]], "flattens"),
+            (
+                [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0.1, 1]],
+                "last row",
+            ),
+            ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], "4x4 or 3x4"),
+        ],
+        ids=["scale", "uneven-scale", "shear", "mirror", "projection", "perspective", "3x3"],
+    )
+    def test_not_a_placement(self, rows, words):
+        with pytest.raises(ValueError, match=words):
+            Location(rows)
+
+    def test_points_are_still_positions(self):
+        assert Location([1, 2, 3]) == Location((1, 2, 3))
+        assert Location((1, 2, 3), (0, 0, 90)).position == Vector(1, 2, 3)
+
+    def test_validity_check(self):
+        """Shape.is_valid is the public validity check"""
+        assert Box(1, 2, 3).is_valid is True

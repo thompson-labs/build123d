@@ -2573,6 +2573,87 @@ class GeomEncoder(json.JSONEncoder):
             return CLASS_REGISTRY[key](*value)
 
 
+#: How far from orthonormal the rotation of a matrix given to Location may
+#: be: its singular values within this of 1, so that a rotation written out to
+#: five or six decimal places is accepted
+_RIGID_TOLERANCE = 1e-5
+
+
+def _is_matrix_rows(value: Any) -> bool:
+    """Is ``value`` nested rows of numbers (a matrix) rather than a point?"""
+    if isinstance(value, np.ndarray):
+        return value.ndim == 2
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) > 0
+        and all(isinstance(row, (list, tuple, np.ndarray)) for row in value)
+    )
+
+
+def _rigid_trsf(matrix: Any) -> _Trsf:
+    """The rotation and translation of a 4x4 or 3x4 matrix
+
+    Raises:
+        TypeError: the matrix is not rows of numbers
+        ValueError: the matrix is not 4x4 or 3x4, not finite, or not a
+            rigid placement (a scale, shear, mirror or projection)
+    """
+    if isinstance(matrix, Matrix):
+        rows = np.array(matrix._rows, dtype=float)
+    else:
+        try:
+            rows = np.array(matrix, dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise TypeError(
+                f"A Location needs a matrix of numbers, not {matrix!r}"
+            ) from exc
+    if rows.shape not in ((3, 4), (4, 4)):
+        raise ValueError(
+            f"A Location needs a 4x4 or 3x4 matrix, not one of shape {rows.shape}"
+        )
+    if not np.all(np.isfinite(rows)):
+        raise ValueError("The matrix holds a value that is not finite")
+    if rows.shape[0] == 4 and np.abs(rows[3] - (0.0, 0.0, 0.0, 1.0)).max() > (
+        _RIGID_TOLERANCE
+    ):
+        raise ValueError(
+            f"The last row of the matrix must be [0, 0, 0, 1], not {rows[3].tolist()}:"
+            " a projection is not a Location"
+        )
+    linear = rows[:3, :3]
+    left, scales, right = np.linalg.svd(linear)
+    determinant = float(np.linalg.det(linear))
+    if determinant <= 0.0 and scales.min() <= _RIGID_TOLERANCE:
+        raise ValueError(
+            "The matrix flattens space (its determinant is 0): a projection is"
+            " not a Location"
+        )
+    if determinant < 0.0:
+        raise ValueError(
+            "The matrix mirrors (its determinant is negative): a Location is a"
+            " rotation and a translation only; use mirror() for a reflection"
+        )
+    if np.abs(scales - 1.0).max() > _RIGID_TOLERANCE:
+        if scales.max() - scales.min() <= _RIGID_TOLERANCE * scales.max():
+            what = f"scales by {float(scales.mean()):.6g}"
+        else:
+            what = (
+                "scales unevenly or shears (its scales are "
+                + ", ".join(f"{float(v):.6g}" for v in scales)
+                + ")"
+            )
+        raise ValueError(
+            f"The matrix {what}: a Location is a rotation and a translation only;"
+            " use scale() for a scale"
+        )
+    # the nearest exact rotation
+    rotation = left @ right
+    return _Trsf(
+        tuple(tuple(float(v) for v in row) for row in rotation),
+        tuple(float(v) for v in rows[:3, 3]),
+    )
+
+
 class Location:
     """Location in 3D space. Depending on usage can be absolute or relative.
 
@@ -2630,6 +2711,18 @@ class Location:
     ) -> None:
         """Location from position and rotation around direction by angle"""
 
+    @overload
+    def __init__(self, matrix: Matrix | Sequence[Sequence[float]]) -> None:
+        """Location from a 4x4 (or 3x4) matrix of a rotation and a translation
+
+        The matrix is a :class:`Matrix` or nested rows of numbers, the
+        rotation in its first three columns and the translation in the
+        fourth, as ``Location.to_matrix`` gives it. Only a rigid placement is
+        accepted: a scale, shear or mirror raises ``ValueError``. A rotation
+        whose rows are orthonormal within 1e-5 (good to about five decimal
+        places) is made exactly orthonormal.
+        """
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
 
         self.location_index = 0
@@ -2641,6 +2734,7 @@ class Location:
         angle = kwargs.pop("angle", None)
         plane = kwargs.pop("plane", None)
         location = kwargs.pop("location", None)
+        matrix = kwargs.pop("matrix", None)
 
         # If any unexpected kwargs remain
         if kwargs:
@@ -2652,6 +2746,12 @@ class Location:
                 plane = args[0]
             elif location is None and isinstance(args[0], (Location, Rotation)):
                 location = args[0]
+            elif matrix is None and (
+                isinstance(args[0], Matrix) or _is_matrix_rows(args[0])
+            ):
+                if len(args) > 1:
+                    raise TypeError("A Location from a matrix takes nothing else")
+                matrix = args[0]
             elif isinstance(args[0], (Vector, Iterable)):
                 position = Vector(args[0])  # type: ignore
                 if len(args) > 1:
@@ -2702,8 +2802,21 @@ class Location:
         # Final assignment based on input
         if isinstance(location, Location):
             self._trsf = location._trsf
+        elif matrix is not None:
+            self._trsf = _rigid_trsf(matrix)
         else:
             self._trsf = trsf
+
+    def to_matrix(self) -> Matrix:
+        """The 4x4 transformation matrix of this location
+
+        Its first three columns hold the rotation, its fourth the
+        translation; ``Location(location.to_matrix())`` is the same location.
+
+        Returns:
+            Matrix: the location's transformation
+        """
+        return Matrix._from_trsf(self._trsf)
 
     @classmethod
     def _from_trsf(cls, trsf: _Trsf) -> Location:
