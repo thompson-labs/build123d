@@ -96,6 +96,7 @@ from .history import ShapeHistory
 from . import _kernel as kernel
 from . import _coaxial_blend, _contacts, _hidden_lines, _sheets
 from ._coaxial_blend import CircleBlend, blend_circles, circle_blend
+from ._user_warnings import warn_chamfer_sides
 from ._kernel import (
     Body,
     Group,
@@ -731,6 +732,10 @@ class Mixin3D(Shape[TOPODS]):
         if face:
             if any(edge for edge in edge_list if edge not in face.edges()):
                 raise ValueError("Some edges are not part of the face")
+        else:
+            # which face of an edge gets ``length`` follows the kernel's face
+            # order, which is not OCCT's
+            warn_chamfer_sides(length, length2, "face")
 
         asymmetric = length2 is not None and length2 != length
         try:

@@ -110,6 +110,7 @@ from . import _evaluate as _ev
 from . import _kernel as kernel
 from ._kernel import Chain, KernelGapError, gap, sc
 from . import _contacts, _sheets
+from ._user_warnings import warn_chamfer_sides
 from .shape_core import (
     TOPODS,
     Shape,
@@ -1916,6 +1917,10 @@ class Face(Mixin2D[Any]):
         vertices = [vertex for vertex in vertices if not vertex.is_empty]
         if not vertices:
             return self
+        if edge is None:
+            # which edge at a corner gets ``distance`` follows the kernel's
+            # order of the face's edges, which is not OCCT's
+            warn_chamfer_sides(distance, distance2, "edge", "edge")
         points = [Vector(vertex) for vertex in vertices]
         if edge is not None and not all(
             any((p - Vector(v)).length <= TOLERANCE for v in edge.vertices())

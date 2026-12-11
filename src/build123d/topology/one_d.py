@@ -109,6 +109,7 @@ from . import _kernel as kernel
 from . import _hidden_lines
 from . import _interpolate
 from ._kernel import Chain, gap
+from ._user_warnings import warn_chamfer_sides
 from .shape_core import (
     TOPODS,
     Shape,
@@ -5084,6 +5085,11 @@ class Wire(Mixin1D[Any]):
         wire_value, corners = self._corners(vertices)
         if not corners:
             return self
+        if edge is None and wire_value.is_closed and 0 in corners:
+            # along the wire ``distance`` is measured on the edge before a
+            # corner, but at the corner where a closed wire starts and ends
+            # OCCT measures it on the first edge
+            warn_chamfer_sides(distance, distance2, "edge", "edge")
         if edge is not None:
             if not any(edge.distance_to(Vector(*p)) <= TOLERANCE for p in [
                 wire_value.vertices()[i] for i in corners

@@ -27,6 +27,7 @@ license:
 
 """
 
+import contextlib
 import copy as copy_module
 import logging
 from collections.abc import Iterable
@@ -63,6 +64,7 @@ from build123d.objects_sketch import BaseSketchObject
 from build123d.topology import _kernel as kernel
 from build123d.topology import _sheets
 from build123d.topology._kernel import EmptyResultError, KernelError, gap
+from build123d.topology._user_warnings import chamfer_sides_warned, warn_chamfer_sides
 from build123d.topology import (
     Compound,
     ShapeHistory,
@@ -414,6 +416,28 @@ def chamfer(
     if not target:
         raise ValueError("Nothing to chamfer")
 
+    warned = contextlib.nullcontext()
+    if reference is None and target._dim in (2, 3):
+        # without a reference, which side of a corner gets ``length`` is not
+        # defined: say so once for the call, not once for each face of a
+        # sketch. (A 1D chamfer is measured along its wire, except at the
+        # start of a closed wire, where Wire.chamfer_2d says so.)
+        sides = "face" if target._dim == 3 and not isinstance(target, Shell) else "edge"
+        warn_chamfer_sides(length, length2, "reference", sides)
+        warned = chamfer_sides_warned()
+    with warned:
+        return _chamfer(context, target, object_list, length, length2, reference)
+
+
+def _chamfer(
+    context: Builder | None,
+    target: Any,
+    object_list: list,
+    length: float,
+    length2: float,
+    reference: Edge | Face | None,
+) -> Sketch | Part | Curve | Shell:
+    """chamfer() once its arguments are checked"""
     if isinstance(context, BuildSheet) or isinstance(target, Shell):
         if not all(isinstance(obj, Vertex) for obj in object_list):
             raise ValueError("BuildSheet chamfer takes only Vertices")
