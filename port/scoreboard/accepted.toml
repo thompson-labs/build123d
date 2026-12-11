@@ -356,6 +356,20 @@ reason = "Stock's Compound.center() picks the integration by the kinds of the co
 "global:extension_lines" = { center_of_mass = [9.251017253, -2.632006836, 0.0] }
 "show[0]:compound" = { center_of_mass = [13.848043502, 3.447191478, 1.12800293] }
 
+["examples/canadian_flag.py"]
+kind = "alternative"
+fields = ["area", "bbox", "counts", "edge_types"]
+within = 2e-4
+reason = "Face.make_surface_from_array_of_points interpolates the wind surface through its 41 x 41 points, where stock approximates them (tol 1e-2): the surfaces differ between the points (z from -6.0676 to 6.2477 here, -6.0738 to 6.2444 in stock), and so do the fields projected onto them (east_field area 1368.5019 for 1368.6486, box corners up to 0.0037 apart). The wind surface's edge along v = 0, where every point has z = 0, is a LINE here and a B-spline in stock. Stock splits 4 of the maple leaf's projected outline curves in two (pieces 0.8195 + 0.2948, 0.7124 + 0.4095, 0.8096 + 0.1066 and 0.7607 + 0.2262 long), the port keeps each one edge (1.1144, 1.1221, 0.9163, 0.9863), so the leaf and the centre field's inner loop have 4 edges and vertices fewer each."
+evidence = "Rebuilt with the script's own points: the port's surface passes through all 1681 of them (farthest 4.5e-11 from it, by Face.distance_to); stock's misses them by up to 1.28e-2, more than the 1e-2 it is asked for. Every difference listed is within 2e-4: relatively for areas, as a fraction of the box diagonal for corners."
+
+["examples/canadian_flag_algebra.py"]
+kind = "alternative"
+fields = ["area", "bbox", "counts", "edge_types"]
+within = 2e-4
+reason = "as canadian_flag.py: the wind surface is interpolated through its 41 x 41 points where stock approximates them (tol 1e-2), so the surface (z from -6.0676 to 6.2477 here, -6.0738 to 6.2444 in stock) and the fields projected onto it differ (east_field area 1368.5019 for 1368.6486, box corners up to 0.0037 apart); its v = 0 edge (z = 0 throughout) is a LINE; stock splits 4 of the leaf's projected outline curves in two where the port keeps one edge each, so the leaf and the centre field's inner loop have 4 edges and vertices fewer each."
+evidence = "The port's surface passes through all 1681 points within 4.5e-11 (Face.distance_to), stock's within only 1.28e-2, more than its tolerance of 1e-2. Every difference listed is within 2e-4: relatively for areas, as a fraction of the box diagonal for corners."
+
 ["examples/clock.py"]
 fields = ["edge_types"]
 reason = "curve-type: the numerals' 6 quadratic Bézier edges that OCCT's clean leaves on their own are read as BSPLINE here, as the kernel keeps no Bézier type (BSPLINE 32 for BEZIER 6 and BSPLINE 26); counts and areas agree"
