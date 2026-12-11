@@ -113,7 +113,7 @@ writes an SVG) is scored on running without error.
 | Outcome | Meaning |
 |---|---|
 | `match` | the same shapes, every measurement within tolerance |
-| `differs_valid` | as `match`, except for differences in representation listed for the script in `scoreboard/accepted.toml` |
+| `differs_valid` | as `match`, except for differences in representation, or of a different valid construction within a stated bound, listed for the script in `scoreboard/accepted.toml` |
 | `stock_defect` | as `match`, except where `scoreboard/accepted.toml` shows, with evidence, that stock's measurement is wrong; the port agrees with the true value |
 | `differs` | a shape missing or extra, or a measurement out of tolerance |
 | `refused` | the port raised `KernelGapError` (by class name, anywhere in the exception's ancestry or cause chain) and nothing else went wrong |
@@ -184,10 +184,41 @@ reason = "OCCT's default surface integration measures the section 49.968"
   the scoreboard's tolerances, whatever stock says; a port that agrees with
   neither is `differs`.
 
-A script that has both kinds of difference has an array of tables
+#### Valid alternatives
+
+Sometimes the port builds a shape another way that is just as valid, and
+the measurements differ because the construction does: a surface
+interpolated through a grid of points where OpenCASCADE approximates them,
+a loft cubic between its sections where OpenCASCADE's is of higher degree.
+Neither is wrong, so it is not a stock defect, and the geometry differs,
+so it is not representation. Such a script gets an entry of a third kind:
+
+```toml
+["examples/loft_algebra.py"]
+kind = "alternative"
+fields = ["area", "center_of_mass", "edge_length", "edge_types", "face_types", "volume"]
+within = 3e-3
+reason = "the kernel lofts the sections with a cubic interpolating B-spline, OCCT with one of degree 6; ..."
+evidence = "points on each section circle lie on both walls within 2.2e-8; the radius at z = 1.5 is 6.5600 here, 6.5061 in stock; ..."
+```
+
+- `fields` may name volume, area, edge length, centre of mass, bounding
+  box, counts and types; never validity or emptiness, and the solid and
+  shell counts must still agree.
+- `within` (at most 0.01) bounds every named measurement: relatively for
+  volume, area and edge length, and as a fraction of stock's box diagonal
+  for box corners and the centre of mass. A change that moves the port's
+  shape further from stock's than that scores `differs` again.
+- `evidence` is required: how both constructions were checked to be valid
+  (that both pass through the points or sections they are built from, say)
+  and by how much and where they differ.
+
+A script that has several kinds of difference has an array of tables
 (`[["examples/x.py"]]`), one entry of each kind. A script whose only
 differences are covered, at least one by a stock defect, scores
-`stock_defect`, and the Markdown table shows the reason and the evidence.
+`stock_defect`, and the Markdown table shows the reason and the evidence;
+one with a valid alternative scores `differs_valid`, and the table shows
+its reason and evidence.
 
 `compare.py` reads the file strictly: an unknown key, a field not on the list,
 an empty reason or a script neither run knows is an error. A script whose

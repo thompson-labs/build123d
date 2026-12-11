@@ -11,7 +11,8 @@ Each script gets one outcome:
     agrees within tolerance
 ``differs_valid``
     as ``match``, except for differences that ``accepted.toml`` lists for the
-    script as reviewed differences of representation (see ``load_accepted``)
+    script as reviewed differences of representation, or of a different
+    valid construction within a stated bound (see ``load_accepted``)
 ``stock_defect``
     as ``match``, except for measurements that ``accepted.toml`` shows,
     with evidence, to be wrong in the reference: where the entry gives the
@@ -68,7 +69,18 @@ _RANK = {
 }
 
 #: Kinds of ``accepted.toml`` entry, and the outcome each gives a script.
-KINDS = {"representation": "differs_valid", "stock-defect": "stock_defect"}
+KINDS = {
+    "representation": "differs_valid",
+    "stock-defect": "stock_defect",
+    "alternative": "differs_valid",
+}
+
+#: Where a script's comparison record keeps each kind of entry.
+_RECORDS = {
+    "representation": "accepted",
+    "stock-defect": "stock_defect",
+    "alternative": "alternative",
+}
 
 #: The reviewed list of accepted differences, read by default.
 ACCEPTED = Path(__file__).resolve().parent / "accepted.toml"
@@ -92,6 +104,23 @@ MEASURED_FIELDS = (
     "valid",
     "empty",
 )
+
+#: Fields an ``alternative`` entry may name: a different construction must
+#: still be valid, make the same shapes and the same solids and shells.
+ALTERNATIVE_FIELDS = (
+    "volume",
+    "area",
+    "edge_length",
+    "center_of_mass",
+    "bbox",
+    "counts",
+    "face_types",
+    "edge_types",
+)
+
+#: The largest ``within`` an ``alternative`` entry may give: past it the two
+#: are not the same shape made another way.
+MAX_WITHIN = 0.01
 
 #: Fields whose true value an entry's ``expected`` may give, and its form.
 EXPECTED_FORMS = {
@@ -159,6 +188,14 @@ def load_accepted(path: Path | str) -> dict[str, list[dict]]:
       reference. ``expected``, a table of shape keys each with a table of
       field values (numbers; three numbers for ``center_of_mass``), gives
       the true values the port is checked against.
+    - ``alternative``: the port builds the same shapes another valid way
+      (an interpolated surface where the reference approximates, say), so
+      the measurements in ``fields`` (any of :data:`ALTERNATIVE_FIELDS`)
+      differ, each by at most ``within``: relatively for volume, area and
+      edge length, and as a fraction of the reference's box diagonal for
+      box corners and the centre of mass. ``evidence`` shows both are valid
+      constructions, ``reason`` how they differ. Counts and types differ
+      freely, except the solid and shell counts.
 
     A script with differences of both kinds has an array of tables
     (``[["examples/x.py"]]``), one per entry. No other keys are allowed.
@@ -192,6 +229,8 @@ def _load_entry(where: str, entry: dict) -> dict:
     allowed = {"kind", "fields", "reason"}
     if kind == "stock-defect":
         allowed |= {"evidence", "expected"}
+    if kind == "alternative":
+        allowed |= {"evidence", "within"}
     unknown = set(entry) - allowed
     if unknown:
         raise AcceptedError(f"{where}: unknown key(s) {sorted(unknown)}")
@@ -202,7 +241,11 @@ def _load_entry(where: str, entry: dict) -> dict:
         or not all(isinstance(f, str) for f in fields)
     ):
         raise AcceptedError(f"{where}: 'fields' must be a non-empty list of names")
-    allowed_fields = ACCEPTABLE_FIELDS if kind == "representation" else MEASURED_FIELDS
+    allowed_fields = {
+        "representation": ACCEPTABLE_FIELDS,
+        "stock-defect": MEASURED_FIELDS,
+        "alternative": ALTERNATIVE_FIELDS,
+    }[kind]
     bad = [f for f in fields if f not in allowed_fields]
     if bad:
         raise AcceptedError(
@@ -212,13 +255,24 @@ def _load_entry(where: str, entry: dict) -> dict:
     if len(set(fields)) != len(fields):
         raise AcceptedError(f"{where}: 'fields' repeats a name")
     out = {"kind": kind, "fields": list(fields)}
-    for key in ("reason", "evidence") if kind == "stock-defect" else ("reason",):
+    for key in ("reason",) if kind == "representation" else ("reason", "evidence"):
         text = entry.get(key)
         if not isinstance(text, str) or not text.strip():
             raise AcceptedError(f"{where}: '{key}' must be a non-empty string")
         out[key] = " ".join(text.split())
     if kind == "stock-defect":
         out["expected"] = _load_expected(where, entry.get("expected", {}), fields)
+    if kind == "alternative":
+        within = entry.get("within")
+        if (
+            not isinstance(within, (int, float))
+            or isinstance(within, bool)
+            or not 0 < within <= MAX_WITHIN
+        ):
+            raise AcceptedError(
+                f"{where}: 'within' must be a number above 0 and at most {MAX_WITHIN}"
+            )
+        out["within"] = float(within)
     return out
 
 
@@ -252,18 +306,46 @@ def _load_expected(where: str, expected, fields: list[str]) -> dict:
     return out
 
 
-def _acceptable(finding: dict, entry: dict) -> bool:
-    """True when ``finding`` is a plain difference that ``entry`` accepts."""
+def _acceptable(finding: dict, entry: dict, ref_shape: dict | None = None) -> bool:
+    """True when ``finding`` is a plain difference that ``entry`` accepts.
+    ``ref_shape`` is the reference's measurements of the shape, which an
+    ``alternative`` entry's bound on box corners and centre is a fraction of."""
     if finding["kind"] != "differs" or finding["field"] not in entry["fields"]:
         return False
-    if finding["field"] == "counts" and entry.get("kind", "representation") == "representation":
+    kind = entry.get("kind", "representation")
+    if finding["field"] == "counts" and kind in ("representation", "alternative"):
         ref, port = finding["stock"], finding["fork"]
         if not isinstance(ref, dict) or not isinstance(port, dict):
             return False  # one side raised
         return all(ref.get(k, 0) == port.get(k, 0) for k in STRICT_COUNTS)
     if finding["field"] == "*" or finding.get("expected_mismatch"):
         return False
+    if kind == "alternative":
+        return _within(finding, entry["within"], ref_shape or {})
     return True
+
+
+def _within(finding: dict, within: float, ref_shape: dict) -> bool:
+    """Is the port's value of a measurement within an ``alternative``
+    entry's bound of the reference's?"""
+    name, ref, port = finding["field"], finding["stock"], finding["fork"]
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if name in ("volume", "area", "edge_length"):
+        return number(ref) and number(port) and _close(ref, port, within, 0.0)
+    limit = within * _diag(ref_shape)
+    if name == "bbox":
+        if not isinstance(ref, dict) or not isinstance(port, dict):
+            return False
+        return all(
+            number(a) and number(b) and abs(a - b) <= limit
+            for corner in ("min", "max")
+            for a, b in zip(ref[corner], port[corner])
+        )
+    if name == "center_of_mass":
+        if not isinstance(ref, list) or not isinstance(port, list):
+            return False
+        return all(number(a) and number(b) and abs(a - b) <= limit for a, b in zip(ref, port))
+    return isinstance(ref, dict) and isinstance(port, dict)  # face and edge types
 
 
 def check_expected(entry: dict, port_shapes: dict, tol: "Tolerances") -> list[dict]:
@@ -458,7 +540,7 @@ def compare_script(
         used: dict[str, set] = {kind: set() for kind in entries}
         for f in out["findings"]:
             for kind, entry in entries.items():
-                if _acceptable(f, entry):
+                if _acceptable(f, entry, ref_shapes.get(f["shape"])):
                     f["kind"] = KINDS[kind]
                     used[kind].add(f["field"])
                     break
@@ -478,7 +560,10 @@ def compare_script(
                 # even where it agrees with the reference.
                 checked = {n for v in entry["expected"].values() for n in v}
                 record["unused"] = [f for f in record["unused"] if f not in checked]
-            out["accepted" if kind == "representation" else "stock_defect"] = record
+            if kind == "alternative":
+                record["evidence"] = entry["evidence"]
+                record["within"] = entry["within"]
+            out[_RECORDS[kind]] = record
     out["outcome"] = outcome
     out["shapes"] = len(ref_shapes)
     if outcome in ("differs_valid", "stock_defect"):
@@ -494,6 +579,14 @@ def compare_script(
         ):
             acc = out["accepted"]
             parts.append(f"accepted ({', '.join(acc['fields'])}): {acc['reason']}")
+        if "alternative" in out and len(out["alternative"]["unused"]) < len(
+            out["alternative"]["fields"]
+        ):
+            alt = out["alternative"]
+            parts.append(
+                f"valid alternative ({', '.join(alt['fields'])}; within"
+                f" {alt['within']:g}): {alt['reason']} Evidence: {alt['evidence']}"
+            )
         out["reason"] = " ".join(parts)
     elif outcome != "match":
         first = next(
@@ -583,7 +676,7 @@ def compare(
     for p, r in scripts.items():
         fields = [
             f
-            for key in ("accepted", "stock_defect")
+            for key in _RECORDS.values()
             for f in r.get(key, {}).get("unused", [])
         ]
         if fields:

@@ -373,3 +373,84 @@ def test_stock_defect_may_name_items(tmp_path):
         'evidence = "e"\n',
     )
     assert compare.load_accepted(path)["examples/cyl.py"][0]["fields"] == ["items"]
+
+
+# -- valid alternatives ---------------------------------------------------------
+
+#: The port builds the same part another valid way: a wall interpolated
+#: through its sections where stock approximates them, 0.2% more volume.
+ALTERNATIVE = {
+    "kind": "alternative",
+    "fields": ["volume", "area", "center_of_mass", "bbox", "face_types"],
+    "within": 3e-3,
+    "reason": "interpolated wall where stock approximates",
+    "evidence": "both pass through every section; radius between them 6.56 for 6.51",
+}
+
+
+def _alternative_shape(scale: float = 1.002) -> dict:
+    shape = copy.deepcopy(CYLINDER)
+    shape["volume"] *= scale
+    shape["area"] *= 1 + (scale - 1) / 2
+    shape["center_of_mass"] = [0.002, 0.0, 0.5]
+    shape["bbox"] = {"min": [-1.0, -1.0, 0.0], "max": [1.0, 1.0, 1.004]}
+    shape["face_types"] = {"BSPLINE": 1, "PLANE": 2}
+    return shape
+
+
+def test_alternative():
+    rec = _outcome(_alternative_shape(), {"examples/cyl.py": [ALTERNATIVE]})
+    assert rec["outcome"] == "differs_valid"
+    assert {f["kind"] for f in rec["findings"]} == {"differs_valid"}
+    assert "interpolated wall" in rec["reason"] and "every section" in rec["reason"]
+    assert rec["alternative"]["unused"] == []
+
+
+def test_alternative_bounded():
+    """Past ``within`` the port's shape is no longer the same shape made
+    another way: 0.4% more volume for a bound of 0.3%"""
+    rec = _outcome(_alternative_shape(1.004), {"examples/cyl.py": [ALTERNATIVE]})
+    assert rec["outcome"] == "differs"
+    shape = _alternative_shape()
+    shape["center_of_mass"] = [0.02, 0.0, 0.5]  # 0.7% of the box diagonal
+    assert _outcome(shape, {"examples/cyl.py": [ALTERNATIVE]})["outcome"] == "differs"
+
+
+@pytest.mark.parametrize("field,value", [("valid", False), ("empty", True)])
+def test_alternative_never_accepts_validity(field, value):
+    shape = _alternative_shape()
+    shape[field] = value
+    assert _outcome(shape, {"examples/cyl.py": [ALTERNATIVE]})["outcome"] == "differs"
+
+
+def test_alternative_keeps_solid_counts():
+    shape = _alternative_shape()
+    shape["counts"]["solids"] = 2
+    entry = dict(ALTERNATIVE, fields=[*ALTERNATIVE["fields"], "counts"])
+    assert _outcome(shape, {"examples/cyl.py": [entry]})["outcome"] == "differs"
+
+
+def test_load_alternative(tmp_path):
+    path = _write(
+        tmp_path,
+        '["examples/cyl.py"]\nkind = "alternative"\nfields = ["volume", "bbox"]\n'
+        'within = 2e-3\nreason = "r"\nevidence = "e"\n',
+    )
+    entry = compare.load_accepted(path)["examples/cyl.py"][0]
+    assert entry["within"] == 2e-3 and entry["evidence"] == "e"
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ('fields = ["volume"]\nreason = "r"\nevidence = "e"\n', "within"),
+        ('fields = ["volume"]\nwithin = 0.5\nreason = "r"\nevidence = "e"\n', "within"),
+        ('fields = ["volume"]\nwithin = 1e-3\nreason = "r"\n', "evidence"),
+        ('fields = ["valid"]\nwithin = 1e-3\nreason = "r"\nevidence = "e"\n', "may not be accepted"),
+    ],
+    ids=["no-bound", "bound-too-wide", "no-evidence", "validity"],
+)
+def test_load_alternative_is_strict(tmp_path, text, message):
+    path = _write(tmp_path, '["examples/cyl.py"]\nkind = "alternative"\n' + text)
+    with pytest.raises(compare.AcceptedError, match=message):
+        compare.load_accepted(path)

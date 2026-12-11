@@ -20,8 +20,19 @@
 # which stock build123d is wrong and the port right. It may name any field,
 # needs `evidence` (the true value, how it was found without either kernel,
 # and stock's value measured with tight tolerances) and gives the true values
-# in `expected`, per shape key, which the port must agree with. A script
-# with entries of both kinds uses an array of tables, `[["path"]]`.
+# in `expected`, per shape key, which the port must agree with.
+#
+# A third kind, `kind = "alternative"`, records a script whose shapes the
+# port builds another valid way, so that their measurements differ: a
+# surface interpolated through points where stock approximates them, say.
+# It scores `differs_valid`. It may name volume, area, edge length, centre
+# of mass, bounding box, counts and types (never validity, emptiness, or the
+# solid and shell counts), needs `evidence` that both constructions are valid
+# and how they differ, and a bound `within` (at most 0.01) that every named
+# measurement must keep to: relative for volume, area and edge length, and a
+# fraction of stock's box diagonal for box corners and the centre of mass.
+# A script with entries of several kinds uses an array of tables,
+# `[["path"]]`.
 
 ["docs/assets/readme/readme.py"]
 fields = ["counts", "edge_types"]
@@ -369,6 +380,13 @@ reason = "stock's clean() (OCCT's ShapeUpgrade_UnifySameDomain) does not merge f
 
 ["examples/heat_exchanger.py".expected]
 "global:heat_exchanger" = { edge_length = 112257.030 }
+
+["examples/loft_algebra.py"]
+kind = "alternative"
+fields = ["area", "center_of_mass", "edge_length", "edge_types", "face_types", "volume"]
+within = 3e-3
+reason = "loft-degree: the kernel lofts the 11 circular sections with a cubic interpolating B-spline in the loft direction; OCCT approximates them with one of degree 6 (11 poles, chord-length parameters). Both pass through every section, but between them the wall's radius differs: at z = 1.5 it is 6.5600 here and 6.5061 in stock (a not-a-knot cubic spline through the section radii gives 6.5652), so the lofted solid holds 13068.186 for 13060.552 and, offset by 0.5 with the end faces open, 1309.998 for 1306.342 (+0.28%), with area 5288.155 for 5285.090 and edge length 208.546 for 208.088. The offset's rims are CIRCLEs here and B-splines in stock, and its inner wall a B-spline where stock has an OFFSET surface. The centre is on the axis here (0, 0, 15.0000) as the symmetric sections require, stock's 0.0026 off it."
+evidence = "Rebuilt from the script's sections: points on each of the 11 section circles lie on the port's wall within 9.6e-13 and on stock's within 2.2e-8 (Compound(wall).distance_to); the wall radius at z = 1.5 + 3i, from the area of a cut there, is 6.5600, 9.5415, 12.0712, 13.9126, 14.8742 (and mirrored) here and 6.5061, 9.5525, 12.0664, 13.9127, 14.8752 in stock; stock's wall is a B-spline of degree 6 by 11 poles along the loft (BRep_Tool.Surface). Every difference listed is within 3e-3 (volume +0.28%)."
 
 [["examples/key_cap.py"]]
 fields = ["counts", "edge_types", "face_types"]
