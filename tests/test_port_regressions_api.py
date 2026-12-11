@@ -165,3 +165,32 @@ class TestLocationFromMatrix:
     def test_validity_check(self):
         """Shape.is_valid is the public validity check"""
         assert Box(1, 2, 3).is_valid is True
+
+
+class TestTessellationTolerance:
+    """Shape.tessellate takes its tolerance relative to the size of each
+    solid, as stock build123d (OpenCASCADE's relative deflection) and the
+    exporters do, so a default mesh has as many triangles whatever the size
+    of the model; taken as a length it meshed a sphere of radius 500 into
+    about 190 000 triangles, where OpenCASCADE makes about 10 000."""
+
+    @pytest.mark.parametrize("radius", [1, 25, 500])
+    def test_sphere_mesh_size(self, radius):
+        vertices, triangles = Sphere(radius).tessellate(1e-3, 0.1)
+        assert 5_000 < len(triangles) < 20_000
+        # every triangle within the tolerance, as a fraction of the size
+        worst = max(
+            radius - (vertices[a] + vertices[b] + vertices[c]).length / 3
+            for a, b, c in triangles
+        )
+        assert 0 < worst <= 1e-3 * 2 * radius
+
+    def test_same_count_at_any_scale(self):
+        counts = {len(Torus(4 * size, size).tessellate(1e-3)[1]) for size in (0.5, 10, 400)}
+        assert len(counts) == 1
+
+    def test_same_mesh_as_the_exporters(self, tmp_path):
+        part = Torus(20, 5)
+        export_stl(part, tmp_path / "part.stl")
+        written = (tmp_path / "part.stl").read_bytes()
+        assert int.from_bytes(written[80:84], "little") == len(part.tessellate(1e-3)[1])

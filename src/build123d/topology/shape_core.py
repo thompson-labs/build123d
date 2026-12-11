@@ -2506,14 +2506,35 @@ class Shape(NodeMixin, Generic[TOPODS]):
     def tessellate(
         self, tolerance: float, angular_tolerance: float = 0.1
     ) -> tuple[list[Vector], list[tuple[int, int, int]]]:
-        """General triangulated approximation"""
+        """General triangulated approximation
+
+        Args:
+            tolerance: the largest distance from a triangle to the surface it
+                stands for, as a fraction of the size (largest extent) of each
+                solid or face, as OpenCASCADE's relative deflection and the
+                exporters take it
+            angular_tolerance: the largest angle, in radians, between
+                neighbouring triangles of a curved face. Defaults to 0.1.
+
+        Returns:
+            tuple[list[Vector], list[tuple[int, int, int]]]: the vertices and
+            the triangles, as indices into the vertices
+        """
         if self.is_empty:
             raise ValueError("Cannot tessellate an empty shape")
+        # deferred: the mesh helpers import the topology package
+        # pylint: disable=import-outside-toplevel
+        from build123d._meshing import relative_tolerance
 
         vertices: list[Vector] = []
         triangles: list[tuple[int, int, int]] = []
         for value in kernel.bodies(self.wrapped, "tessellate"):
-            mesh = _kernel_call(sc.tessellate, value, tolerance, angular_tolerance)
+            mesh = _kernel_call(
+                sc.tessellate,
+                value,
+                relative_tolerance(value, tolerance),
+                angular_tolerance,
+            )
             offset = len(vertices)
             vertices += [Vector(*p) for p in mesh.positions]
             triangles += [

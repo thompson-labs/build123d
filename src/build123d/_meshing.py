@@ -160,7 +160,27 @@ def merged(meshes: Sequence[BodyMesh]) -> tuple[np.ndarray, np.ndarray]:
 
 def relative_tolerance(body: Any, deflection: float) -> float:
     """A deflection relative to a body's size as a length, as OpenCASCADE's
-    relative deflection: a fraction of the body's largest extent"""
+    relative deflection: a fraction of the body's largest extent
+
+    Every mesh build123d makes (``Shape.tessellate``, the STL, 3MF, glTF and
+    OBJ exporters, ``Mesher``) takes its ``tolerance`` this way, as stock
+    build123d asks OpenCASCADE for a relative deflection everywhere, so a
+    default mesh has as many triangles whatever the model's size.
+
+    OpenCASCADE scales the deflection by each edge's and face's own size; the
+    kernel takes one chord height per body, so it gets the bound OpenCASCADE's
+    meshes keep in practice, ``deflection`` times the body's largest extent
+    (measured on 23 shapes from 1 mm to 1 m: the largest distance of a
+    triangle from its surface is at most 0.9e-3 of the body for 1e-3, and at
+    most 1.0e-3 for OpenCASCADE). The angular tolerance goes to the kernel
+    unchanged. Triangle counts are within 0.5-2x of OpenCASCADE's for most
+    shapes, but a long cylinder has several times more: the kernel keeps the
+    triangles on a curved face at most twice as long as they are wide, where
+    OpenCASCADE spans a cylinder's height with single slivers, and it grades
+    the triangles round the edges of a hole. Neither depends on the
+    tolerances, so they cannot be traded away here without making spheres,
+    tori and lofts several times coarser than OpenCASCADE's.
+    """
     low, high = body.bounding_box(tight=False)
     size = max(h - l for l, h in zip(low, high))
     return deflection * size if size > 0 else deflection
