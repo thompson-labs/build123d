@@ -4043,12 +4043,26 @@ def _common_spline_space(
 def _own_arc(curve: kernel.Curve) -> kernel.Curve:
     """A circular piece of a curve as an arc through the same three points,
     with no knots of the whole circle in it; any other curve as it is"""
-    if curve.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind != "circle":
+    found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    if found.kind != "circle":
         return curve
     if curve.is_closed():
         return curve
     low, high = curve.interval
     middle = curve.point_at((low + high) / 2)
+    # arc_through inserts a knot above a quarter turn, splitting one ruled
+    # wall into two. A rational quadratic needs only one span below pi.
+    center = np.asarray(found.origin)
+    start = np.asarray(curve.start_point) - center
+    end = np.asarray(curve.end_point) - center
+    if start.dot(end) < 0 and (np.asarray(middle) - center).dot(start + end) > 0:
+        weight = float(np.linalg.norm(start + end) / (2 * np.linalg.norm(start)))
+        # Near a half turn the tangent intersection is too far away.
+        if weight > 0.1:
+            control = center + (start + end) / (2 * weight**2)
+            return sc.Curve.bezier(
+                [curve.start_point, tuple(control), curve.end_point], [1, weight, 1]
+            )
     return sc.Curve.arc_through(curve.start_point, middle, curve.end_point)
 
 
