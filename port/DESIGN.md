@@ -98,7 +98,11 @@ The location of a shape is the placement of its value:
 - Views: the placement of their body.
 - `Point`: `point.placement` on top of `point.base`; `point.xyz` is placed.
 - `Curve`, `sc.Wire`, `Chain`: none (identity); moving transforms the
-  geometry. A Chain of views is taken out of its body first.
+  geometry. A Chain of views is taken out of its body first. The `Edge` or
+  `Wire` holding a free value records where it was moved or located to
+  (`_curve_placement`), as upstream's edges and wires keep their location:
+  `location` reads it back, and `located` moves the geometry from it. A
+  new value set through `wrapped` drops it.
 
 `kernel.moved(value, M)` composes, `kernel.located(value, M)` replaces (it is
 `moved(inverse(current) @ M)`), and `Shape.move/moved/locate/located` and
@@ -480,11 +484,14 @@ def test_fuse_faces(self): ...   # the assertion was changed and must pass
 Conventions the 1D layer (`one_d.py`, `constrained_lines.py`,
 `objects_curve.py`) relies on, beyond the sections above.
 
-- Free curves and binding `Wire`s carry no placement (section 3), so the
-  plane an edge was drawn on is not kept. Where an operation needs a plane
-  normal and the curve is straight, the normal is the canonical one that
-  leans most towards +Z, then -Y, then +X. Tests that read the location of
-  a free edge or wire are marked `kernel_gap("curve-placement")`.
+- Free curves and binding `Wire`s carry no placement in the kernel
+  (section 3); the shape holding one records the location it was moved
+  to, so `Plane.YZ * Polyline(...)` reports Plane.YZ's location, and
+  `offset_2d` takes its plane's normal from it as upstream does. Vertices
+  taken from such a wire do not carry it: tests that read their location
+  are marked `kernel_gap("curve-placement")`. Where an operation needs a
+  plane normal for a straight curve with no location to give it, the
+  normal is the canonical one that leans most towards +Z, then -Y, then +X.
 - Free curves share no vertex values: the end of one edge and the start of
   the next are equal points but distinct `Point`s (section 4). Tests that
   count shared vertices are marked `kernel_gap("shared-vertices")`.

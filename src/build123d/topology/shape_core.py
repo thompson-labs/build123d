@@ -283,6 +283,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
         self._wrapped = tcast(
             TOPODS, _checked_value(shape) if shape is not None else kernel.empty()
         )
+        # a new value is where it is: no placement recorded for an old one
+        self.__dict__.pop("_curve_placement", None)
 
     @property
     def is_empty(self) -> bool:
@@ -552,13 +554,56 @@ class Shape(NodeMixin, Generic[TOPODS]):
     def location(self) -> Location:
         """Get this Shape's Location"""
         self._needs_geometry("location")
+        if _is_free_curve(self.wrapped):
+            placement = self.__dict__.get("_curve_placement")
+            return Location() if placement is None else Location._from_matrix(placement)
         return _location_of(self.wrapped)
 
     @location.setter
     def location(self, value: Location):
         """Set Shape's Location to value"""
         if not self.is_empty:
-            self._wrapped = kernel.located(self.wrapped, _matrix_of(value))
+            self._place_in_place(_matrix_of(value), relative=False)
+
+    def _placed_value(self, matrix: kernel.Matrix4, relative: bool) -> tuple[Any, Any]:
+        """The kernel value of self moved by ``matrix`` (``relative``) or put
+        at it, with the placement to record for it
+
+        A free curve or wire has no placement in the kernel: moving it moves
+        its geometry. Upstream, an edge or wire keeps the location it was
+        moved to, and ``offset_2d`` takes the plane it was drawn on from it,
+        so the shape records that placement itself (``_curve_placement``),
+        and putting it somewhere else moves it from there. The placement is
+        None for any other value, whose location is the kernel's.
+        """
+        value = self.wrapped
+        if _is_free_curve(value):
+            current = self.__dict__.get("_curve_placement")
+        else:
+            current = kernel.placement_of(value)
+        if relative:
+            placed = kernel.moved(value, matrix)
+            placement = kernel.compose(current, matrix)
+        elif _is_free_curve(value):
+            placed = kernel.moved(value, kernel.compose(kernel.inverse(current), matrix))
+            placement = matrix
+        else:
+            placed = kernel.located(value, matrix)
+            placement = matrix
+        return placed, (placement if _is_free_curve(placed) else None)
+
+    def _place_in_place(self, matrix: kernel.Matrix4, relative: bool) -> None:
+        """Move self by ``matrix`` (``relative``) or put it there"""
+        placed, placement = self._placed_value(matrix, relative)
+        self._wrapped = tcast(TOPODS, placed)
+        self.__dict__["_curve_placement"] = placement
+
+    def _placed_copy(self, matrix: kernel.Matrix4, relative: bool) -> Self:
+        """A copy of self moved by ``matrix`` (``relative``) or put there"""
+        placed, placement = self._placed_value(matrix, relative)
+        result = self._placed(tcast(TOPODS, placed))
+        result.__dict__["_curve_placement"] = placement
+        return result
 
     @property
     def matrix_of_inertia(self) -> list[list[float]]:
@@ -1853,7 +1898,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         """
         if not self.is_empty:  # nothing is nothing wherever it is put
-            self._wrapped = kernel.located(self.wrapped, _matrix_of(loc))
+            self._place_in_place(_matrix_of(loc), relative=False)
         return self
 
     def located(self, loc: Location) -> Self:
@@ -1872,9 +1917,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:  # nothing is nothing wherever it is put
             return self._placed(tcast(TOPODS, kernel.empty()))
-        return self._placed(
-            tcast(TOPODS, kernel.located(self.wrapped, _matrix_of(loc)))
-        )
+        return self._placed_copy(_matrix_of(loc), relative=False)
 
     def mesh(self, tolerance: float, angular_tolerance: float = 0.1):
         """Generate triangulation if none exists.
@@ -1923,7 +1966,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         """
         if not self.is_empty:  # nothing is nothing wherever it is put
-            self._wrapped = kernel.moved(self.wrapped, _matrix_of(loc))
+            self._place_in_place(_matrix_of(loc), relative=True)
         return self
 
     def moved(self, loc: Location | Plane) -> Self:
@@ -1941,7 +1984,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
             loc = loc.location
         if self.is_empty:  # nothing is nothing wherever it is put
             return self._placed(tcast(TOPODS, kernel.empty()))
-        return self._placed(tcast(TOPODS, kernel.moved(self.wrapped, _matrix_of(loc))))
+        return self._placed_copy(_matrix_of(loc), relative=True)
 
     def oriented_bounding_box(self) -> OrientedBoundBox:
         """Create an oriented bounding box for this Shape.
@@ -4385,6 +4428,15 @@ def _checked_value(obj: Any) -> Any:
 def _matrix_of(location: Location) -> kernel.Matrix4:
     """The 4x4 matrix of a Location"""
     return location._matrix.tolist()  # pylint: disable=protected-access
+
+
+def _is_free_curve(value: Any) -> bool:
+    """A free curve or wire: a value with no placement of its own in the kernel"""
+    if isinstance(value, (kernel.Curve, kernel.sc.Wire)):
+        return True
+    return isinstance(value, kernel.Chain) and not any(
+        isinstance(e, kernel.sc.Edge) for e in value
+    )
 
 
 def _location_of(value: Any) -> Location:

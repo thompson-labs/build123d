@@ -2397,21 +2397,20 @@ class Mixin1D(Shape[TOPODS]):
         # but not which way its normal points, and a straight one doesn't fix
         # the plane either, so both are settled by the location the edge/wire
         # carries from the plane it was made on, or failing that by Plane.XY.
-        # Free curves carry no location, so failing that the normal is the
-        # one of Plane.XY, Plane.XZ or Plane.YZ the edge/wire lies in, or
-        # that the plane's normal leans most towards
+        # Failing both, a curved or cornered edge/wire keeps the normal of
+        # its own plane as common_plane gives it, as upstream does; a
+        # straight one, which has no plane of its own, lies in Plane.XZ or
+        # Plane.YZ
         references = [
             self.location.z_axis.direction,
             line_edges[0].location.z_axis.direction,
             Vector(0, 0, 1),
-            Vector(0, -1, 0),
-            Vector(1, 0, 0),
         ]
         normal: Vector | None = None
         if plane is not None:
             normal = plane.z_dir
         elif is_straight:
-            for reference in references:
+            for reference in references + [Vector(0, -1, 0), Vector(1, 0, 0)]:
                 if abs(reference.dot(tangent)) < TOLERANCE:
                     normal = reference
                     break
@@ -2423,12 +2422,6 @@ class Mixin1D(Shape[TOPODS]):
                     if abs(normal.dot(reference)) > 1 - TOLERANCE:
                         normal = reference
                         break
-                else:
-                    for reference in references[2:]:
-                        if abs(normal.dot(reference)) > TOLERANCE:
-                            if normal.dot(reference) < 0:
-                                normal = -normal
-                            break
         if normal is None:
             raise RuntimeError(
                 "2D offset failed: the edge/wire is not planar, or its plane "

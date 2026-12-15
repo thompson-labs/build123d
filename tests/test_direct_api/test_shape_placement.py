@@ -140,7 +140,7 @@ class TestShapePlacement(unittest.TestCase):
         self.assertEqual(shape.label, original.label)
         self.assertEqual(type(shape), type(original))
 
-    @pytest.mark.kernel_gap("curve-placement", reason="free edges and wires carry no location of their own; faces are needed too")
+    @pytest.mark.kernel_gap("curve-placement", reason="the vertices of a moved free wire carry no location of their own")
     def test_kinds_are_placed(self):
         """Every kind reports the location it was built at"""
         for name, make in KINDS.items():
@@ -226,7 +226,7 @@ class TestShapePlacement(unittest.TestCase):
                 interior = relocated.edges().filter_by(Edge.is_interior)
                 self.assertEqual(len(interior), 4)
 
-    @pytest.mark.kernel_gap("curve-placement", reason="free edges and wires carry no location of their own; faces are needed too")
+    @pytest.mark.kernel_gap("curve-placement", reason="the vertices of a moved free wire carry no location of their own")
     def test_placement_operator(self):
         """Location * shape is moved"""
         for name, make in KINDS.items():
@@ -236,7 +236,7 @@ class TestShapePlacement(unittest.TestCase):
                 self.assertPlacedLike(ELSEWHERE * original, make(ELSEWHERE * PLACED))
                 self.assertEqual(placement(original), before)
 
-    @pytest.mark.kernel_gap("curve-placement", reason="free edges and wires carry no location of their own; faces are needed too")
+    @pytest.mark.kernel_gap("curve-placement", reason="the vertices of a moved free wire carry no location of their own")
     def test_move(self):
         """move composes the location in place"""
         for name, make in KINDS.items():

@@ -28,6 +28,7 @@ license:
 
 import copy
 import math
+import pickle
 import unittest
 import pytest
 from unittest.mock import patch
@@ -37,6 +38,7 @@ from build123d.build_enums import (
     FrameMethod,
     GeomType,
     Keep,
+    Kind,
     PositionMode,
     Side,
 )
@@ -543,6 +545,55 @@ class TestMixin1D(unittest.TestCase):
                             plane.to_local_coords(Vector(vertex)).Z, 0, 5
                         )
 
+    def test_offset_2d_sides_on_vertical_planes(self):
+        # thompson-labs/build123d#1: on a wire in a vertical plane the side
+        # follows the location the wire was placed at, and for a wire built
+        # in place, with none, the normal of the plane it lies in, as
+        # common_plane gives it. Expected corners are build123d 0.14's.
+        def corners(shape):
+            return sorted(
+                tuple(round(c, 6) + 0.0 for c in Vector(v)) for v in shape.vertices()
+            )
+
+        profile = [(40, 0), (0, 0), (0, -32)]
+        placed_cases = {
+            # issue #1's repro: the corner, outside it on the right
+            "YZ": (Side.RIGHT, [(0, -2, -32), (0, -2, 2), (0, 0, -32), (0, 0, 0), (0, 40, 0), (0, 40, 2)]),
+            "ZY": (Side.LEFT, [(0, -32, 0), (0, -32, 2), (0, -2, 2), (0, -2, 40), (0, 0, 0), (0, 0, 40)]),
+            "ZX": (Side.LEFT, [(-32, 0, 0), (-32, 0, 2), (-2, 0, 2), (-2, 0, 40), (0, 0, 0), (0, 0, 40)]),
+            "YX": (Side.LEFT, [(-32, 0, 0), (-32, 2, 0), (-2, 2, 0), (-2, 40, 0), (0, 0, 0), (0, 40, 0)]),
+        }
+        for name, (side, expected) in placed_cases.items():
+            with self.subTest(placed_on=name):
+                wire = getattr(Plane, name) * Polyline(*profile)
+                found = wire.offset_2d(2, kind=Kind.INTERSECTION, side=side)
+                self.assertEqual(corners(found), [tuple(map(float, p)) for p in expected])
+
+        # Studio's sketches build the wire from points already on the plane
+        in_place = Polyline(*[Plane.YZ.from_local_coords(p) for p in profile])
+        self.assertEqual(in_place.location, Location())
+        outside = in_place.offset_2d(2, kind=Kind.INTERSECTION, side=Side.LEFT)
+        self.assertEqual(
+            corners(outside),
+            [(0.0, -2.0, -32.0), (0.0, -2.0, 2.0), (0.0, 0.0, -32.0), (0.0, 0.0, 0.0), (0.0, 40.0, 0.0), (0.0, 40.0, 2.0)],
+        )
+
+    def test_placed_wire_keeps_its_location(self):
+        # A moved free wire reports where it was put, and putting it
+        # somewhere else moves it from there
+        wire = Plane.YZ * Polyline((40, 0), (0, 0), (0, -32))
+        self.assertEqual(wire.location, Plane.YZ.location)
+        start = Vector(wire @ 0)
+        self.assertAlmostEqual(start, (0, 40, 0), 6)
+        back = wire.located(Location())
+        self.assertEqual(back.location, Location())
+        self.assertAlmostEqual(back @ 0, (40, 0, 0), 6)
+        again = back.moved(Plane.YZ.location)
+        self.assertAlmostEqual(again @ 0, start, 6)
+        self.assertEqual(copy.copy(wire).location, wire.location)
+        self.assertEqual(copy.deepcopy(wire).location, wire.location)
+        self.assertEqual(pickle.loads(pickle.dumps(wire)).location, wire.location)
+
     def test_offset_2d_closed_wire_sides(self):
         # Issue #739: a closed wire has an inside and an outside, which are its
         # left and right according to the way round it runs
@@ -571,7 +622,6 @@ class TestMixin1D(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LEFT side"):
             arc.offset_2d(8, side=Side.LEFT, closed=False)
 
-    @pytest.mark.kernel_gap("curve-placement", reason="a free curve keeps no record of the plane it was made on")
     def test_offset_2d_straight_line(self):
         # Issue #604: a straight line is offset in the plane it was made on
         on_xz = Plane.XZ * Line((0, 0), (10, 10))
