@@ -1,0 +1,702 @@
+{
+  "case_battery": {
+    "area": 13104.0,
+    "faces": 11,
+    "solids": 1,
+    "valid": true,
+    "volume": 9580.5
+  },
+  "case_bezel": {
+    "area": 6022.654824574363,
+    "faces": 18,
+    "solids": 1,
+    "valid": true,
+    "volume": 7702.6548245743625
+  },
+  "case_bin": {
+    "area": 24228.88478075491,
+    "faces": 19,
+    "solids": 1,
+    "valid": true,
+    "volume": 23689.48655706873
+  },
+  "case_cap": {
+    "area": 6553.362275388309,
+    "faces": 5,
+    "solids": 1,
+    "valid": true,
+    "volume": 6289.468492486769
+  },
+  "case_cup": {
+    "area": 20885.307961064944,
+    "faces": 5,
+    "solids": 1,
+    "valid": true,
+    "volume": 20533.44958386292
+  },
+  "case_divider": {
+    "area": 17972.0,
+    "faces": 15,
+    "solids": 1,
+    "valid": true,
+    "volume": 17544.0
+  },
+  "case_duct": {
+    "area": 20238.052686528277,
+    "faces": 18,
+    "solids": 1,
+    "valid": true,
+    "volume": 19712.388980384683
+  },
+  "case_grommet": {
+    "area": 12659.50444078461,
+    "faces": 13,
+    "solids": 1,
+    "valid": true,
+    "volume": 12165.840734641024
+  },
+  "case_hex": {
+    "area": 13111.834406137874,
+    "faces": 14,
+    "solids": 1,
+    "valid": true,
+    "volume": 16040.522528895359
+  },
+  "case_lid": {
+    "area": 11471.999999999998,
+    "faces": 16,
+    "solids": 1,
+    "valid": true,
+    "volume": 10436.0
+  },
+  "case_pcb": {
+    "area": 12521.3450789637,
+    "faces": 27,
+    "solids": 1,
+    "valid": true,
+    "volume": 12026.010571067325
+  },
+  "case_plug": {
+    "area": 1555.9999999999998,
+    "faces": 11,
+    "solids": 1,
+    "valid": true,
+    "volume": 2928.0
+  },
+  "case_radio": {
+    "area": 26701.592653589796,
+    "faces": 19,
+    "solids": 1,
+    "valid": true,
+    "volume": 26145.061688674934
+  },
+  "case_ring": {
+    "area": 3116.4599123610737,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 3116.4599123610788
+  },
+  "case_shroud": {
+    "area": 9512.742555069886,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 9165.07296807256
+  },
+  "case_sleeve": {
+    "area": 17687.999999999996,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 17160.0
+  },
+  "case_speaker": {
+    "area": 4165.751858660066,
+    "faces": 14,
+    "solids": 1,
+    "valid": true,
+    "volume": 3374.0705099554393
+  },
+  "case_tray": {
+    "area": 21920.0,
+    "faces": 11,
+    "solids": 1,
+    "valid": true,
+    "volume": 25584.000000000022
+  },
+  "case_vent": {
+    "area": 5061.561944901923,
+    "faces": 26,
+    "solids": 1,
+    "valid": true,
+    "volume": 3739.3141652942318
+  },
+  "case_window": {
+    "area": 5216.86371096669,
+    "faces": 18,
+    "solids": 1,
+    "valid": true,
+    "volume": 5841.791161838647
+  },
+  "edge_bumper": {
+    "area": 4456.566250036944,
+    "faces": 26,
+    "solids": 1,
+    "valid": true,
+    "volume": 20956.300707290804
+  },
+  "edge_collar": {
+    "area": 3829.5855776916537,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 8796.459430051422
+  },
+  "edge_die": {
+    "area": 3775.072872090582,
+    "faces": 26,
+    "solids": 1,
+    "valid": true,
+    "volume": 17242.999999999996
+  },
+  "edge_drum": {
+    "area": 9872.329732484211,
+    "faces": 5,
+    "solids": 1,
+    "valid": true,
+    "volume": 58551.70631721194
+  },
+  "edge_flange": {
+    "area": 3846.6635087094865,
+    "faces": 14,
+    "solids": 1,
+    "valid": true,
+    "volume": 8971.21117135991
+  },
+  "edge_frame": {
+    "area": 5314.194671058468,
+    "faces": 18,
+    "solids": 1,
+    "valid": true,
+    "volume": 9216.000000000004
+  },
+  "edge_handle": {
+    "area": 9506.477675499524,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 50603.8934211693
+  },
+  "edge_knob": {
+    "area": 3707.6024762861043,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 16068.199225560598
+  },
+  "edge_nut": {
+    "area": 1880.4441721801045,
+    "faces": 15,
+    "solids": 1,
+    "valid": true,
+    "volume": 3852.765403867366
+  },
+  "edge_pad": {
+    "area": 5640.407044966672,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 16692.31853071796
+  },
+  "edge_plate": {
+    "area": 5860.126953184112,
+    "faces": 18,
+    "solids": 1,
+    "valid": true,
+    "volume": 17686.137547612514
+  },
+  "edge_puck": {
+    "area": 4182.488417964126,
+    "faces": 5,
+    "solids": 1,
+    "valid": true,
+    "volume": 14972.811985493869
+  },
+  "edge_ramp": {
+    "area": 4907.86890422961,
+    "faces": 7,
+    "solids": 1,
+    "valid": true,
+    "volume": 19485.0
+  },
+  "edge_runner": {
+    "area": 4889.6104770169495,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 14815.592713878501
+  },
+  "edge_stop": {
+    "area": 3039.1239024746164,
+    "faces": 11,
+    "solids": 1,
+    "valid": true,
+    "volume": 9645.159325647684
+  },
+  "loft_adapter": {
+    "area": 7589.055641455829,
+    "faces": 7,
+    "solids": 1,
+    "valid": true,
+    "volume": 46183.59967621615
+  },
+  "loft_duct": {
+    "area": 6553.436081514505,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 6031.857894892402
+  },
+  "loft_foot": {
+    "area": 4163.363237769256,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 16087.287900699732
+  },
+  "loft_handle": {
+    "area": 6657.053802000923,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 31834.80563344204
+  },
+  "loft_hood": {
+    "area": 8931.786553761645,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 50560.0
+  },
+  "loft_key": {
+    "area": 1120.8572825087056,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 2518.9675346665563
+  },
+  "loft_nozzle": {
+    "area": 4113.192074923576,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 19000.352413498895
+  },
+  "loft_pedestal": {
+    "area": 7606.308897212832,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 36373.333333333336
+  },
+  "loft_reducer": {
+    "area": 6768.843602954517,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 40111.855001034484
+  },
+  "loft_tip": {
+    "area": 1152.0,
+    "faces": 5,
+    "solids": 1,
+    "valid": true,
+    "volume": 2304.0
+  },
+  "loft_twist": {
+    "area": 4651.174432568752,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 19871.10946623878
+  },
+  "loft_vase": {
+    "area": 8538.126419035001,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 71219.1642925621
+  },
+  "mount_angle": {
+    "area": 7300.0,
+    "faces": 9,
+    "solids": 1,
+    "valid": true,
+    "volume": 12398.938070170252
+  },
+  "mount_boss": {
+    "area": 4704.230016469244,
+    "faces": 9,
+    "solids": 1,
+    "valid": true,
+    "volume": 8775.044046113882
+  },
+  "mount_camera": {
+    "area": 3639.983380970101,
+    "faces": 14,
+    "solids": 1,
+    "valid": true,
+    "volume": 7237.994460323365
+  },
+  "mount_channel": {
+    "area": 12028.0,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 20319.999999999996
+  },
+  "mount_clamp": {
+    "area": 3818.5717440077933,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 7664.373807303258
+  },
+  "mount_dovetail": {
+    "area": 5006.9203464307275,
+    "faces": 7,
+    "solids": 1,
+    "valid": true,
+    "volume": 13223.80916113866
+  },
+  "mount_flange": {
+    "area": 7266.503807753189,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 14900.57395597639
+  },
+  "mount_foot": {
+    "area": 2488.404471825182,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 5048.39629470045
+  },
+  "mount_fork": {
+    "area": 6652.530964914874,
+    "faces": 12,
+    "solids": 1,
+    "valid": true,
+    "volume": 14876.81421051076
+  },
+  "mount_gusset": {
+    "area": 2770.1562118716424,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 4607.3009183012755
+  },
+  "mount_harness": {
+    "area": 6496.796447372308,
+    "faces": 22,
+    "solids": 1,
+    "valid": true,
+    "volume": 11288.672587712816
+  },
+  "mount_keyhole": {
+    "area": 3651.920223940414,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 4476.031410423076
+  },
+  "mount_motor": {
+    "area": 5704.69029056256,
+    "faces": 11,
+    "solids": 1,
+    "valid": true,
+    "volume": 10348.009032290985
+  },
+  "mount_rail": {
+    "area": 5307.292006587699,
+    "faces": 15,
+    "solids": 1,
+    "valid": true,
+    "volume": 12319.115098667686
+  },
+  "mount_saddle": {
+    "area": 5055.822971502571,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 16898.974078756804
+  },
+  "mount_sensor": {
+    "area": 3064.5486677646163,
+    "faces": 11,
+    "solids": 1,
+    "valid": true,
+    "volume": 5326.353996706151
+  },
+  "mount_spacer": {
+    "area": 2428.60241048213,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 3820.176666765187
+  },
+  "mount_strap": {
+    "area": 3413.345054848219,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 5190.442390377451
+  },
+  "mount_tab": {
+    "area": 3316.115008234623,
+    "faces": 18,
+    "solids": 1,
+    "valid": true,
+    "volume": 4895.309709437439
+  },
+  "mount_washer": {
+    "area": 932.5786949215699,
+    "faces": 9,
+    "solids": 1,
+    "valid": true,
+    "volume": 956.1158400766606
+  },
+  "sweep_cable": {
+    "area": 1299.7664315185539,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 1575.6205298193133
+  },
+  "sweep_conduit": {
+    "area": 1565.1247186548576,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 2929.187507479968
+  },
+  "sweep_grip": {
+    "area": 2725.303481601776,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 6117.474081205747
+  },
+  "sweep_hose": {
+    "area": 4863.073818666483,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 4737.410112522892
+  },
+  "sweep_rail": {
+    "area": 2112.77868423386,
+    "faces": 10,
+    "solids": 1,
+    "valid": true,
+    "volume": 3959.6459430051423
+  },
+  "sweep_rim": {
+    "area": 3141.5926535897925,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 3769.9111843077535
+  },
+  "sweep_spring": {
+    "area": 2872.5391330727593,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 2143.8016058964454
+  },
+  "sweep_trim": {
+    "area": 1647.9999999999998,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 2112.0
+  },
+  "sweep_tube": {
+    "area": 3769.9111843077526,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 3619.1147369354408
+  },
+  "sweep_wire": {
+    "area": 617.3090052940797,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 592.1762640653614
+  },
+  "text_badge": {
+    "area": 541.3627938861741,
+    "faces": 35,
+    "solids": 1,
+    "valid": true,
+    "volume": 336.90403747558605
+  },
+  "text_dial": {
+    "area": 2048.8684026448223,
+    "faces": 25,
+    "solids": 1,
+    "valid": true,
+    "volume": 3239.37204996475
+  },
+  "text_engrave": {
+    "area": 3895.6121438685223,
+    "faces": 96,
+    "solids": 1,
+    "valid": true,
+    "volume": 6090.923451298259
+  },
+  "text_letter": {
+    "area": 497.6083984375,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 399.716796875
+  },
+  "text_panel": {
+    "area": 3514.6946273121393,
+    "faces": 83,
+    "solids": 1,
+    "valid": true,
+    "volume": 4287.341901891967
+  },
+  "text_serial": {
+    "area": 2674.9733301622728,
+    "faces": 32,
+    "solids": 1,
+    "valid": true,
+    "volume": 3223.3820335360333
+  },
+  "text_stencil": {
+    "area": 2126.2934874124685,
+    "faces": 50,
+    "solids": 1,
+    "valid": true,
+    "volume": 1647.1540188792512
+  },
+  "text_tag": {
+    "area": 2999.0106436175774,
+    "faces": 31,
+    "solids": 1,
+    "valid": true,
+    "volume": 3729.5711603164673
+  },
+  "turn_arc": {
+    "area": 2377.7406229245953,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 5551.65247561276
+  },
+  "turn_band": {
+    "area": 3987.4272687473563,
+    "faces": 1,
+    "solids": 1,
+    "valid": true,
+    "volume": 9474.820225045783
+  },
+  "turn_bushing": {
+    "area": 3103.893541746715,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 4954.291614711105
+  },
+  "turn_cone": {
+    "area": 6547.398560314079,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 25484.599605920397
+  },
+  "turn_elbow": {
+    "area": 5885.9540648572165,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 5684.892135027469
+  },
+  "turn_funnel": {
+    "area": 9035.948179858538,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 6760.7073905252355
+  },
+  "turn_guard": {
+    "area": 3956.4510006474966,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 4948.008429403924
+  },
+  "turn_hub": {
+    "area": 5635.394560039964,
+    "faces": 6,
+    "solids": 1,
+    "valid": true,
+    "volume": 14570.329736231031
+  },
+  "turn_oring": {
+    "area": 2171.312968239659,
+    "faces": 1,
+    "solids": 1,
+    "valid": true,
+    "volume": 2714.141210299572
+  },
+  "turn_pulley": {
+    "area": 5328.141140488289,
+    "faces": 7,
+    "solids": 1,
+    "valid": true,
+    "volume": 16084.954386379743
+  },
+  "turn_roller": {
+    "area": 8042.477193189871,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 39207.076316800616
+  },
+  "turn_seal": {
+    "area": 2008.8940277687539,
+    "faces": 3,
+    "solids": 1,
+    "valid": true,
+    "volume": 2572.5877961442175
+  },
+  "turn_seat": {
+    "area": 3116.6685525258627,
+    "faces": 4,
+    "solids": 1,
+    "valid": true,
+    "volume": 5117.100923615556
+  },
+  "turn_spindle": {
+    "area": 2261.9467105846516,
+    "faces": 5,
+    "solids": 1,
+    "valid": true,
+    "volume": 5026.54824574367
+  },
+  "turn_wheel": {
+    "area": 5686.6718195938665,
+    "faces": 8,
+    "solids": 1,
+    "valid": true,
+    "volume": 21369.502346314108
+  }
+}

@@ -3089,6 +3089,51 @@ def _loft(objs: Iterable[Vertex | Wire], filled: bool, ruled: bool = False) -> B
             raise failed
 
 
+def _miter_sweep(
+    loops: list[list[kernel.Curve]], curves: list[kernel.Curve]
+) -> Body | None:
+    """Sweep a polygon along an open polyline, cutting each join on its bisector."""
+    if len(loops) != 1 or _close(curves[-1].end_point, curves[0].start_point):
+        return None
+    if any(kernel.curve_type(c).kind != "line" for c in loops[0] + curves):
+        return None
+    directions = [
+        (Vector(*c.end_point) - Vector(*c.start_point)).normalized() for c in curves
+    ]
+    origin, normal = _profile_plane(loops, "sweep")
+    start = Vector(*curves[0].start_point)
+    if (
+        abs(normal.dot(start - origin)) > 1e-6
+        or normal.cross(directions[0]).length > 1e-6
+    ):
+        return None
+
+    # Project each vertex along the current leg onto the miter plane.
+    # Its projection perpendicular to the next leg is then the original
+    # section rotated through the turn. No matching of loft seams is needed.
+    points = [Vector(*c.start_point) for c in sc.Wire(loops[0]).curves]
+    bodies = []
+    for i, direction in enumerate(directions):
+        end = Vector(*curves[i].end_point)
+        bisector = direction
+        if i + 1 < len(curves):
+            bisector = direction + directions[i + 1]
+        denominator = direction.dot(bisector)
+        if denominator < 1e-9:
+            return None
+        lengths = [(end - p).dot(bisector) / denominator for p in points]
+        if min(lengths) <= 1e-6:
+            return None  # adjacent miters overlap or cross an end cap
+        following = [p + direction * d for p, d in zip(points, lengths)]
+        sections = [
+            [sc.Curve.line(tuple(a), tuple(b)) for a, b in zip(row, row[1:] + row[:1])]
+            for row in (points, following)
+        ]
+        bodies.append(_build("sweep", ValueError, sc.loft, sections, ruled=True))
+        points = following
+    return _build("sweep", ValueError, sc.fuse, bodies[0], *bodies[1:])
+
+
 def _sweep(
     loops: list[list[kernel.Curve]],
     path: Wire | Edge,
@@ -3101,6 +3146,10 @@ def _sweep(
     _refuse_seams(loops, "sweep")
     curves = _path_curves(path)
     if _path_corners(curves):
+        if transition == Transition.RIGHT and make_solid and mode is None and not is_frenet:
+            mitered = _miter_sweep(loops, curves)
+            if mitered is not None:
+                return _as_solid(mitered, "sweep")
         raise gap(
             "sweep",
             f"a sweep along a path with corners (Transition.{transition.name})",
@@ -3994,12 +4043,26 @@ def _common_spline_space(
 def _own_arc(curve: kernel.Curve) -> kernel.Curve:
     """A circular piece of a curve as an arc through the same three points,
     with no knots of the whole circle in it; any other curve as it is"""
-    if curve.curve_type(kernel.GEOM_TYPE_TOLERANCE).kind != "circle":
+    found = curve.curve_type(kernel.GEOM_TYPE_TOLERANCE)
+    if found.kind != "circle":
         return curve
     if curve.is_closed():
         return curve
     low, high = curve.interval
     middle = curve.point_at((low + high) / 2)
+    # arc_through inserts a knot above a quarter turn, splitting one ruled
+    # wall into two. A rational quadratic needs only one span below pi.
+    center = np.asarray(found.origin)
+    start = np.asarray(curve.start_point) - center
+    end = np.asarray(curve.end_point) - center
+    if start.dot(end) < 0 and (np.asarray(middle) - center).dot(start + end) > 0:
+        weight = float(np.linalg.norm(start + end) / (2 * np.linalg.norm(start)))
+        # Near a half turn the tangent intersection is too far away.
+        if weight > 0.1:
+            control = center + (start + end) / (2 * weight**2)
+            return sc.Curve.bezier(
+                [curve.start_point, tuple(control), curve.end_point], [1, weight, 1]
+            )
     return sc.Curve.arc_through(curve.start_point, middle, curve.end_point)
 
 
