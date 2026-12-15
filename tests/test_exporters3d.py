@@ -58,7 +58,7 @@ from build123d.importers import import_step
 from build123d.objects_curve import Line
 from build123d.objects_part import Box, Cone, Cylinder, Sphere
 from build123d.objects_sketch import Circle, Rectangle
-from build123d.topology import Compound
+from build123d.topology import Compound, Edge, Wire
 
 # OpenCASCADE names the colors STEP predefines; another writer may give the
 # same color by its RGB values
@@ -165,8 +165,58 @@ class TestExportStep(DirectApiTestCase):
         self.assertTrue(has_step_color(step_data, "red"))
         self.assertNotEqual(step_data.find("PRODUCT('sketch',"), -1)
 
+    def test_export_step_curves_beside_a_face(self):
+        # A flat pattern's cut file: the outline a face, the bend lines edges
+        # of a product of their own, written as curve sets as OCCT writes
+        # them
+        outline = Rectangle(20, 10).face()
+        outline.label = "CUT"
+        bends = Compound(
+            [Edge.make_line((-10, 0, 0), (10, 0, 0)), Edge.make_line((0, -5, 0), (0, 5, 0))],
+            label="BEND",
+        )
+        arcs = Compound(
+            [
+                Edge.make_circle(3, start_angle=10, end_angle=200),
+                Edge.make_circle(2),
+                Edge.make_ellipse(5, 3, start_angle=0, end_angle=120),
+                Edge.make_spline([(0, 0, 0), (1, 2, 0), (3, 1, 0), (4, 4, 1)]),
+                Wire.make_polygon([(0, 0, 1), (5, 0, 1), (5, 5, 1)], close=False),
+            ],
+            label="it's ∅",
+        )
+        cut = Compound(children=[outline, bends, arcs], label="cut")
+        self.assertTrue(export_step(cut, self.tmp_path / "cut.step"))
+        step_data = (self.tmp_path / "cut.step").read_text()
+        for name in ("cut", "CUT", "BEND", "it''s \\X2\\2205\\X0\\"):
+            self.assertIn(f"PRODUCT('{name}',", step_data)
+        self.assertNotIn("b3d-curves", step_data)
+        # one set for each edge or wire, every curve trimmed where it ends
+        self.assertEqual(step_data.count("GEOMETRIC_CURVE_SET("), 7)
+        self.assertEqual(step_data.count("TRIMMED_CURVE("), 7)
+        self.assertEqual(len(re.findall(r"=CIRCLE\(", step_data)), 2)
+        self.assertEqual(len(re.findall(r"=ELLIPSE\(", step_data)), 1)
+        splines = set(re.findall(r"^(#\d+)=B_SPLINE_CURVE_WITH_KNOTS\(", step_data, re.M))
+        in_sets = set(re.findall(r"=GEOMETRIC_CURVE_SET\('',\((#\d+)\)\)", step_data))
+        self.assertEqual(len(splines & in_sets), 1)
+        # the face is written as before and reads back
+        self.assertAlmostEqual(import_step(self.tmp_path / "cut.step").area, 200, 5)
+
+        # edges in the same node as a face go into its representation
+        mixed = Compound([Rectangle(4, 4).face(), Edge.make_line((0, 0, 0), (1, 1, 1))])
+        mixed.label = "mixed"
+        self.assertTrue(export_step(mixed, self.tmp_path / "mixed.step"))
+        step_data = (self.tmp_path / "mixed.step").read_text()
+        found = re.search(r"SHAPE_REPRESENTATION\('mixed',\(([^)]*)\)", step_data)
+        self.assertIsNotNone(found)
+        listed = found.group(1).split(",")
+        curve_sets = re.findall(r"^(#\d+)=GEOMETRIC_CURVE_SET\(", step_data, re.M)
+        self.assertEqual(len(curve_sets), 1)
+        self.assertIn(curve_sets[0], listed)
+
     @pytest.mark.kernel_gap(
-        "step-curves", reason="edges and wires are not written to STEP files"
+        "step-curves",
+        reason="edges and wires alone, with no face or solid, are not written to STEP files",
     )
     def test_export_step_curve(self):
         with BuildLine() as test:
