@@ -42,6 +42,7 @@ import requests
 from anytree import PreOrderIter
 from threejs_materials import PbrProperties, inject_materials
 
+from build123d import _step_curves
 from build123d._meshing import mesh_bodies, relative_tolerance
 from build123d.build_constants import UNITS_PER_METER
 from build123d.build_enums import PrecisionMode, Unit
@@ -127,23 +128,40 @@ def _node_names(to_export: Shape, auto_naming: bool) -> dict[int, str]:
 
 def _local_value(node: Shape) -> Any:
     """A node's kernel value in its own frame, without its location"""
-    return kernel.located(node.wrapped, None)
+    value = node.wrapped
+    if kernel.placement_of(value) is None:
+        # a value the kernel holds no placement for (a free curve) is where
+        # its location puts it, so it is taken back from there
+        location = node.location
+        if location != Location():
+            return kernel.moved(value, kernel.inverse(_matrix_of(location)))
+        return value
+    return kernel.located(value, None)
 
 
-def _leaf_bodies(node: Shape, operation: str) -> list[Any]:
-    """The bodies of a node without children, in its own frame
+def _leaf_step_content(node: Shape) -> tuple[list[Any], list[list[Any]]]:
+    """The bodies and the curves of a node without children, in its own
+    frame: its faces, shells and solids as bodies, and the curves of each
+    of its edges and wires
 
     Raises:
-        KernelGapError: the node holds edges, wires or vertices
+        KernelGapError: the node holds vertices
     """
     value = _local_value(node)
+    bodies, curve_sets = [], []
     for item in kernel.top_level(value):
-        if kernel.kind_of(item) in ("Edge", "Wire", "Vertex"):
-            raise gap(
-                "step-curves" if operation == "STEP export" else "curves",
-                f"{operation} of edges, wires or vertices",
-            )
-    return kernel.bodies(value, operation)
+        kind = kernel.kind_of(item)
+        if kind == "Vertex":
+            raise gap("step-curves", "STEP export of vertices")
+        if kind == "Edge":
+            curve_sets.append([kernel.to_free(item)])
+        elif kind == "Wire":
+            curve_sets.append([kernel.to_free(e) for e in kernel.wire_edges(item)])
+        else:
+            bodies.append(item)
+    if bodies:
+        bodies = kernel.bodies(kernel.Group(bodies), "STEP export")
+    return bodies, curve_sets
 
 
 def _rgba(color: Color | None) -> tuple[float, float, float, float] | None:
@@ -151,13 +169,17 @@ def _rgba(color: Color | None) -> tuple[float, float, float, float] | None:
     return None if color is None else cast(tuple, tuple(color))
 
 
-def _step_tree(to_export: Shape) -> Any:
+def _step_tree(to_export: Shape, curves: dict[str, tuple[str, list[list[Any]]]]) -> Any:
     """The STEP product tree of an object or assembly
 
     Every node is a product named as :func:`_node_names` names it. An
     assembly's children are its occurrences, placed at their locations; a
     node without children holds its bodies. A node without a color takes the
     color of its nearest ancestor that has one.
+
+    The kernel writes no curves. A node that holds edges or wires is named
+    with a placeholder, under which ``curves`` is given its name and its
+    curves, for :func:`_step_curves.add_curves` to write.
     """
     names = _node_names(to_export, auto_naming=True)
 
@@ -176,10 +198,12 @@ def _step_tree(to_export: Shape) -> Any:
                     (product(child, color), placement.tolist(), names[id(child)])
                 )
             return sc.StepNode(name, children=occurrences)
-        bodies = [
-            sc.StepBody(body, name=name, color=_rgba(color))
-            for body in _leaf_bodies(node, "STEP export")
-        ]
+        found, curve_sets = _leaf_step_content(node)
+        bodies = [sc.StepBody(body, name=name, color=_rgba(color)) for body in found]
+        if curve_sets:
+            token = _step_curves.placeholder()
+            curves[token] = (name, curve_sets)
+            return sc.StepNode(token, bodies=bodies)
         return sc.StepNode(name, bodies=bodies)
 
     location = to_export.location
@@ -195,6 +219,11 @@ def _step_tree(to_export: Shape) -> Any:
     # placed instance of it, as OpenCASCADE writes it
     name = names[id(to_export)]
     return sc.StepNode(name, children=[(root, _matrix_of(location), name)])
+
+
+def _has_bodies(node: Any) -> bool:
+    """Whether a STEP product tree holds a body anywhere"""
+    return bool(node.bodies) or any(_has_bodies(child) for child, *_ in node.children)
 
 
 def _nothing_to_export(shape: Shape) -> None:
@@ -600,7 +629,8 @@ def export_step(
 
     The file is AP242, in millimetres. Each node is a product; an assembly's
     children are placed occurrences of their products, and a shape placed
-    more than once is written once.
+    more than once is written once. Edges and wires are written as curve
+    sets of their product, as OpenCASCADE writes them.
 
     Args:
         to_export (Shape): object or assembly
@@ -615,8 +645,8 @@ def export_step(
 
     Raises:
         RuntimeError: Failed to write the file
-        KernelGapError: a unit other than millimetres, or edges, wires or
-            vertices to write
+        KernelGapError: a unit other than millimetres, vertices to write, or
+            edges and wires with no face or solid in the file
 
     Returns:
         bool: success
@@ -626,7 +656,13 @@ def export_step(
     if unit != Unit.MM:
         raise gap("step-units", f"STEP files in {unit.name.lower()}")
 
-    root = _step_tree(to_export)
+    curves: dict[str, tuple[str, list[list[Any]]]] = {}
+    root = _step_tree(to_export, curves)
+    if curves and not _has_bodies(root):
+        raise gap(
+            "step-curves",
+            "STEP export of edges and wires alone, with no face or solid",
+        )
     if timestamp is None:
         time_stamp = datetime.now().isoformat(timespec="seconds")
     elif isinstance(timestamp, datetime):
@@ -639,6 +675,8 @@ def export_step(
         time_stamp=time_stamp,
         system="build123d",
     )
+    if curves:
+        text = _step_curves.add_curves(text, curves)
     try:
         _write_bytes(text.encode("utf-8"), file_path)
     except OSError as error:
